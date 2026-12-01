@@ -1,0 +1,153 @@
+# Benchmarks and verification
+
+This page records `wintop` v1.4.7 resource overhead, per-collector latencies, accuracy checks against synthetic loads (`fps_probe`, `carga_conhecida`, `memoria_conhecida`, `escrita_conhecida`), and parser fuzzing (`src/fuzz.rs`). Unverified hardware paths are listed at the end.
+
+## Test environment
+
+Primary development and benchmark system:
+
+| Component | Specification |
+| --- | --- |
+| CPU | AMD Ryzen 7 5700X3D (8 cores, 16 threads, Zen 3 Vermeer, family 19h model 21h) |
+| Motherboard | ASUS TUF GAMING X570-PLUS |
+| GPU | NVIDIA GeForce RTX 5070 Ti (driver 621.01, NVML 13.621.01) |
+| RAM | 32 GiB DDR4 |
+| Storage | 2 NVMe SSDs, 1 SATA SSD, 5 SATA HDDs in 1 Windows Storage Space (9 physical + virtual disks) |
+| Network | 2× Intel X540-AT2 10 GbE + onboard Realtek GbE |
+| OS | Windows 11 Pro for Workstations (64-bit) |
+| Optional components | PawnIO 2.2.0 (`PawnIO.Modules` 0.2.12), RTSS 7.3.7 (Shared Memory v2.21) |
+
+Secondary Intel / Windows 10 verification system (v1.4.5+): Intel Xeon E5-2670 v3 (Haswell-EP) with NVIDIA RTX 3060 on Windows 10 (classic `conhost` with Consolas font).
+
+## Runtime overhead
+
+`wintop` targets under 1% total system CPU (internal budget: under 0.3% CPU and low private memory) including the terminal host process.
+
+### Live measurement on v1.4.7 (2026-12-01)
+
+Measured against the installed `C:\Program Files\wintop\wintop.exe` (v1.4.7, 3.27 MiB release binary) launched via the no-UAC Start menu shortcut (`conhost.exe`, maximized, 1000 ms refresh interval) after 3.07 hours of continuous uptime:
+
+| Metric | `wintop.exe` | `conhost.exe` (host) | Combined |
+| --- | --- | --- | --- |
+| CPU average over 3.07 h uptime | 0.050% | — | — |
+| CPU over a 30 s live window | 0.075% | 0.296% | 0.371% |
+| Working set | 12.4 MiB | 10.2 MiB | 22.6 MiB |
+| Private commit | 38.8 MiB | 4.6 MiB | 43.4 MiB |
+| Handles | 371 | — | — |
+| Threads | 8 | — | — |
+
+### Fullscreen Windows Terminal and gaming load measurements
+
+Earlier controlled measurements across versions on the same Ryzen 7 5700X3D + RTX 5070 Ti host:
+
+| Scenario | Version | CPU (`wintop` + terminal host) | Private working set | Notes |
+| --- | --- | --- | --- | --- |
+| Fullscreen 2560×1440 (Windows Terminal, Overview idle) | v1.0 / v1.1 | 0.06% – 0.10% | 25.7 – 27.0 MiB | 1000 ms interval |
+| Active 120 FPS D3D11 load with ETW DXGI + Reflex PCL markers | v1.2.0 | 0.081% (`wintop` only) | ~26 MiB | Up from 0.039% without ETW |
+| 2-minute soak sample (`scripts/soak.ps1`, `conhost`) | v1.0 | 0.06% – 0.08% | ~26 MiB WS / 34 MiB commit | Zero handle or memory growth |
+
+### Memory footprint breakdown
+
+Most of the memory used by `wintop` comes from loaded Windows and vendor libraries rather than application state:
+
+- **`nvml.dll` overhead:** loading NVIDIA's NVML library accounts for ~26 MiB of working set.
+- **Disk PDH removal (~54 MiB saved):** replacing the `\PhysicalDisk` PDH provider with direct `IOCTL_DISK_PERFORMANCE` calls dropped private memory from ~81 MiB to ~26.6 MiB while matching PDH readings within 0.03%.
+- **Maximized `conhost` commit fix (~54 MiB saved in v1.4.7):** switching the startup maximize call from synchronous `ShowWindow` to `ShowWindowAsync` reduced maximized private commit from ~91 MiB to ~35–39 MiB.
+
+### Reproducing the overhead measurement
+
+Run `scripts/soak.ps1` from an elevated PowerShell prompt while `wintop` is open:
+
+```powershell
+.\scripts\soak.ps1 -Hours 1 -IntervalSec 30 -WarmupMin 5
+```
+
+The script writes a CSV with `wintop` CPU, console host CPU, private commit, working set, handles, and threads, then checks linear regression slopes against failure thresholds (private memory slope `< 1 MB/h`, handle slope `< 20/h`, combined CPU `< 1%`).
+
+## Collector latency and thread budget
+
+Slow or blocking hardware calls run on a dedicated slow thread so the 1000 ms fast loop and the 250 ms frame-timing loop never stall.
+
+| Subsystem | Data source | Measured latency | Thread | Interval |
+| --- | --- | --- | --- | --- |
+| CPU sensors (AMD) | PawnIO `AMDFamily17` (Tctl + 2 CCD + RAPL MSR) | 107 – 305 µs | Fast | 1 s (adjustable) |
+| GPU core metrics | NVML (30 queries minus PCIe TX/RX) | 0 – 1.6 ms | Fast | 1 s (adjustable) |
+| GPU engine utilization | PDH `\GPU Engine(*)` (~540 instances) | ~1.0 ms | Fast | 1 s (adjustable) |
+| GPU per-process engines | PDH `\GPU Engine(*)` (~800 instances) | ~2.4 ms | Slow (only when GPU tab is open) | ≥ 2 s |
+| GPU PCIe TX/RX | NVML `pcie_throughput` | ~23 ms each (~46 ms total) | Slow | ≥ 2 s |
+| NVMe disk temperature | `StorageDeviceTemperatureProperty` (IOCTL) | 0.3 – 5 ms | Slow | 10 s |
+| SATA disk temperature | SMART `IOCTL_STORAGE_PREDICT_FAILURE` | 2 – 156 ms per drive | Slow | 60 s (skipped if HDD is asleep) |
+| Startup NVML init | `nvml.dll` initialization | ~17 ms | Startup | Once |
+| PawnIO module load | `AMDFamily17.bin` load | ~1.5 ms | Startup | Once |
+
+## Accuracy validation
+
+Every metric is checked against known synthetic loads or reference tools.
+
+| Metric | Reference or known load | Measured result | Status |
+| --- | --- | --- | --- |
+| CPU utilization (single-core load) | 1 pinned busy logical processor on 16-thread CPU (`carga_conhecida`, expected 6.25%) | 6.25% | Exact match |
+| CPU utilization (system idle / load) | Windows Task Manager via UI Automation (20 s averages) | 10.4% vs 11.0% (idle), 17.1% vs 20.2% (load) | Matches `% Processor Time` |
+| Process private working set | Known +512 MiB allocation (`memoria_conhecida`) | +512 MiB | Exact match |
+| Own CPU and RAM reporting | Windows performance counters over 120 s | 0.015% vs 0.014% CPU; 25.8 MiB vs 25.8 MiB WS | Matches within 0.001% |
+| Disk write throughput | Known 64 MiB unbuffered write (`escrita_conhecida`) | 64.0 MiB | Exact match |
+| Disk active time | `IOCTL_DISK_PERFORMANCE` vs PDH `\PhysicalDisk` (with `winsat` load) | `< 0.03%` difference | Equivalent to PDH |
+| AMD CPU temperature (Tctl) | MSI Afterburner on Ryzen 7 5700X3D | 53.6–54.1 °C vs 53.6–54.2 °C; 58.8–60.0 °C vs 58.9–60.0 °C | Within ±0.2 °C |
+| Intel CPU temperature (Package & cores) | Xeon E5-2670 v3 on Windows 10 (`IntelMSR`) | Validated against HWiNFO/hardware | Verified in v1.4.5 |
+| Disk temperatures (NVMe and SATA) | PowerShell `Get-StorageReliabilityCounter` across 8 physical drives | Within ≤ 1 °C on all drives | Matches |
+| GPU without NVML (DXGI + PDH) | RTX 5070 Ti with NVML forced to fail vs NVML | VRAM identical; GPU % within 2 pts under load, 6 pts idle (Copy spikes) | Verified via `sem_nvml_bate_com_o_nvml` |
+| VRAM per process | `fps_probe` allocating 256 MiB D3D11 textures | 270 MiB local VRAM reported | Matches allocation + runtime overhead |
+| FPS and 1% / 0.1% lows (ETW) | `fps_probe` D3D11 (expected 92.59 FPS, 50 ms stutters -> 20.00 FPS lows) | 92.75 FPS (ETW exact), 92.62 FPS (pipe); 1% low 19.96, 0.1% low 19.90 | Within 0.2% |
+| Freeze detection | `fps_probe` 1.5 s stall | FPS drops within 250 ms ticks (68 → 46 → 20), then reports no frames | Verified |
+| DLSS Multi-Frame Generation (4x) | Zenless Zone Zero (D3D12, Reflex, MFG 4x) and `fps_probe --fg 4` | ZZZ: ~190 presented vs ~47 real (4x); probe: 92.10 vs 92.59 total, 22.91 vs 23.15 real, 4x | Exact multiplier and real FPS |
+
+### Reproducing accuracy and hardware tests
+
+Unit, parser, snapshot, and default fuzz tests run without elevation:
+
+```powershell
+cargo test --locked
+```
+
+> [!NOTE]
+> Two `install::tests::troca_do_exe_*` unit tests set the `Administrators` SID as file owner and require an elevated terminal (or an elevated CI runner) to pass.
+
+To run the end-to-end synthetic load and hardware validation suites from an elevated terminal (with RTSS open for `probe_*`):
+
+```powershell
+# Compile the synthetic D3D11 frame generator
+cargo build --release --example fps_probe
+
+# End-to-end FPS, lows, freeze, frame gen, and VRAM tests
+cargo test --release probe_ -- --ignored --test-threads=1 --nocapture
+
+# Known CPU, memory, and unbuffered disk write loads
+cargo test --release -- --ignored --test-threads=1 --nocapture carga_conhecida memoria_conhecida escrita_conhecida
+```
+
+## Automated test and fuzz coverage
+
+Counts verified at v1.4.7:
+
+- **Library tests (`cargo test --lib -- --list`):** 270 total (245 active unit/snapshot/fuzz tests + 25 `#[ignore]` hardware and live integration tests).
+- **Example parser tests (`cargo test --examples --locked -- --list`):** 14 active unit tests.
+- **Zero-dependency parser fuzzer (`src/fuzz.rs`):** 14 `fuzz_*` targets covering `config.toml`, hex colors, Windows path checks, PDH instance strings, RTSS Shared Memory v2 layouts, 1%/0.1% low calculations, ETW TraceLogging payloads, SMART buffers, SMBIOS Type 17 tables, pagefile lists, and signed update ZIP structures.
+  - Default test suite and CI run: 20,000 iterations per target.
+  - Long fuzz run (`[profile.fuzz]`, release optimization with `overflow-checks = true` and `debug-assertions = true`): 2,000,000 iterations per target completed in ~65 s with zero panics or invariant violations.
+
+Reproduce the long fuzz campaign:
+
+```powershell
+$env:WINTOP_FUZZ_ITERS = 2000000
+cargo test --profile fuzz --locked fuzz_
+```
+
+## Unverified hardware and known gaps
+
+To keep claims accurate, these paths are implemented and unit-tested against specifications and binary fixtures, but have not yet been tested on the physical hardware listed:
+
+- **Physical AMD and Intel GPUs:** the non-NVML path (DXGI + PDH) was verified by forcing NVML failure on an NVIDIA RTX 5070 Ti; AMD and Intel video engine names (`VideoCodec`, `VideoEncode`) follow WDDM documentation.
+- **AMD Zen 2, Zen 4, and Zen 5 CCD offsets:** Tctl and package power work across families 17h–1Ah, while per-CCD temperatures remain neutral until verified on physical silicon for each family.
+- **HDD in real spin-down:** `GetDevicePowerState` is checked before every SMART query to avoid waking sleeping drives, and the state machine is unit-tested, but none of the benchmark drives entered full spin-down during live runs.
+- **USB flash drive capacity fallbacks:** `IOCTL_DISK_GET_DRIVE_GEOMETRY_EX` and `IOCTL_STORAGE_READ_CAPACITY` fallbacks are unit-tested but not yet exercised on a physical USB drive that rejects `IOCTL_DISK_GET_LENGTH_INFO`.
+- **AMD FSR Frame Generation without NVIDIA Reflex:** only presented FPS is shown when Reflex PCL ETW markers are absent.

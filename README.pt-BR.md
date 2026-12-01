@@ -1,0 +1,205 @@
+<div align="center">
+  <img src="docs/images/logo.png" alt="Logo do wintop" width="84" height="84" />
+  <h1>wintop</h1>
+  <p><strong>Monitor de sistema em terminal para Windows, escrito em Rust, que reúne o Gerenciador de Tarefas e os gráficos do MSI Afterburner numa única tela.</strong></p>
+
+  <p>
+    <a href="https://github.com/Guilherme-Weber/wintop/releases/latest"><img src="https://img.shields.io/github/v/release/Guilherme-Weber/wintop?style=flat-square" alt="Última versão" /></a>
+    <a href="https://github.com/Guilherme-Weber/wintop/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/Guilherme-Weber/wintop/ci.yml?branch=main&style=flat-square&label=CI" alt="Status da CI" /></a>
+    <a href="LICENSE"><img src="https://img.shields.io/github/license/Guilherme-Weber/wintop?style=flat-square" alt="Licença MIT" /></a>
+    <img src="https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-0078D4?style=flat-square" alt="Windows 10/11 x64" />
+    <img src="https://img.shields.io/badge/rust-1.100%2B-orange?style=flat-square" alt="Rust 1.100+" />
+  </p>
+
+  <p>
+    <a href="README.md">English</a> · <strong>Português (Brasil)</strong>
+  </p>
+</div>
+
+<p align="center">
+  <img src="docs/images/overview.png" alt="Aba Overview do wintop mostrando CPU, RAM, GPU, VRAM, discos, rede e FPS ao vivo via ETW com DLSS Frame Generation 4x" width="100%" />
+</p>
+
+O `wintop` concentra num único executável nativo de 3,27 MiB o uso de CPU por thread, temperatura e potência de processadores AMD e Intel, detalhamento de RAM comprimida, I/O e temperatura de cada disco (incluindo Windows Storage Spaces), gráfico espelhado de rede, telemetria NVML + WDDM de GPU, VRAM por processo e FPS/frametime de jogos com DLSS Frame Generation.
+
+Todas as métricas seguem uma regra direta: aberto como administrador, nada falha em silêncio. Uma fonte com problema aparece em vermelho com a causa exata; estados vazios esperados (como um HDD em repouso ou placa de rede desconectada) aparecem em cinza.
+
+<details>
+<summary><strong>Mais capturas de tela: abas Processos, GPU por processo e Sensores</strong></summary>
+
+<p><strong>Aba Processos:</strong> listagem sem abrir handles via <code>SystemProcessInformation</code>, árvore de processos (<code>e</code>), filtro ao vivo (<code>/</code>) e encerramento com confirmação (<code>Del</code>).</p>
+<p><img src="docs/images/processes.png" alt="Aba Processos do wintop" width="100%" /></p>
+
+<p><strong>Aba GPU:</strong> VRAM local, compartilhada e paginada por processo, carga por engine e detecção sob demanda de runtimes (<code>Enter</code>, ignorada em jogos com hook do RTSS).</p>
+<p><img src="docs/images/gpu.png" alt="Aba GPU do wintop" width="100%" /></p>
+
+<p><strong>Aba Sensores:</strong> atual, mínimo e máximo da sessão para CPU, todas as GPUs e todos os discos (incluindo status SMART).</p>
+<p><img src="docs/images/sensors.png" alt="Aba Sensores do wintop" width="100%" /></p>
+
+</details>
+
+## Por que o wintop
+
+Acompanhar um PC Windows em uso ou em jogos normalmente exige deixar o Gerenciador de Tarefas aberto para discos e VRAM do WDDM, o MSI Afterburner ou o HWiNFO para temperaturas e gráficos de frame, e outra ferramenta para processos na GPU. O `wintop` junta essas visões com média medida de `0,050%` de CPU ao longo de 3 horas de uso contínuo.
+
+| Recurso | `wintop` | Gerenciador de Tarefas | MSI Afterburner + RTSS | TUIs multiplataforma |
+| --- | --- | --- | --- | --- |
+| Gráficos de CPU por thread + parcela de kernel | Sim | Gráfico sem divisão de kernel na grade | Faixa de gráficos | Sim |
+| Temperatura e potência da CPU (AMD SMN / Intel MSR) | Sim (via PawnIO) | Não | Sim (driver de kernel próprio) | Parcial / WMI |
+| RAM detalhada (em uso, comprimida + original, modificada, standby, SMBIOS) | Sim | Parcial (sem estimativa descomprimida) | Apenas total | Básico |
+| Temperatura de discos (NVMe + SMART) sem acordar HDD em repouso | Sim | Não | Não | Raro |
+| Agrupamento de membros do Storage Spaces e temperatura máxima | Sim | Apenas disco virtual | Não | Não |
+| VRAM dedicada e compartilhada por categoria (`game`, `app`, `browser`, `compositor`) | Sim | Apenas totais da placa | Apenas total | Não |
+| VRAM e uso por engine por processo + runtimes sob demanda | Sim | Colunas básicas | Não | Não |
+| FPS exato, frametime, 1%/0,1% lows e FPS real com DLSS Frame Gen | Sim (ETW + RTSS) | Não | Sim (com OSD/hooks) | Não |
+
+## Desempenho medido e segurança
+
+Os números abaixo foram medidos num AMD Ryzen 7 5700X3D (16 threads), NVIDIA RTX 5070 Ti, 9 discos, Windows 11 x64 (`v1.4.7`, intervalo de 1000 ms). A metodologia completa, latências por coletor, checagens com cargas sintéticas e comandos para reproduzir estão em [docs/benchmarks.md](docs/benchmarks.md).
+
+- **Consumo de CPU:** média de `0,050%` da CPU do sistema para o `wintop.exe` em 3,07 horas contínuas (`0,075%` `wintop.exe` + `0,296%` `conhost.exe` numa janela ao vivo de 30 s; `0,06%–0,10%` combinados no Windows Terminal em tela cheia).
+- **Memória:** `12,4 MiB` de working set e `38,8 MiB` de commit privado após 3 horas (`nvml.dll` responde por ~26 MiB; trocar o PDH de disco por `IOCTL_DISK_PERFORMANCE` economizou ~54 MiB).
+- **Seguro para anticheats:** a listagem de processos usa uma única chamada `NtQuerySystemInformation` sem abrir handles de processo; a inspeção sob demanda de runtimes da GPU recusa abrir o jogo ativo ou qualquer PID com o hook do RTSS.
+- **Execução elevada endurecida:** carregamento de DLLs travado em `System32`, instalação em `<Program Files>\wintop` com verificação de ACL por lista branca e tarefa agendada via COM `ITaskService` sem UAC, fronteira anti-symlink/junction para arquivos do usuário e atualização automática assinada com Ed25519. Detalhes em [docs/architecture.md](docs/architecture.md).
+- **Parsers verificados:** 270 testes na biblioteca (245 ativos + 25 de integração em hardware), 14 testes nos `examples/` e 14 alvos de fuzzing executados por 2.000.000 de iterações cada com checagem de overflow ativada.
+
+## Instalação
+
+### Instalador (recomendado)
+
+Baixe o `wintop-<versão>-setup.exe` na página de [Releases do GitHub](https://github.com/Guilherme-Weber/wintop/releases/latest) e execute. O assistente (em português ou inglês, conforme o Windows):
+
+1. Instala em `C:\Program Files\wintop` e cria um atalho no Menu Iniciar que abre o programa elevado sem janela do UAC (via tarefa agendada validada por ACL).
+2. Instala o [PawnIO](https://pawnio.eu) se ainda não estiver instalado (marcado por padrão; baixa a versão oficial fixada e confere o SHA-256 antes de executar).
+3. Opcionalmente abre a página de download do [RTSS](https://www.guru3d.com/download/rtss-rivatuner-statistics-server-download/) (desmarcado por padrão; o RTSS não pode ser redistribuído).
+
+A desinstalação fica em **Configurações > Aplicativos > Aplicativos instalados** ou pelo comando `wintop --uninstall` (o `config.toml` do usuário é mantido). Rodar o instalador de uma versão nova atualiza a cópia instalada mesmo com o `wintop` aberto.
+
+### Pacote portátil (ZIP)
+
+Baixe o `wintop-<versão>-windows-x64.zip` em [Releases do GitHub](https://github.com/Guilherme-Weber/wintop/releases/latest), extraia e abra o `wintop.exe`. Na primeira abertura, o `wintop` pergunta como rodar:
+
+- **Install:** copia para `C:\Program Files\wintop`, registra em Aplicativos instalados, cria o atalho sem UAC no Menu Iniciar e abre a cópia instalada (equivale a `wintop --install`).
+- **Portable:** roda da própria pasta gravando `config.toml` ao lado do `wintop.exe`. Mantenha a pasta `modules` junto do executável.
+
+### Atualização automática e verificação do download
+
+A cada abertura, o `wintop` consulta a última release no GitHub numa thread separada (desligável com `check_updates = false`). Havendo versão nova, teclar `y` baixa o ZIP, confere a assinatura Ed25519 (`.zip.sig`) com a chave pública embutida no executável, troca `wintop.exe` e `modules/` e reinicia o programa.
+
+> [!NOTE]
+> O `wintop.exe` não possui certificado Authenticode, então o Windows SmartScreen pode exibir aviso de editor desconhecido. Confira o pacote baixado antes de executar:
+
+<details>
+<summary><strong>Conferir hash SHA-256 e atestado de compilação do GitHub</strong></summary>
+
+```powershell
+# Comparar o SHA-256 com o arquivo .sha256 anexado na release
+(Get-FileHash wintop-<versão>-windows-x64.zip -Algorithm SHA256).Hash
+
+# Conferir procedência gerada pelo GitHub Actions (exige GitHub CLI)
+gh attestation verify wintop-<versão>-windows-x64.zip -R Guilherme-Weber/wintop
+```
+
+O ZIP da release é reproduzível a partir do código: rodar `.\scripts\package.ps1` na tag da versão gera a mesma estrutura de pacote.
+
+</details>
+
+## Requisitos e suporte de hardware
+
+| Componente | Requisito | Observações |
+| --- | --- | --- |
+| Sistema operacional | Windows 10 ou 11 (64 bits) | Exige elevação de administrador (manifesto `requireAdministrator`). |
+| GPU (NVIDIA) | Driver NVIDIA recente (`nvml.dll`) | Telemetria completa via NVML + WDDM PDH (uso, clocks, potência, fans, PCIe, VRAM física, dedicada e compartilhada). |
+| GPU (AMD / Intel) | Driver WDDM (DXGI + PDH) | Nome, driver, uso de GPU %, encode/decode %, VRAM dedicada e compartilhada e aba GPU por processo. Tecla `g` alterna entre GPUs. |
+| Sensores de CPU | [PawnIO](https://pawnio.eu) (`winget install namazso.PawnIO`) | AMD Ryzen (Tctl e potência em 17h–1Ah; CCD validado no Zen 3) e Intel Core/Xeon (pacote, cada núcleo e potência RAPL). |
+| FPS / frametime de jogos | [RTSS](https://www.guru3d.com/download/rtss-rivatuner-statistics-server-download/) (opcional) | Identifica o jogo em primeiro plano (API, resolução, tempo de GPU) e fornece fallback via pipe. Frames D3D10–12 e FPS real de DLSS Frame Gen vêm do ETW do Windows. |
+| Console clássico (`conhost`) | Console do Windows 10/11 | Se a fonte padrão (Consolas) não tiver braille, o `wintop` troca temporariamente para uma fonte monoespaçada instalada com braille (Cascadia Mono, DejaVu Sans Mono) e restaura na saída, ou desenha com meios-blocos (`graph_symbols`). |
+
+## Uso
+
+### Comandos de terminal
+
+```powershell
+wintop                  # Abre a interface TUI
+wintop --check          # Diagnostica todas as fontes sem abrir a interface
+wintop --check --json   # Mesmo relatório de diagnóstico em JSON (roda com a TUI aberta)
+wintop --install        # Instala em C:\Program Files\wintop com atalho sem UAC
+wintop --uninstall      # Remove tarefa agendada, atalho, entrada em Aplicativos e arquivos
+wintop --version        # Exibe a versão
+```
+
+### Controles principais
+
+| Tecla / entrada | Ação |
+| --- | --- |
+| `1`–`4` ou `Tab` / `Shift+Tab` | Alterna abas: **Overview**, **Processes**, **GPU**, **Sensors** |
+| `+` / `-` | Ajusta o intervalo de atualização (passos de 100 ms, salvo no `config.toml`) |
+| `p` ou `Espaço` | Pausa ou retoma a atualização da tela |
+| `z` / `f` / `d` | Overview: ampliar painel / ocultar caixa de jogo / recolher membros do Storage Space |
+| `r` / `t` / `g` | Zerar mínimos e máximos da sessão / trocar tema / alternar GPU ativa |
+| `↑↓` `←→` `i` `/` | Abas Processos e GPU: selecionar linha, mudar coluna de ordem, inverter ordem, filtrar por nome ou PID |
+| `e` / `Del` / `Enter` | Processos: visão em árvore / encerrar processo; GPU: listar runtimes carregados sob demanda |
+| Mouse | Clicar abas, linhas e cabeçalhos; rolar listas (`Shift+arrastar` seleciona texto) |
+| `?` / `q` ou `Ctrl+C` | Abrir ajuda / sair |
+
+## Configuração
+
+O `wintop` cria um `config.toml` comentado na primeira execução (`%APPDATA%\wintop\config.toml` na cópia instalada, ou ao lado do `wintop.exe` na cópia portátil). Edições manuais são aplicadas em poucos segundos sem reiniciar:
+
+```toml
+interval_ms = 1000         # 100..10000 ms
+theme = "default"          # default, nord, gruvbox, dracula, mono (respeita NO_COLOR)
+language = "pt-BR"         # en-US (padrão) ou pt-BR
+show_game = true           # Caixa de jogo na Overview (tecla: f)
+fold_pool = "auto"         # Membros do Storage Space: auto, fold, expand (tecla: d)
+graph_symbols = "auto"     # auto, braille, block
+check_updates = true       # Busca de atualização verificada por Ed25519
+```
+
+Consulte [docs/configuration.md](docs/configuration.md) (em inglês) para todas as chaves, `[rtss] ignored`, cores personalizadas em `[colors]` e atalhos completos.
+
+## Documentação
+
+A documentação técnica detalhada está em inglês na pasta `docs/`:
+
+| Documento | Conteúdo |
+| --- | --- |
+| [docs/benchmarks.md](docs/benchmarks.md) | Consumo medido de CPU/RAM, latência por coletor, precisão contra cargas conhecidas e fuzzing |
+| [docs/architecture.md](docs/architecture.md) | Motor de três threads, pipeline ETW/RTSS, regras anti-anticheat e modelo de segurança elevado |
+| [docs/configuration.md](docs/configuration.md) | Referência completa de `config.toml`, temas, chaves `[colors]`, CLI e atalhos de teclado/mouse |
+| [docs/metrics.md](docs/metrics.md) | Inventário fechado de métricas, APIs/registradores do Windows, estados neutros e validação em hardware |
+| [docs/divergences.md](docs/divergences.md) | Divergências diagnosticadas frente ao Gerenciador de Tarefas, Afterburner, HWiNFO e `nvidia-smi` |
+| [docs/spikes/](docs/spikes/stage0-feasibility.md) | Registros históricos dos spikes de viabilidade da Etapa 0 e de DLSS Frame Generation via ETW |
+| [SECURITY.md](SECURITY.md) | Versões suportadas, escopo do modelo de ameaça e reporte privado de vulnerabilidades |
+| [CHANGELOG.md](CHANGELOG.md) | Histórico completo de versões |
+
+## Compilação a partir do código
+
+A versão do Rust é fixada em [rust-toolchain.toml](rust-toolchain.toml).
+
+```powershell
+cargo build --release
+cargo clippy --all-targets --locked -- -D warnings
+cargo test --locked
+```
+
+Os testes unitários rodam num terminal comum porque o manifesto `requireAdministrator` vai apenas no binário `wintop` (`[[bin]] test = false`). Os dois testes de dono de ACL em `install::tests` e os spikes em `examples/` exigem um terminal elevado:
+
+```powershell
+cargo run --example spike_pawnio
+cargo run --example spike_discos
+cargo run --example spike_nvml
+cargo run --example spike_rtss 60
+```
+
+Empacotamento, fuzz longo e teste de longa duração:
+
+```powershell
+.\scripts\package.ps1                                                       # ZIP + instalador Inno Setup em dist\
+$env:WINTOP_FUZZ_ITERS = 2000000; cargo test --profile fuzz --locked fuzz_  # 2M iterações por parser
+.\scripts\soak.ps1 -Hours 8                                                 # Terminal elevado com wintop aberto
+```
+
+## Licença
+
+O `wintop` é distribuído sob a [licença MIT](LICENSE). Os módulos assinados do PawnIO (`modules/AMDFamily17.bin` e `modules/IntelMSR.bin`) pertencem ao projeto PawnIO.Modules e são distribuídos em arquivos separados sob a **LGPL-2.1**, junto com seu código-fonte (detalhes em [modules/README.md](modules/README.md)).

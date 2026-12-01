@@ -1,7 +1,7 @@
 //! Formatação de números para a interface, em inglês americano (ponto decimal).
 //!
 //! Bytes em unidade binária com os rótulos do Gerenciador de Tarefas ("GB" = 2^30), para os
-//! valores baterem com ele (ver `docs/divergencias.md`). Bits de rede em unidade decimal.
+//! valores baterem com ele (ver `docs/divergences.md`). Bits de rede em unidade decimal.
 
 /// Número com `dec` casas, com o separador decimal do idioma da interface.
 pub fn num(v: f64, dec: usize) -> String {

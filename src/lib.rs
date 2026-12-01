@@ -2,7 +2,7 @@
 //!
 //! Sem argumentos: o motor (threads rápida, lenta e do RTSS) e a TUI. `--check`: coleta duas
 //! vezes e mostra o estado de cada métrica (só diagnostica; roda com a TUI aberta). Ver
-//! `docs/metricas.md`.
+//! `docs/metrics.md`.
 
 mod check;
 mod collect;

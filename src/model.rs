@@ -1,7 +1,7 @@
 //! Dados coletados (snapshots) e o estado de cada métrica.
 //!
 //! Regra do projeto: toda métrica aparece. Sem dado, ela carrega o motivo: um estado neutro
-//! (listado em `docs/metricas.md`, ex.: "desconectada") ou uma falha (exibida em vermelho).
+//! (listado em `docs/metrics.md`, ex.: "desconectada") ou uma falha (exibida em vermelho).
 
 use std::fmt;
 use std::time::Duration;

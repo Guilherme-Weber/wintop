@@ -1,138 +1,179 @@
-# wintop
+<div align="center">
+  <img src="docs/images/logo.png" alt="wintop logo" width="84" height="84" />
+  <h1>wintop</h1>
+  <p><strong>A Windows terminal system monitor in Rust that replaces Task Manager and MSI Afterburner graphs in one screen.</strong></p>
 
-Monitor de sistema em terminal (TUI) para Windows, escrito em Rust. Reúne numa única tela as
-informações que normalmente exigem o Gerenciador de Tarefas e o MSI Afterburner abertos ao mesmo
-tempo: uso de CPU por thread, temperatura e potência do processador, memória, discos individuais
-(com temperatura e membros de Storage Spaces), rede, GPU e VRAM por processo, e FPS e frametime
-de jogos.
+  <p>
+    <a href="https://github.com/Guilherme-Weber/wintop/releases/latest"><img src="https://img.shields.io/github/v/release/Guilherme-Weber/wintop?style=flat-square" alt="Latest release" /></a>
+    <a href="https://github.com/Guilherme-Weber/wintop/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/Guilherme-Weber/wintop/ci.yml?branch=main&style=flat-square&label=CI" alt="CI status" /></a>
+    <a href="LICENSE"><img src="https://img.shields.io/github/license/Guilherme-Weber/wintop?style=flat-square" alt="MIT license" /></a>
+    <img src="https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-0078D4?style=flat-square" alt="Windows 10/11 x64" />
+    <img src="https://img.shields.io/badge/rust-1.100%2B-orange?style=flat-square" alt="Rust 1.100+" />
+  </p>
 
-## Estado
+  <p>
+    <strong>English</strong> · <a href="README.pt-BR.md">Português (Brasil)</a>
+  </p>
+</div>
 
-Versão 1.4.7. O histórico está em
-[CHANGELOG.md](CHANGELOG.md), o inventário completo de métricas em
-[docs/metricas.md](docs/metricas.md), as diferenças conhecidas em relação ao Gerenciador de
-Tarefas em [docs/divergencias.md](docs/divergencias.md) e as provas de viabilidade de cada fonte
-em [docs/spike-etapa0.md](docs/spike-etapa0.md).
+<p align="center">
+  <img src="docs/images/overview.png" alt="wintop Overview tab showing CPU, RAM, GPU, VRAM, disks, network, and live ETW game FPS with DLSS 4x frame generation" width="100%" />
+</p>
 
-## Instalação
+`wintop` puts per-thread CPU graphs, AMD and Intel package temperatures and power, compressed RAM breakdown, per-disk I/O and temperatures (including Windows Storage Spaces), mirrored network traffic, WDDM + NVML GPU telemetry, per-process VRAM, and real-time game FPS/frametime with DLSS Frame Generation into a single 3.27 MiB native executable.
 
-O caminho mais simples é o instalador: baixe o `wintop-<versão>-setup.exe` da página de
-[releases](https://github.com/Guilherme-Weber/wintop/releases) e execute. O assistente (em
-português ou inglês, conforme o Windows):
+Every metric follows one rule: when running elevated, nothing fails silently. A broken sensor appears in red with its exact error message; expected empty states (such as a spun-down HDD or disconnected NIC) appear in gray.
 
-- instala em `C:\Program Files\wintop` com o atalho sem UAC no Menu Iniciar (ver
-  [Atalho sem UAC](#atalho-sem-uac)); por dentro, roda o mesmo `wintop.exe --install`;
-- instala o [PawnIO](https://pawnio.eu), se ainda não estiver instalado (caixa marcada por
-  padrão: baixa o instalador oficial da versão fixada e confere o SHA-256 antes de executar);
-- oferece abrir a página de download do RTSS (caixa desmarcada; ele não pode ser
-  redistribuído) e abrir o wintop no fim.
+<details>
+<summary><strong>More screenshots: Processes, GPU per-process, and Sensors tabs</strong></summary>
 
-A desinstalação fica em Configurações > Aplicativos > Aplicativos instalados (equivale a
-`wintop --uninstall`; o `config.toml` do usuário é mantido). Rodar o instalador de uma versão
-nova sobre a instalada atualiza a cópia, mesmo com o wintop aberto.
+<p><strong>Processes tab:</strong> zero-handle listing via <code>SystemProcessInformation</code>, process tree (<code>e</code>), live filter (<code>/</code>), and termination modal (<code>Del</code>).</p>
+<p><img src="docs/images/processes.png" alt="wintop Processes tab" width="100%" /></p>
 
-Sem instalador, baixe o `wintop-<versão>-windows-x64.zip`, extraia e abra o `wintop.exe`.
-Na primeira abertura, o wintop pergunta como rodar:
+<p><strong>GPU tab:</strong> per-process local, shared, and paged VRAM, per-engine load, and on-demand runtime detection (<code>Enter</code>, skipped on RTSS-hooked games).</p>
+<p><img src="docs/images/gpu.png" alt="wintop GPU tab" width="100%" /></p>
 
-- **Install**: copia para `C:\Program Files\wintop` e cria um atalho no Menu Iniciar que o abre
-  sem a janela do UAC (ver [Atalho sem UAC](#atalho-sem-uac)); em seguida, abre a cópia
-  instalada. Equivale a `.\wintop.exe --install` num terminal como administrador.
-- **Portable**: roda da própria pasta, com o `config.toml` gravado ao lado do executável (a
-  presença desse arquivo marca a cópia como portátil e a pergunta não volta). A pasta `modules`
-  precisa ficar ao lado do executável.
+<p><strong>Sensors tab:</strong> session current, min, and max across CPU, all GPUs, and every disk (including SMART status).</p>
+<p><img src="docs/images/sensors.png" alt="wintop Sensors tab" width="100%" /></p>
 
-### Atualização automática
+</details>
 
-A cada abertura, o wintop consulta a última release publicada no GitHub (uma requisição, numa
-thread, sem atrasar a interface; sem rede, nada aparece). Havendo versão nova, a interface
-pergunta se deve atualizar; com `y`, baixa o zip, confere a assinatura ed25519 (`.zip.sig` da
-release) com a chave pública embutida no executável, troca o `wintop.exe` e os módulos da cópia
-em uso (instalada ou portátil) e reabre o programa. Um pacote sem assinatura válida, ou de outra
-versão que não a anunciada, é recusado sem alterar nada. A consulta pode ser desligada com
-`check_updates = false` no `config.toml`.
+## Why wintop
 
-O executável não tem assinatura Authenticode: o Windows pode mostrar o aviso do SmartScreen
-("Mais informações" > "Executar assim mesmo") e o UAC mostra editor desconhecido. Por isso,
-confira o download antes de executá-lo:
+Monitoring a Windows desktop or gaming rig usually means keeping Task Manager open for WDDM VRAM and disks, MSI Afterburner or HWiNFO for temperatures and frame graphs, and a separate tool for GPU processes. `wintop` consolidates those views with a measured `0.050%` average CPU footprint over 3 hours of continuous use.
+
+| Capability | `wintop` | Task Manager | MSI Afterburner + RTSS | Cross-platform TUIs |
+| --- | --- | --- | --- | --- |
+| Per-thread CPU graphs + kernel share | Yes | Graph only (no kernel split in grid) | Graph strip | Yes |
+| CPU temp & package power (AMD SMN / Intel MSR) | Yes (via PawnIO) | No | Yes (bundled kernel driver) | Partial / WMI |
+| RAM breakdown (in use, compressed + raw, modified, standby, SMBIOS) | Yes | Partial (no raw compressed ratio) | Total only | Basic |
+| Disk temp (NVMe + SMART) without waking sleeping HDDs | Yes | No | No | Rare |
+| Windows Storage Spaces member grouping & max temp | Yes | Virtual disk only | No | No |
+| Dedicated + shared VRAM by category (`game`, `app`, `browser`, `compositor`) | Yes | Adapter totals only | Total only | No |
+| Per-process VRAM & per-engine GPU % + on-demand runtimes | Yes | Basic columns | No | No |
+| Exact FPS, frametime, 1%/0.1% lows, and DLSS Frame Gen real FPS | Yes (ETW + RTSS) | No | Yes (with OSD/hooks) | No |
+
+## Measured performance and hardening
+
+Numbers below were measured on an AMD Ryzen 7 5700X3D (16 threads), NVIDIA RTX 5070 Ti, 9 disks, Windows 11 x64 (`v1.4.7`, 1000 ms refresh interval). See [docs/benchmarks.md](docs/benchmarks.md) for full methodology, per-collector latencies, accuracy checks against synthetic loads, and reproduction commands.
+
+- **CPU overhead:** `0.050%` system CPU average for `wintop.exe` over 3.07 hours of live uptime (`0.075%` `wintop.exe` + `0.296%` `conhost.exe` over a 30 s live sample; `0.06%–0.10%` combined in fullscreen Windows Terminal).
+- **Memory footprint:** `12.4 MiB` working set / `38.8 MiB` private commit after 3 hours (`nvml.dll` accounts for ~26 MiB; replacing disk PDH with `IOCTL_DISK_PERFORMANCE` saved ~54 MiB).
+- **Anticheat-safe design:** process listing uses a single `NtQuerySystemInformation` call without opening process handles; on-demand GPU runtime inspection refuses to open the active game or any RTSS-hooked PID.
+- **Hardened elevated execution:** static and dynamic DLL loading locked to `System32`, ACL-verified `<Program Files>\wintop` install with native COM `ITaskService` no-UAC launch, anti-symlink/junction user file boundary, and Ed25519-signed in-place updates. Full details in [docs/architecture.md](docs/architecture.md).
+- **Verified parsers:** 270 library tests (245 active + 25 hardware integration tests), 14 example tests, and 14 parser fuzz targets verified at 2,000,000 iterations each with overflow checks enabled.
+
+## Installation
+
+### Installer (recommended)
+
+Download `wintop-<version>-setup.exe` from [GitHub Releases](https://github.com/Guilherme-Weber/wintop/releases/latest) and run it. The wizard (English or Portuguese, matching Windows):
+
+1. Installs `wintop` to `C:\Program Files\wintop` and creates a Start menu shortcut that launches elevated without a UAC prompt (via an ACL-checked scheduled task).
+2. Installs [PawnIO](https://pawnio.eu) if missing (checked by default; downloads the pinned official release and verifies its SHA-256 before running).
+3. Optionally opens the [RTSS](https://www.guru3d.com/download/rtss-rivatuner-statistics-server-download/) download page (unchecked by default; RTSS cannot be redistributed).
+
+Uninstall from **Settings > Apps > Installed apps** or run `wintop --uninstall` (your `config.toml` is preserved). Running a newer installer updates an existing installation in place, even while `wintop` is open.
+
+### Portable ZIP
+
+Download `wintop-<version>-windows-x64.zip` from [GitHub Releases](https://github.com/Guilherme-Weber/wintop/releases/latest), extract it, and run `wintop.exe`. On first launch, `wintop` asks how you want to run it:
+
+- **Install:** copies to `C:\Program Files\wintop`, registers the Apps entry and no-UAC Start menu shortcut, and opens the installed copy (equivalent to `wintop --install`).
+- **Portable:** runs from the extracted folder and writes `config.toml` next to `wintop.exe`. Keep the `modules` folder next to the executable.
+
+### Auto-updates and release verification
+
+On startup, `wintop` checks the latest GitHub Release on a background thread (disable with `check_updates = false`). If a newer version exists, pressing `y` downloads the ZIP, verifies its Ed25519 signature (`.zip.sig`) against the public key embedded in the binary, swaps `wintop.exe` and `modules/`, and restarts.
+
+> [!NOTE]
+> `wintop.exe` does not have an Authenticode certificate, so Windows SmartScreen may show an unknown publisher warning. Verify any release download before running it:
+
+<details>
+<summary><strong>Verify SHA-256 hash and GitHub build attestation</strong></summary>
 
 ```powershell
-# hash: igual ao do arquivo .sha256 da release
-(Get-FileHash wintop-<versão>-windows-x64.zip -Algorithm SHA256).Hash
-# procedência: compilado pelo GitHub Actions a partir deste repositório (GitHub CLI)
-gh attestation verify wintop-<versão>-windows-x64.zip -R Guilherme-Weber/wintop
+# Compare SHA-256 against the .sha256 file attached to the release
+(Get-FileHash wintop-<version>-windows-x64.zip -Algorithm SHA256).Hash
+
+# Verify GitHub Actions build provenance (requires GitHub CLI)
+gh attestation verify wintop-<version>-windows-x64.zip -R Guilherme-Weber/wintop
 ```
 
-O zip é reproduzível a partir do código: `.\scripts\package.ps1` no commit da versão gera o
-mesmo pacote (exceto pelas diferenças de versão do compilador MSVC entre máquinas).
+The release ZIP is reproducible from source: running `.\scripts\package.ps1` at a release tag produces the same package layout.
 
-## Uso
+</details>
+
+## Requirements and hardware support
+
+| Component | Requirement | Notes |
+| --- | --- | --- |
+| OS | Windows 10 or 11 (64-bit) | Requires Administrator elevation (`requireAdministrator` manifest). |
+| GPU (NVIDIA) | Recent NVIDIA driver (`nvml.dll`) | Full NVML + WDDM PDH metrics (utilization, clocks, power, fans, PCIe, physical + dedicated + shared VRAM). |
+| GPU (AMD / Intel) | WDDM driver (DXGI + PDH) | Name, driver, GPU %, video encode/decode %, dedicated & shared VRAM, and per-process GPU tab. Press `g` to switch GPUs. |
+| CPU sensors | [PawnIO](https://pawnio.eu) (`winget install namazso.PawnIO`) | AMD Ryzen (17h–1Ah Tctl + package power; CCD verified on Zen 3) and Intel Core/Xeon (package, per-core temps, RAPL power). |
+| Game FPS / frametime | [RTSS](https://www.guru3d.com/download/rtss-rivatuner-statistics-server-download/) (optional) | Identifies the foreground game (API, resolution, GPU time) and provides pipe fallback. D3D10–12 frames and DLSS Frame Gen real FPS come from Windows ETW. |
+| Classic console (`conhost`) | Windows 10/11 console | If the default font (Consolas) lacks braille glyphs, `wintop` temporarily switches to an installed braille-capable monospace font (Cascadia Mono, DejaVu Sans Mono) and restores Consolas on exit, or draws half-blocks (`graph_symbols`). |
+
+## Usage
+
+### CLI commands
 
 ```powershell
-wintop            # interface
-wintop --check    # diagnóstico de todas as fontes, sem interface
-wintop --install  # copia para Program Files e cria o atalho sem UAC (tarefa agendada)
-wintop --uninstall
-wintop --version
+wintop                  # Launch the TUI
+wintop --check          # Diagnose all metric sources without opening the TUI
+wintop --check --json   # Same diagnostic report as JSON (runs even with TUI open)
+wintop --install        # Install to C:\Program Files\wintop with no-UAC shortcut
+wintop --uninstall      # Remove scheduled task, shortcut, Apps entry, and installed copy
+wintop --version        # Print version
 ```
 
-Na interface: `1` a `4` (ou `Tab`/`Shift+Tab`) trocam de aba, `+` e `-` ajustam o intervalo de atualização (passos de
-100 ms), `r` zera os mínimos e máximos da sessão, `f` oculta ou mostra a caixa de FPS e frametime,
-`d` recolhe os membros do Storage Space e `q`
-(ou `Ctrl+C`) sai. Nas abas Processos e GPU, as setas (ou `j`/`k`, `PgUp`/`PgDn`,
-`Home`/`End`) selecionam; na aba Processos, `←`/`→` mudam a coluna da ordem, `i` inverte e `/`
-filtra pelo nome ou PID; na aba GPU, `Enter` lista os runtimes de GPU do processo selecionado
-(lendo os módulos carregados; nunca em aplicativos com o hook do RTSS, que podem ser jogos com
-anticheat). `t` troca o tema. A interface é em inglês.
+### Essential controls
 
-## Configuração
+| Key / input | Action |
+| --- | --- |
+| `1`–`4` or `Tab` / `Shift+Tab` | Switch tabs: **Overview**, **Processes**, **GPU**, **Sensors** |
+| `+` / `-` | Adjust refresh interval (100 ms steps, persisted to `config.toml`) |
+| `p` or `Space` | Pause / resume screen updates |
+| `z` / `f` / `d` | Overview: zoom a panel / toggle game box / fold Storage Space members |
+| `r` / `t` / `g` | Reset session min/max / cycle color theme / switch active GPU |
+| `↑↓` `←→` `i` `/` | Processes & GPU tabs: select row, change sort column, invert order, filter by name or PID |
+| `e` / `Del` / `Enter` | Processes: tree view / end process; GPU: inspect loaded runtimes on demand |
+| Mouse | Click tabs, rows, and sort headers; scroll lists (`Shift+drag` selects text) |
+| `?` / `q` or `Ctrl+C` | Open help overlay / quit |
 
-O arquivo `%APPDATA%\wintop\config.toml` (na cópia portátil, `config.toml` ao lado do
-executável) é criado na primeira execução, com comentários:
-intervalo de atualização, tema (`default`, `nord`, `gruvbox`, `dracula`, `mono`), recolhimento
-dos membros do Storage Space, lista de aplicativos que o RTSS acompanha mas não são jogos, busca
-de atualização (`check_updates`), modo debug (`debug`, gera `wintop-debug.log` rotativo) e cores
-avulsas (`[colors]`, em `#rrggbb`). O idioma da interface é escolhido em `language`: `en-US`
-(padrão) ou `pt-BR` (português do Brasil, com vírgula decimal); erros vindos do sistema e dos
-drivers aparecem como o Windows os informa. As mudanças feitas na interface (`+`/`-`, `t`, `d`, `f`) são
-gravadas no próprio arquivo, preservando os comentários. Um arquivo com erro de sintaxe não
-impede a abertura: o wintop usa os padrões, avisa no rodapé e não o regrava.
+## Configuration
 
-## Atalho sem UAC
+`wintop` generates a commented `config.toml` on first launch (`%APPDATA%\wintop\config.toml` when installed, or next to `wintop.exe` in portable mode). Edits reload automatically within seconds without restarting:
 
-`wintop --install` copia o executável e a pasta `modules` para `C:\Program Files\wintop`, cria
-uma tarefa agendada que executa o wintop com privilégio máximo (somente com o login do usuário,
-sem gatilhos) e um atalho no Menu Iniciar que dispara essa tarefa, sem a janela do UAC. Antes de
-criar a tarefa, o instalador confere que nenhum usuário sem elevação pode alterar a pasta ou o
-executável (a pasta recebe dono Administradores e uma ACL própria); caso contrário, recusa a
-instalação. Aberto pelo atalho, o wintop usa o console clássico do Windows (o Agendador de
-Tarefas não repassa para o Windows Terminal). `wintop --install` também registra o wintop em
-"Aplicativos instalados". `wintop --uninstall` remove a tarefa, o atalho, essa entrada e a cópia
-instalada (inclusive quando roda a partir dela).
+```toml
+interval_ms = 1000         # 100..10000 ms
+theme = "default"          # default, nord, gruvbox, dracula, mono (respects NO_COLOR)
+language = "en-US"         # en-US or pt-BR
+show_game = true           # Overview game box (key: f)
+fold_pool = "auto"         # Storage Space members: auto, fold, expand (key: d)
+graph_symbols = "auto"     # auto, braille, block
+check_updates = true       # Ed25519-verified GitHub Release check
+```
 
-Com o atalho instalado, qualquer programa do usuário consegue abrir o wintop elevado. Por isso o
-que o wintop lê e grava na pasta do usuário (o `config.toml`) passa por verificações: links,
-redirecionamentos e caminhos que não sejam locais são recusados.
+See [docs/configuration.md](docs/configuration.md) for all keys, `[rtss] ignored`, `[colors]` hex overrides, and complete keyboard/mouse bindings.
 
-## Requisitos
+## Documentation
 
-- Windows 10 ou 11, 64 bits.
-- Execução como administrador (o executável solicita elevação).
-- GPU NVIDIA com driver recente (NVML) para todas as métricas da GPU. GPUs AMD e Intel aparecem
-  com nome, driver, uso, encoder/decoder e VRAM (DXGI e contadores do Windows); com mais de uma
-  GPU, a tecla `g` troca a exibida.
-- [RivaTuner Statistics Server](https://www.guru3d.com/download/rtss-rivatuner-statistics-server-download/)
-  para identificar o jogo (API, resolução, tempo de GPU). Os frames vêm do ETW (DXGI), com o
-  pipe do RTSS de reserva; com DLSS Frame Generation, o FPS real aparece ao lado do apresentado.
-- [PawnIO](https://pawnio.eu) para temperatura e potência do processador, AMD (Tctl e CCDs) ou
-  Intel (pacote e cada núcleo) (`winget install namazso.PawnIO`).
-- No console clássico (conhost) os gráficos usam braille. Se a fonte do console não tiver esses
-  caracteres (a Consolas, padrão do Windows 10), o wintop troca para uma fonte monoespaçada
-  instalada que os tenha (Cascadia Mono, DejaVu Sans Mono, etc.) e restaura a original ao sair;
-  sem nenhuma, desenha com blocos. A opção `graph_symbols` do `config.toml` fixa o modo.
+| Document | Contents |
+| --- | --- |
+| [docs/benchmarks.md](docs/benchmarks.md) | Measured CPU/RAM overhead, per-collector latencies, synthetic load accuracy checks, and fuzz coverage |
+| [docs/architecture.md](docs/architecture.md) | Three-thread engine design, ETW/RTSS frame pipeline, anticheat rules, and elevated security model |
+| [docs/configuration.md](docs/configuration.md) | Full `config.toml` schema, themes, `[colors]` tokens, CLI options, and keyboard/mouse bindings |
+| [docs/metrics.md](docs/metrics.md) | Closed inventory of every metric, Windows API/register source, neutral states, and hardware verification |
+| [docs/divergences.md](docs/divergences.md) | Documented differences vs Task Manager, MSI Afterburner, HWiNFO, and `nvidia-smi` |
+| [docs/spikes/](docs/spikes/stage0-feasibility.md) | Historical feasibility records for Stage 0 hardware spikes and DLSS Frame Generation ETW research |
+| [SECURITY.md](SECURITY.md) | Supported versions, threat model scope, and private vulnerability reporting |
+| [CHANGELOG.md](CHANGELOG.md) | Full release history |
 
-## Compilação
+## Building from source
 
-A versão do Rust é fixada em `rust-toolchain.toml`.
+The Rust toolchain version is pinned in [rust-toolchain.toml](rust-toolchain.toml).
 
 ```powershell
 cargo build --release
@@ -140,9 +181,7 @@ cargo clippy --all-targets --locked -- -D warnings
 cargo test --locked
 ```
 
-Os testes rodam num terminal comum (o manifesto de administrador vai só no executável
-principal). Os programas de prova de cada fonte ficam em `examples/` e exigem um terminal
-elevado, pelo acesso a hardware que fazem:
+Unit tests run in a regular (unelevated) terminal because the `requireAdministrator` manifest is applied only to the `wintop` binary (`[[bin]] test = false`). The two ACL owner tests in `install::tests` and the standalone hardware spikes in `examples/` require an elevated terminal:
 
 ```powershell
 cargo run --example spike_pawnio
@@ -151,17 +190,14 @@ cargo run --example spike_nvml
 cargo run --example spike_rtss 60
 ```
 
-O pacote de distribuição (o mesmo que a release publica) sai de `.\scripts\package.ps1`, em
-`dist\`. Fuzz longo dos parsers e teste de longa duração:
+Packaging, long fuzzing, and soak testing:
 
 ```powershell
-$env:WINTOP_FUZZ_ITERS = 2000000; cargo test --profile fuzz --locked fuzz_
-.\scripts\soak.ps1 -Hours 8   # terminal elevado, com o wintop aberto
+.\scripts\package.ps1                                                       # Release zip + Inno Setup installer in dist\
+$env:WINTOP_FUZZ_ITERS = 2000000; cargo test --profile fuzz --locked fuzz_  # 2M iterations per parser target
+.\scripts\soak.ps1 -Hours 8                                                 # Elevated terminal with wintop running
 ```
 
-## Licença
+## License
 
-Distribuído sob a licença MIT (arquivo [LICENSE](LICENSE)). Os módulos `modules/AMDFamily17.bin`
-e `modules/IntelMSR.bin` pertencem ao projeto PawnIO.Modules e são distribuídos sob a LGPL-2.1,
-em arquivos separados
-(detalhes em [modules/README.md](modules/README.md)).
+`wintop` is distributed under the [MIT License](LICENSE). The signed PawnIO modules (`modules/AMDFamily17.bin` and `modules/IntelMSR.bin`) belong to the PawnIO.Modules project and are distributed as separate files under **LGPL-2.1** alongside their source code (see [modules/README.md](modules/README.md)).

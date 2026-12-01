@@ -1,27 +1,29 @@
-# Política de segurança
+# Security policy
 
-O wintop roda como administrador e, com o atalho instalado (`wintop --install`), pode ser
-aberto elevado por qualquer programa do usuário sem a janela do UAC. Falhas que permitam a um
-processo sem elevação obter efeito como administrador por meio do wintop (gravar ou ler onde não
-poderia, carregar código, alterar a instalação) são tratadas como prioridade.
+`wintop` runs as Administrator. When installed with `wintop --install`, any unelevated process in the user session can launch it elevated without a UAC prompt via the scheduled task. Issues that let an unelevated process gain administrator effects through `wintop` (such as reading or writing protected files, loading untrusted code, or tampering with the installation) are treated as high priority.
 
-## Versões suportadas
+## Supported versions
 
-Somente a versão mais recente publicada em
-[releases](https://github.com/Guilherme-Weber/wintop/releases) recebe correções.
+Only the latest release published on [GitHub Releases](https://github.com/Guilherme-Weber/wintop/releases) receives security fixes.
 
-## Como reportar
+## Reporting a vulnerability
 
-Não abra uma issue pública. Use o reporte privado do GitHub: aba **Security** do repositório,
-botão **Report a vulnerability**. Inclua a versão (`wintop --version`), a versão do Windows, os
-passos para reproduzir e o impacto observado.
+Do not open a public issue. Use GitHub's private vulnerability reporting: open the repository's **Security** tab and click **Report a vulnerability**.
 
-O recebimento é confirmado em até 7 dias. A correção é publicada numa nova versão, com crédito a
-quem reportou, se desejado, depois que a correção estiver disponível.
+Include:
+- The version from `wintop --version`
+- Your Windows version
+- Steps to reproduce
+- The observed impact
 
-## Escopo
+Receipt is acknowledged within 7 days. Fixes ship in a new release, with credit to the reporter if requested once the fix is public.
 
-- O executável `wintop.exe`, o instalador (`--install`/`--uninstall`) e os scripts de
-  `scripts/`.
-- Fora do escopo: vulnerabilidades do PawnIO, do RTSS, do driver da NVIDIA ou do Windows (reporte
-  aos respectivos projetos), e ações que já exigem ser administrador.
+## Scope
+
+In scope:
+- `wintop.exe`, including the auto-updater (`src/update.rs`), user-file boundary (`src/userfile.rs`), and installer (`--install` / `--uninstall`)
+- Release and packaging scripts in `scripts/` and `installer/`
+
+Out of scope:
+- Vulnerabilities in PawnIO, RTSS, NVIDIA drivers, or Windows itself (report those upstream)
+- Actions that already require administrator privileges
