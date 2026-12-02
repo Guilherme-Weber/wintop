@@ -95,11 +95,13 @@ Every metric is checked against known synthetic loads or reference tools.
 | AMD CPU temperature (Tctl) | MSI Afterburner on Ryzen 7 5700X3D | 53.6–54.1 °C vs 53.6–54.2 °C; 58.8–60.0 °C vs 58.9–60.0 °C | Within ±0.2 °C |
 | Intel CPU temperature (Package & cores) | Xeon E5-2670 v3 on Windows 10 (`IntelMSR`) | Validated against HWiNFO/hardware | Verified in v1.4.5 |
 | Disk temperatures (NVMe and SATA) | PowerShell `Get-StorageReliabilityCounter` across 8 physical drives | Within ≤ 1 °C on all drives | Matches |
+| USB flash drive capacity fallbacks | 3 real USB drives (`SMI USB DISK` 234.4 GiB, `Kingston DataTraveler 3.0` 28.8 GiB, `SanDisk Cruzer Blade` 14.9 GiB) via `capacidade_pelas_reservas` | Exact byte match across `LENGTH_INFO`, `GEOMETRY_EX`, and `READ_CAPACITY`; `wintop --check` 0 failures | Verified on 3 USB drives |
 | GPU without NVML (DXGI + PDH) | RTX 5070 Ti with NVML forced to fail vs NVML | VRAM identical; GPU % within 2 pts under load, 6 pts idle (Copy spikes) | Verified via `sem_nvml_bate_com_o_nvml` |
 | VRAM per process | `fps_probe` allocating 256 MiB D3D11 textures | 270 MiB local VRAM reported | Matches allocation + runtime overhead |
 | FPS and 1% / 0.1% lows (ETW) | `fps_probe` D3D11 (expected 92.59 FPS, 50 ms stutters -> 20.00 FPS lows) | 92.75 FPS (ETW exact), 92.62 FPS (pipe); 1% low 19.96, 0.1% low 19.90 | Within 0.2% |
 | Freeze detection | `fps_probe` 1.5 s stall | FPS drops within 250 ms ticks (68 → 46 → 20), then reports no frames | Verified |
 | DLSS Multi-Frame Generation (4x) | Zenless Zone Zero (D3D12, Reflex, MFG 4x) and `fps_probe --fg 4` | ZZZ: ~190 presented vs ~47 real (4x); probe: 92.10 vs 92.59 total, 22.91 vs 23.15 real, 4x | Exact multiplier and real FPS |
+| AMD FSR Frame Interpolation and Intel XeSS-FG | S.T.A.L.K.E.R. 2 (D3D12, 60 s per mode) via `Intel-PresentMon` ETW; Indiana Jones (Vulkan) live check | FSR FG: 7,108 DXGI presents vs 3,557 `AppSimStart` (2.00×); XeSS-FG: 2,916 `Orig` + 2,917 `XeFG` = 5,833 presents (2.00×); Vulkan FG confirmed live | Verified live |
 
 ### Reproducing accuracy and hardware tests
 
@@ -129,8 +131,8 @@ cargo test --release -- --ignored --test-threads=1 --nocapture carga_conhecida m
 
 Counts verified at v1.4.7:
 
-- **Library tests (`cargo test --lib -- --list`):** 270 total (245 active unit/snapshot/fuzz tests + 25 `#[ignore]` hardware and live integration tests).
-- **Example parser tests (`cargo test --examples --locked -- --list`):** 14 active unit tests.
+- **Library tests (`cargo test --lib -- --list`):** 273 total (248 active unit/snapshot/fuzz tests + 25 `#[ignore]` hardware and live integration tests).
+- **Example parser tests (`cargo test --examples --locked -- --list`):** 15 active unit tests.
 - **Zero-dependency parser fuzzer (`src/fuzz.rs`):** 14 `fuzz_*` targets covering `config.toml`, hex colors, Windows path checks, PDH instance strings, RTSS Shared Memory v2 layouts, 1%/0.1% low calculations, ETW TraceLogging payloads, SMART buffers, SMBIOS Type 17 tables, pagefile lists, and signed update ZIP structures.
   - Default test suite and CI run: 20,000 iterations per target.
   - Long fuzz run (`[profile.fuzz]`, release optimization with `overflow-checks = true` and `debug-assertions = true`): 2,000,000 iterations per target completed in ~65 s with zero panics or invariant violations.
@@ -149,5 +151,4 @@ To keep claims accurate, these paths are implemented and unit-tested against spe
 - **Physical AMD and Intel GPUs:** the non-NVML path (DXGI + PDH) was verified by forcing NVML failure on an NVIDIA RTX 5070 Ti; AMD and Intel video engine names (`VideoCodec`, `VideoEncode`) follow WDDM documentation.
 - **AMD Zen 2, Zen 4, and Zen 5 CCD offsets:** Tctl and package power work across families 17h–1Ah, while per-CCD temperatures remain neutral until verified on physical silicon for each family.
 - **HDD in real spin-down:** `GetDevicePowerState` is checked before every SMART query to avoid waking sleeping drives, and the state machine is unit-tested, but none of the benchmark drives entered full spin-down during live runs.
-- **USB flash drive capacity fallbacks:** `IOCTL_DISK_GET_DRIVE_GEOMETRY_EX` and `IOCTL_STORAGE_READ_CAPACITY` fallbacks are unit-tested but not yet exercised on a physical USB drive that rejects `IOCTL_DISK_GET_LENGTH_INFO`.
-- **AMD FSR Frame Generation without NVIDIA Reflex:** only presented FPS is shown when Reflex PCL ETW markers are absent.
+- **Legacy AMD FSR 3.0/3.1 Frame Generation without `Intel-PresentMon` or Reflex:** titles that emit neither `Intel-PresentMon` (`{ECAA4712-4644-442F-B94C-A32F6CF8A499}`) nor NVIDIA Reflex `PCL` markers report presented FPS only.

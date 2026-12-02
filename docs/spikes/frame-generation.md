@@ -35,3 +35,14 @@ Production pipeline adopted in v1.2.0:
 - **Real FPS:** `PCLStatsEvent` `SIM_START` (`0`).
 - **Multiplier:** `PCLStatsEventV3` marker `22` (`Value`), with effective ratio `presented / real` for dynamic Frame Generation.
 - **Fallback:** RTSS pipe and Shared Memory remain active for non-DXGI games (Vulkan, OpenGL, D3D9).
+
+## Follow-up spike: AMD FSR Frame Interpolation and Intel XeSS-FG (2026-12-01)
+
+Tested on **S.T.A.L.K.E.R. 2** (`Stalker2-Win64-Shipping.exe`, D3D12, RTX 5070 Ti, 60 s per mode) after extending `examples/spike_framegen.rs` to subscribe to the cross-vendor **`Intel-PresentMon`** ETW provider (`{ECAA4712-4644-442F-B94C-A32F6CF8A499}`) with packed binary parsing (no TDH required):
+
+| Mode (60 s live run) | DXGI `Present/Start` | `Intel-PresentMon` events | `PCLStats` `SIM_START` | Observed ratio |
+| --- | --- | --- | --- | --- |
+| AMD FSR Frame Interpolation | 7,108 (~160/s) | `AppSimStart`: 3,557 (~80/s), `AppPresentStart`: 3,556 (~80/s) | 3,556 (~80/s) | 2.00× exact |
+| Intel XeSS-FG | 5,833 (~100/s) | `PresentFrameType(Orig)`: 2,916, `PresentFrameType(XeFG)`: 2,917, `AppSimStart`: 2,917 | 0 (inactive) | 2.00× exact (100% of frames classified) |
+
+Because `S.T.A.L.K.E.R. 2` emits both `PCL` `SIM_START` and `Intel-PresentMon` `AppSimStart` under FSR Frame Interpolation, `EtwFrames` keeps separate queues per source and selects by priority (`PresentFrameType`/`FlipFrameType` explicit classification first, then `PCL`, then `Intel-PresentMon` `AppSimStart`) so real frames are never double-counted. Live verification also confirmed DLSS, FSR, and XeSS Frame Generation in `S.T.A.L.K.E.R. 2` (D3D12) and Frame Generation in *Indiana Jones and the Great Circle* (Vulkan). Legacy FSR 3.0/3.1 titles that emit neither `Intel-PresentMon` nor Reflex `PCL` still report presented FPS only.

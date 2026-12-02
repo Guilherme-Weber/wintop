@@ -51,7 +51,7 @@ Monitoring a Windows desktop or gaming rig usually means keeping Task Manager op
 | Windows Storage Spaces member grouping & max temp | Yes | Virtual disk only | No | No |
 | Dedicated + shared VRAM by category (`game`, `app`, `browser`, `compositor`) | Yes | Adapter totals only | Total only | No |
 | Per-process VRAM & per-engine GPU % + on-demand runtimes | Yes | Basic columns | No | No |
-| Exact FPS, frametime, 1%/0.1% lows, and DLSS Frame Gen real FPS | Yes (ETW + RTSS) | No | Yes (with OSD/hooks) | No |
+| Exact FPS, frametime, 1%/0.1% lows, and Frame Gen real FPS (DLSS, FSR, XeSS) | Yes (ETW + RTSS) | No | Yes (with OSD/hooks) | No |
 
 ## Measured performance and hardening
 
@@ -61,7 +61,7 @@ Numbers below were measured on an AMD Ryzen 7 5700X3D (16 threads), NVIDIA RTX 5
 - **Memory footprint:** `12.4 MiB` working set / `38.8 MiB` private commit after 3 hours (`nvml.dll` accounts for ~26 MiB; replacing disk PDH with `IOCTL_DISK_PERFORMANCE` saved ~54 MiB).
 - **Anticheat-safe design:** process listing uses a single `NtQuerySystemInformation` call without opening process handles; on-demand GPU runtime inspection refuses to open the active game or any RTSS-hooked PID.
 - **Hardened elevated execution:** static and dynamic DLL loading locked to `System32`, ACL-verified `<Program Files>\wintop` install with native COM `ITaskService` no-UAC launch, anti-symlink/junction user file boundary, and Ed25519-signed in-place updates. Full details in [docs/architecture.md](docs/architecture.md).
-- **Verified parsers:** 270 library tests (245 active + 25 hardware integration tests), 14 example tests, and 14 parser fuzz targets verified at 2,000,000 iterations each with overflow checks enabled.
+- **Verified parsers:** 273 library tests (248 active + 25 hardware integration tests), 15 example tests, and 14 parser fuzz targets verified at 2,000,000 iterations each with overflow checks enabled.
 
 ## Installation
 
@@ -112,7 +112,7 @@ The release ZIP is reproducible from source: running `.\scripts\package.ps1` at 
 | GPU (NVIDIA) | Recent NVIDIA driver (`nvml.dll`) | Full NVML + WDDM PDH metrics (utilization, clocks, power, fans, PCIe, physical + dedicated + shared VRAM). |
 | GPU (AMD / Intel) | WDDM driver (DXGI + PDH) | Name, driver, GPU %, video encode/decode %, dedicated & shared VRAM, and per-process GPU tab. Press `g` to switch GPUs. |
 | CPU sensors | [PawnIO](https://pawnio.eu) (`winget install namazso.PawnIO`) | AMD Ryzen (17h–1Ah Tctl + package power; CCD verified on Zen 3) and Intel Core/Xeon (package, per-core temps, RAPL power). |
-| Game FPS / frametime | [RTSS](https://www.guru3d.com/download/rtss-rivatuner-statistics-server-download/) (optional) | Identifies the foreground game (API, resolution, GPU time) and provides pipe fallback. D3D10–12 frames and DLSS Frame Gen real FPS come from Windows ETW. |
+| Game FPS / frametime | [RTSS](https://www.guru3d.com/download/rtss-rivatuner-statistics-server-download/) (optional) | Identifies the foreground game (API, resolution, GPU time) and provides pipe fallback. D3D10–12 frames and real FPS under DLSS, FSR, and XeSS Frame Gen come from Windows ETW. |
 | Classic console (`conhost`) | Windows 10/11 console | If the default font (Consolas) lacks braille glyphs, `wintop` temporarily switches to an installed braille-capable monospace font (Cascadia Mono, DejaVu Sans Mono) and restores Consolas on exit, or draws half-blocks (`graph_symbols`). |
 
 ## Usage

@@ -160,9 +160,32 @@ struct EtwFrames {
     chains: HashMap<u64, Chain>,
     /// Início de cada frame real (Reflex `SIMULATION_START`).
     real: VecDeque<Instant>,
+    /// Início de cada frame real pelo `Intel-PresentMon` (`AppSimulationStart_Info`).
+    pm_real: VecDeque<Instant>,
+    /// Frames classificados como originais pelo `Intel-PresentMon` (`PresentFrameType`/`FlipFrameType`).
+    pm_orig: VecDeque<Instant>,
+    /// Frames classificados como gerados pelo `Intel-PresentMon` (XeSS-FG, FSR-FG, AFMF, DLSS).
+    pm_gen: VecDeque<Instant>,
     /// Último multiplicador informado (1 = frame gen desligado).
     mult: Option<(Instant, u32)>,
     scratch: Vec<etw::Event>,
+}
+
+fn push_ts(q: &mut VecDeque<Instant>, at: Instant) {
+    if q.len() >= MAX_REAL {
+        q.pop_front();
+    }
+    let at = q.back().copied().map_or(at, |l| at.max(l));
+    q.push_back(at);
+}
+
+fn prune_ts(q: &mut VecDeque<Instant>, now: Instant) {
+    while q
+        .front()
+        .is_some_and(|t| now.saturating_duration_since(*t) > Duration::from_secs(2))
+    {
+        q.pop_front();
+    }
 }
 
 impl EtwFrames {
@@ -172,6 +195,9 @@ impl EtwFrames {
             self.since = pid.map(|_| now);
             self.chains.clear();
             self.real.clear();
+            self.pm_real.clear();
+            self.pm_orig.clear();
+            self.pm_gen.clear();
             self.mult = None;
         }
     }
@@ -221,23 +247,17 @@ impl EtwFrames {
                         None => c.last_qpc = Some(ev.qpc),
                     }
                 }
-                etw::Kind::SimStart => {
-                    if self.real.len() >= MAX_REAL {
-                        self.real.pop_front();
-                    }
-                    let at = after(self.real.back().copied());
-                    self.real.push_back(at);
-                }
+                etw::Kind::SimStart => push_ts(&mut self.real, at),
                 etw::Kind::Multiplier(v) => self.mult = Some((at, v)),
+                etw::Kind::PmSimStart => push_ts(&mut self.pm_real, at),
+                etw::Kind::PmFrame { generated: false } => push_ts(&mut self.pm_orig, at),
+                etw::Kind::PmFrame { generated: true } => push_ts(&mut self.pm_gen, at),
             }
         }
-        while self
-            .real
-            .front()
-            .is_some_and(|t| now.saturating_duration_since(*t) > Duration::from_secs(2))
-        {
-            self.real.pop_front();
-        }
+        prune_ts(&mut self.real, now);
+        prune_ts(&mut self.pm_real, now);
+        prune_ts(&mut self.pm_orig, now);
+        prune_ts(&mut self.pm_gen, now);
         for c in self.chains.values_mut() {
             c.ring.prune(now);
         }
@@ -261,15 +281,42 @@ impl EtwFrames {
     }
 
     /// Frame gen no segundo que termina em `t`: `presented` = frames apresentados nessa mesma
-    /// janela. Ativo com multiplicador >= 2 recente; com 1 informado, desligado; sem
-    /// multiplicador, apresentados/reais >= `FG_RATIO`. Só com a janela inteira coberta desde
-    /// a troca de jogo (no aquecimento a contagem de reais sairia baixa).
+    /// janela. Prioridade:
+    /// 1. Classificação explícita por frame do `Intel-PresentMon` (`PresentFrameType`/`FlipFrameType`:
+    ///    XeSS-FG, AMD FSR-FG, AMD AFMF, DLSS): se há frames originais e gerados, FG está ativo.
+    /// 2. `PCL` (NVIDIA Reflex `SIMULATION_START` + multiplicador Streamline) ou, sem PCL,
+    ///    `Intel-PresentMon::AppSimulationStart` (ex.: FSR Frame Interpolation sem Reflex); nunca
+    ///    somados, para não duplicar quando ambos disparam juntos.
+    ///
+    /// Só com a janela inteira coberta desde a troca de jogo (no aquecimento a contagem sairia baixa).
     fn framegen(&self, t: Instant, now: Instant, presented: f64) -> Option<FrameGen> {
         let start = t.checked_sub(Duration::from_secs(1))?;
         if self.since.is_none_or(|s| s > start) {
             return None;
         }
-        let real = self.real.iter().filter(|a| **a > start && **a <= t).count();
+        let count_in = |q: &VecDeque<Instant>| q.iter().filter(|a| **a > start && **a <= t).count();
+        let pm_orig = count_in(&self.pm_orig);
+        let pm_gen = count_in(&self.pm_gen);
+        if pm_gen > 0 && pm_orig > 0 {
+            let ref_presented = if presented > 0.0 {
+                presented
+            } else {
+                (pm_orig + pm_gen) as f64
+            };
+            let effective =
+                (pm_orig >= 5).then(|| (ref_presented / pm_orig as f64).clamp(1.0, 16.0));
+            return Some(FrameGen {
+                real_fps: pm_orig as f64,
+                multiplier: None,
+                effective,
+            });
+        }
+        let pcl_real = count_in(&self.real);
+        let real = if pcl_real > 0 {
+            pcl_real
+        } else {
+            count_in(&self.pm_real)
+        };
         let mult = self
             .mult
             .filter(|(a, _)| now.saturating_duration_since(*a) <= MULT_FRESH)
@@ -1315,6 +1362,80 @@ mod tests {
             .map(|x| x.0)
             .expect("frames");
         assert_eq!(f.dominant(first - Duration::from_millis(1)), None);
+    }
+
+    #[test]
+    fn frame_gen_por_intel_presentmon() {
+        let now = Instant::now();
+        let t = now - ETW_LAG;
+        let now_qpc = 10_000_000i64;
+        let run = |fps: u32, kinds: &[fn(u32) -> Vec<etw::Kind>]| -> (EtwFrames, f64) {
+            let mut f = EtwFrames::default();
+            f.retarget(Some(7), now - Duration::from_secs(3));
+            let n = fps * 3;
+            let step = 1_000_000 / i64::from(fps);
+            let mut ev = Vec::new();
+            for i in 0..n {
+                let qpc = now_qpc - step * i64::from(n - 1 - i);
+                ev.push(etw::Event {
+                    pid: 7,
+                    qpc,
+                    kind: etw::Kind::Present { swapchain: 1 },
+                });
+                for emit in kinds {
+                    for kind in emit(i) {
+                        ev.push(etw::Event { pid: 7, qpc, kind });
+                    }
+                }
+            }
+            f.ingest(&mut ev, now_qpc, 1_000_000, now);
+            let p = f.chains[&1].ring.last_second(t).count() as f64;
+            (f, p)
+        };
+        // 1. Intel XeSS-FG (STALKER 2): sem PCL, 50% Orig + 50% XeFG.
+        let xess: fn(u32) -> Vec<etw::Kind> = |i| {
+            vec![etw::Kind::PmFrame {
+                generated: i % 2 == 1,
+            }]
+        };
+        let (f, p) = run(100, &[xess]);
+        let fg = f.framegen(t, now, p).expect("XeSS-FG");
+        assert!((fg.real_fps - 50.0).abs() <= 1.0, "{fg:?}");
+        assert_eq!(fg.ratio_text().as_deref(), Some("2x"));
+        // 2. FSR Frame Interpolation sem Reflex: apenas PmSimStart (metade dos Presents).
+        let fsr_no_pcl: fn(u32) -> Vec<etw::Kind> = |i| {
+            if i % 2 == 0 {
+                vec![etw::Kind::PmSimStart]
+            } else {
+                vec![]
+            }
+        };
+        let (f, p) = run(160, &[fsr_no_pcl]);
+        let fg = f.framegen(t, now, p).expect("FSR FG sem PCL");
+        assert!((fg.real_fps - 80.0).abs() <= 1.0, "{fg:?}");
+        assert_eq!(fg.ratio_text().as_deref(), Some("2x"));
+        // 3. FSR Frame Interpolation COM Reflex + Intel-PresentMon juntos (STALKER 2): não pode
+        //    somar PCL SimStart + PmSimStart (daria 160/160 = sem FG).
+        let fsr_both: fn(u32) -> Vec<etw::Kind> = |i| {
+            if i % 2 == 0 {
+                vec![etw::Kind::SimStart, etw::Kind::PmSimStart]
+            } else {
+                vec![]
+            }
+        };
+        let (f, p) = run(160, &[fsr_both]);
+        let fg = f.framegen(t, now, p).expect("FSR FG com PCL + PM");
+        assert!((fg.real_fps - 80.0).abs() <= 1.0, "{fg:?}");
+        assert_eq!(fg.ratio_text().as_deref(), Some("2x"));
+        // 4. FG desligado com Intel-PresentMon ativo (só Original + PmSimStart 1:1): None.
+        let no_fg: fn(u32) -> Vec<etw::Kind> = |_| {
+            vec![
+                etw::Kind::PmFrame { generated: false },
+                etw::Kind::PmSimStart,
+            ]
+        };
+        let (f, p) = run(100, &[no_fg]);
+        assert_eq!(f.framegen(t, now, p), None);
     }
 
     fn defaults() -> Vec<String> {

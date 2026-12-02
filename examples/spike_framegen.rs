@@ -51,8 +51,16 @@ const DESCOBERTA: u64 = 10;
 
 const DXGI: GUID = GUID::from_u128(0xCA11C036_0102_4A2D_A6AD_F03CFED5D3C9);
 const DXGKRNL: GUID = GUID::from_u128(0x802EC45A_1E99_4B83_9920_87C98277BA9D);
+/// Intel-PresentMon cross-vendor ETW provider (AMD FSR-FG, AMD AFMF, Intel XeSS-FG, NVIDIA DLSS).
+const INTEL_PRESENTMON: GUID = GUID::from_u128(0xECAA4712_4644_442F_B94C_A32F6CF8A499);
 /// DXGI `Present_Start`.
 const DXGI_PRESENT_START: u16 = 42;
+const DXGI_PRESENT_TEST: u32 = 0x1;
+/// Event IDs do `Intel-PresentMon` (`PresentData/ETW/Intel_PresentMon.h`).
+const PM_PRESENT_FRAME_TYPE: u16 = 1;
+const PM_FLIP_FRAME_TYPE: u16 = 2;
+const PM_APP_SIM_START: u16 = 0x0034;
+const PM_APP_PRESENT_START: u16 = 0x0038;
 /// DxgKrnl: Base | Present (keywords do manifesto; o spike conta por nome o que vier).
 const DXGKRNL_KEYWORDS: u64 = 0x1 | 0x800_0000;
 /// Canal dos eventos TraceLogging (metadados no próprio evento: sem cache por id).
@@ -143,13 +151,54 @@ struct KeyStat {
     samples: Vec<String>,
 }
 
+/// Evento decodificado do provider `Intel-PresentMon` (sem depender de manifesto no TDH).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PmEvent {
+    PresentFrameType(u8),
+    FlipFrameType(u8),
+    AppSimStart,
+    AppPresentStart,
+}
+
+fn pm_frame_type_name(t: u8) -> String {
+    match t {
+        0 => "Unspec".into(),
+        1 => "Orig".into(),
+        2 => "Rep".into(),
+        50 => "XeFG".into(),
+        100 => "AFMF".into(),
+        101 => "FSR_FG".into(),
+        150 => "DLSS".into(),
+        n => format!("FT{n}"),
+    }
+}
+
+/// Decodifica o payload packed (`#pragma pack(push, 1)`) do `Intel-PresentMon`.
+fn decode_pm(id: u16, data: &[u8]) -> Option<PmEvent> {
+    match id {
+        // PresentFrameType_Info (v0: FrameId u32 + FrameType u8; v1: + AppFrameId u32)
+        PM_PRESENT_FRAME_TYPE => data.get(4).copied().map(PmEvent::PresentFrameType),
+        // FlipFrameType_Info (v0: VidPn u32 + Layer u32 + PresentId u64 + FrameType u8)
+        PM_FLIP_FRAME_TYPE => data.get(16).copied().map(PmEvent::FlipFrameType),
+        PM_APP_SIM_START if data.len() >= 4 => Some(PmEvent::AppSimStart),
+        PM_APP_PRESENT_START if data.len() >= 4 => Some(PmEvent::AppPresentStart),
+        _ => None,
+    }
+}
+
 /// Contagens de um segundo (pelo carimbo de tempo do evento, não pela chegada do buffer).
 #[derive(Default)]
 struct Bin {
     dxgi_present: u64,
+    dxgi_threads: BTreeMap<u32, u64>,
+    dxgi_flags: BTreeMap<(u32, u32), u64>,
+    pm_present: BTreeMap<u8, u64>,
+    pm_flip: BTreeMap<u8, u64>,
+    pm_sim: u64,
+    pm_app_present: u64,
     markers: BTreeMap<u64, u64>,
     krnl: BTreeMap<String, u64>,
-    /// Eventos dos providers da NVIDIA (driver, Reflex), por nome.
+    /// Eventos dos providers de vendor/FG (NVIDIA, AMD, Intel, PresentMon), por nome.
     nv: BTreeMap<String, u64>,
 }
 
@@ -169,13 +218,29 @@ struct State {
     bins: BTreeMap<i64, Bin>,
 }
 
-/// Provider da NVIDIA ou de latência (onde estão os marcadores de frame real).
+/// Provider de vendor/latência/FG (NVIDIA, AMD, Intel, PresentMon).
 fn is_nv(provider: &str) -> bool {
     let l = provider.to_ascii_lowercase();
     provider.starts_with("NV")
-        || ["nvidia", "pcl", "reflex", "latency", "streamline", "dlss"]
-            .iter()
-            .any(|k| l.contains(k))
+        || [
+            "nvidia",
+            "pcl",
+            "reflex",
+            "latency",
+            "streamline",
+            "dlss",
+            "amd",
+            "fsr",
+            "ffx",
+            "fidelity",
+            "antilag",
+            "intel",
+            "xess",
+            "xefg",
+            "presentmon",
+        ]
+        .iter()
+        .any(|k| l.contains(k))
 }
 
 /// Provider sem nome resolvido (o TDH não achou o manifesto): o nome é o próprio GUID.
@@ -294,8 +359,58 @@ unsafe extern "system" fn on_event(r: *mut EVENT_RECORD) {
     let d = &h.EventDescriptor;
     // Segundo do evento (o carimbo é FILETIME: o consumidor não pediu o QPC cru).
     let sec = (h.TimeStamp - st.t0).div_euclid(10_000_000);
+    let data: &[u8] = if r.UserData.is_null() || r.UserDataLength == 0 {
+        &[]
+    } else {
+        // SAFETY: payload válido durante o callback com `UserDataLength` bytes.
+        unsafe {
+            std::slice::from_raw_parts(r.UserData.cast::<u8>(), usize::from(r.UserDataLength))
+        }
+    };
     if h.ProviderId == DXGI && d.Id == DXGI_PRESENT_START {
-        st.bins.entry(sec).or_default().dxgi_present += 1;
+        // EVENT_HEADER_FLAG_32_BIT_HEADER = 0x0020 (0x0040 é 64-bit).
+        let ptr64 = (h.Flags & 0x0020) == 0;
+        let rest = if ptr64 { 8 } else { 4 };
+        let flags = data
+            .get(rest..rest + 4)
+            .map_or(0, |b| u32::from_le_bytes(b.try_into().unwrap()));
+        let sync = data
+            .get(rest + 4..rest + 8)
+            .map_or(0, |b| u32::from_le_bytes(b.try_into().unwrap()));
+        if flags & DXGI_PRESENT_TEST == 0 {
+            let b = st.bins.entry(sec).or_default();
+            b.dxgi_present += 1;
+            *b.dxgi_threads.entry(h.ThreadId).or_default() += 1;
+            *b.dxgi_flags.entry((sync, flags)).or_default() += 1;
+        }
+    }
+    if h.ProviderId == INTEL_PRESENTMON
+        && let Some(ev) = decode_pm(d.Id, data)
+    {
+        let b = st.bins.entry(sec).or_default();
+        let ev_name = match ev {
+            PmEvent::PresentFrameType(ft) => {
+                *b.pm_present.entry(ft).or_default() += 1;
+                format!("PresentFrameType({})", pm_frame_type_name(ft))
+            }
+            PmEvent::FlipFrameType(ft) => {
+                *b.pm_flip.entry(ft).or_default() += 1;
+                format!("FlipFrameType({})", pm_frame_type_name(ft))
+            }
+            PmEvent::AppSimStart => {
+                b.pm_sim += 1;
+                "AppSimStart".into()
+            }
+            PmEvent::AppPresentStart => {
+                b.pm_app_present += 1;
+                "AppPresentStart".into()
+            }
+        };
+        st.keys
+            .entry(("Intel-PresentMon".into(), ev_name))
+            .or_default()
+            .count += 1;
+        return;
     }
     let tl = d.Channel == CHANNEL_TRACELOGGING;
     let info = if tl {
@@ -756,8 +871,35 @@ fn bin_row(b: &Bin) -> String {
             .collect::<Vec<_>>()
             .join(", ")
     };
+    let pm = {
+        let mut parts = Vec::new();
+        for (ft, c) in &b.pm_present {
+            parts.push(format!("P:{} {c}", pm_frame_type_name(*ft)));
+        }
+        for (ft, c) in &b.pm_flip {
+            parts.push(format!("F:{} {c}", pm_frame_type_name(*ft)));
+        }
+        if b.pm_sim > 0 {
+            parts.push(format!("sim {}", b.pm_sim));
+        }
+        if b.pm_app_present > 0 {
+            parts.push(format!("appP {}", b.pm_app_present));
+        }
+        if parts.is_empty() {
+            "-".to_string()
+        } else {
+            parts.join(", ")
+        }
+    };
+    let thr = b.dxgi_threads.len();
+    let flg = b
+        .dxgi_flags
+        .iter()
+        .map(|((s, f), c)| format!("s{s}/0x{f:x}:{c}"))
+        .collect::<Vec<_>>()
+        .join(",");
     format!(
-        "DXGI {:>3} | {mk} | NV: {} | krnl: {}",
+        "DXGI {:>3} (t{thr} {flg}) | PM: {pm} | PCL: {mk} | VND: {} | krnl: {}",
         b.dxgi_present,
         list(&b.nv, &|_| true),
         list(&b.krnl, &|n| n.starts_with("Present")),
@@ -807,7 +949,8 @@ fn run(secs: u64, pid: u32, name: &str) -> Result<(), String> {
             }
         }
         let _ = enable(&s, &DXGKRNL, 5, DXGKRNL_KEYWORDS, None);
-        say!("providers ligados: {on} + DxgKrnl");
+        let _ = enable(&s, &INTEL_PRESENTMON, 5, 0, Some(pid));
+        say!("providers ligados: {on} + DxgKrnl + Intel-PresentMon");
         let t = Instant::now();
         while t.elapsed() < Duration::from_secs(DESCOBERTA) && !STOP.load(Ordering::SeqCst) {
             std::thread::sleep(Duration::from_millis(200));
@@ -839,11 +982,14 @@ fn run(secs: u64, pid: u32, name: &str) -> Result<(), String> {
     let s = start()?;
     let _ = enable(&s, &DXGI, 5, 0, Some(pid));
     let _ = enable(&s, &DXGKRNL, 5, DXGKRNL_KEYWORDS, None);
+    let _ = enable(&s, &INTEL_PRESENTMON, 5, 0, Some(pid));
     for (_, g) in &chosen {
-        let _ = enable(&s, g, 5, 0, Some(pid));
+        if *g != INTEL_PRESENTMON {
+            let _ = enable(&s, g, 5, 0, Some(pid));
+        }
     }
     say!(
-        "providers ligados: DXGI, DxgKrnl, {}",
+        "providers ligados: DXGI, DxgKrnl, Intel-PresentMon, {}",
         chosen
             .iter()
             .map(|(n, _)| n.as_str())
@@ -994,5 +1140,44 @@ mod tests {
         assert_eq!(wstr(&b, 4), "Abc");
         assert_eq!(wstr(&b, 0), "");
         assert_eq!(wstr(&b, 999), "");
+    }
+
+    #[test]
+    fn decodifica_intel_presentmon() {
+        // PresentFrameType_Info v0: FrameId (4) + FrameType (1)
+        let mut p0 = vec![1, 0, 0, 0, 101];
+        assert_eq!(
+            decode_pm(PM_PRESENT_FRAME_TYPE, &p0),
+            Some(PmEvent::PresentFrameType(101))
+        );
+        assert_eq!(pm_frame_type_name(101), "FSR_FG");
+        assert_eq!(pm_frame_type_name(50), "XeFG");
+        // v1 com AppFrameId (9 bytes)
+        p0.extend_from_slice(&42u32.to_le_bytes());
+        assert_eq!(
+            decode_pm(PM_PRESENT_FRAME_TYPE, &p0),
+            Some(PmEvent::PresentFrameType(101))
+        );
+        // FlipFrameType_Info: VidPn (4) + Layer (4) + PresentId (8) + FrameType (1)
+        let mut f = vec![0u8; 17];
+        f[16] = 100;
+        assert_eq!(
+            decode_pm(PM_FLIP_FRAME_TYPE, &f),
+            Some(PmEvent::FlipFrameType(100))
+        );
+        assert_eq!(pm_frame_type_name(100), "AFMF");
+        // AppSimulationStart_Info / AppPresentStart_Info
+        assert_eq!(
+            decode_pm(PM_APP_SIM_START, &[7, 0, 0, 0]),
+            Some(PmEvent::AppSimStart)
+        );
+        assert_eq!(
+            decode_pm(PM_APP_PRESENT_START, &[7, 0, 0, 0]),
+            Some(PmEvent::AppPresentStart)
+        );
+        // Payloads curtos são descartados sem pânico
+        assert_eq!(decode_pm(PM_PRESENT_FRAME_TYPE, &[1, 2, 3]), None);
+        assert_eq!(decode_pm(PM_FLIP_FRAME_TYPE, &[0; 16]), None);
+        assert_eq!(decode_pm(PM_APP_SIM_START, &[1, 2]), None);
     }
 }

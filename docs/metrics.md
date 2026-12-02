@@ -68,7 +68,7 @@ One row per physical disk; Windows Storage Spaces member disks are grouped benea
 | Friendly model name | PnP friendly name via SetupAPI (`GUID_DEVINTERFACE_DISK` + `IOCTL_STORAGE_GET_DEVICE_NUMBER`), fallback to `StorageDeviceProperty` VendorId + ProductId | | | Matches Task Manager |
 | Bus type (NVMe, SATA, Spaces, USB) | `StorageDeviceProperty.BusType` | | | Verified |
 | Media type (SSD or HDD) | `StorageDeviceSeekPenaltyProperty` | | `n/a` (USB flash drives, card readers, or USB bridges that decline the query) | Verified |
-| Capacity (binary GiB/TB, matching Task Manager) | `IOCTL_DISK_GET_LENGTH_INFO`; fallback to `IOCTL_DISK_GET_DRIVE_GEOMETRY_EX` then `IOCTL_STORAGE_READ_CAPACITY` | A | `asleep` (spun-down HDD at discovery, retried every 60 s); `empty` (card reader without media) | Verified on 9 disks (USB fallbacks unit-tested) |
+| Capacity (binary GiB/TB, matching Task Manager) | `IOCTL_DISK_GET_LENGTH_INFO`; fallback to `IOCTL_DISK_GET_DRIVE_GEOMETRY_EX` then `IOCTL_STORAGE_READ_CAPACITY` | A | `asleep` (spun-down HDD at discovery, retried every 60 s); `empty` (card reader without media) | Verified on 9 internal disks + 3 USB drives (`capacidade_pelas_reservas` exact byte match) |
 | Free space | `GetDiskFreeSpaceExW` per drive letter, summed per physical disk every 5 s; highlights orange (`disk_low`) below 10% | | `no volume` (pool member or unmounted disk) | Matches Windows Explorer |
 | Storage Space membership | GPT partition GUID `E75CAF8F-F680-4CEE-AFA3-B001E56EFC2D` (`Storage Spaces protective`) via `IOCTL_DISK_GET_DRIVE_LAYOUT_EX` | A | `asleep` | Verified (1 pool, 5 members) |
 | Drive letters | `GetLogicalDrives` + `IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS`, refreshed every 30 s | | | Verified |
@@ -131,7 +131,7 @@ RTSS identifies the foreground 3D game and provides API, resolution, and GPU fra
 | 3D API and resolution | RTSS `dwFlags & 0xFFFF`, `dwResolutionX/Y` (v2.20+) | | | Verified |
 | Presented FPS and frametime (cur / min / max) | ETW DXGI > RTSS pipe > RTSS Shared Memory | A (ETW) | `approx. (game opened before wintop)`; `no frames in the last second` | Verified (`fps_probe`, Deadlock, Zenless Zone Zero) |
 | 1% and 0.1% lows | Computed internally over a 60 s sliding window per game (recalculated every 1 s) | | `approx.`; `waiting for samples` (< 100 frames) | Verified (`fps_probe` 19.96 / 19.90 vs 20.00 expected) |
-| Real FPS and frame generation multiplier | ETW `PCLStatsEvent` (`SIMULATION_START`) and `PCLStatsEventV3` marker 22 (`Value` = multiplier); dynamic ratio `(Nx)` | A | Hidden when frame generation is off or Reflex is absent | Verified (Zenless Zone Zero MFG 4x and `fps_probe --fg 4`) |
+| Real FPS and frame generation multiplier | ETW `Intel-PresentMon` (`PresentFrameType`/`FlipFrameType` for XeSS-FG, AMD FSR-FG, AMD AFMF, DLSS; `AppSimulationStart`) and NVIDIA Reflex `PCLStatsEvent` (`SIMULATION_START`) / `PCLStatsEventV3` marker 22 (`Value` = multiplier); dynamic ratio `(Nx)` | A | Hidden when frame generation is off or no FG/latency provider is present | Verified (Zenless Zone Zero MFG 4x, S.T.A.L.K.E.R. 2 DLSS/FSR/XeSS-FG, Indiana Jones Vulkan, and `fps_probe --fg 4`) |
 | GPU busy / frame time and bottleneck | RTSS v2.21 `dwGpuActiveRenderTime` / `dwGpuFrameTime` | | `unavailable in this game` (when 0) | Verified |
 
 ## Processes (Processes tab)

@@ -51,7 +51,7 @@ Acompanhar um PC Windows em uso ou em jogos normalmente exige deixar o Gerenciad
 | Agrupamento de membros do Storage Spaces e temperatura máxima | Sim | Apenas disco virtual | Não | Não |
 | VRAM dedicada e compartilhada por categoria (`game`, `app`, `browser`, `compositor`) | Sim | Apenas totais da placa | Apenas total | Não |
 | VRAM e uso por engine por processo + runtimes sob demanda | Sim | Colunas básicas | Não | Não |
-| FPS exato, frametime, 1%/0,1% lows e FPS real com DLSS Frame Gen | Sim (ETW + RTSS) | Não | Sim (com OSD/hooks) | Não |
+| FPS exato, frametime, 1%/0,1% lows e FPS real com Frame Gen (DLSS, FSR, XeSS) | Sim (ETW + RTSS) | Não | Sim (com OSD/hooks) | Não |
 
 ## Desempenho medido e segurança
 
@@ -61,7 +61,7 @@ Os números abaixo foram medidos num AMD Ryzen 7 5700X3D (16 threads), NVIDIA RT
 - **Memória:** `12,4 MiB` de working set e `38,8 MiB` de commit privado após 3 horas (`nvml.dll` responde por ~26 MiB; trocar o PDH de disco por `IOCTL_DISK_PERFORMANCE` economizou ~54 MiB).
 - **Seguro para anticheats:** a listagem de processos usa uma única chamada `NtQuerySystemInformation` sem abrir handles de processo; a inspeção sob demanda de runtimes da GPU recusa abrir o jogo ativo ou qualquer PID com o hook do RTSS.
 - **Execução elevada endurecida:** carregamento de DLLs travado em `System32`, instalação em `<Program Files>\wintop` com verificação de ACL por lista branca e tarefa agendada via COM `ITaskService` sem UAC, fronteira anti-symlink/junction para arquivos do usuário e atualização automática assinada com Ed25519. Detalhes em [docs/architecture.md](docs/architecture.md).
-- **Parsers verificados:** 270 testes na biblioteca (245 ativos + 25 de integração em hardware), 14 testes nos `examples/` e 14 alvos de fuzzing executados por 2.000.000 de iterações cada com checagem de overflow ativada.
+- **Parsers verificados:** 273 testes na biblioteca (248 ativos + 25 de integração em hardware), 15 testes nos `examples/` e 14 alvos de fuzzing executados por 2.000.000 de iterações cada com checagem de overflow ativada.
 
 ## Instalação
 
@@ -112,7 +112,7 @@ O ZIP da release é reproduzível a partir do código: rodar `.\scripts\package.
 | GPU (NVIDIA) | Driver NVIDIA recente (`nvml.dll`) | Telemetria completa via NVML + WDDM PDH (uso, clocks, potência, fans, PCIe, VRAM física, dedicada e compartilhada). |
 | GPU (AMD / Intel) | Driver WDDM (DXGI + PDH) | Nome, driver, uso de GPU %, encode/decode %, VRAM dedicada e compartilhada e aba GPU por processo. Tecla `g` alterna entre GPUs. |
 | Sensores de CPU | [PawnIO](https://pawnio.eu) (`winget install namazso.PawnIO`) | AMD Ryzen (Tctl e potência em 17h–1Ah; CCD validado no Zen 3) e Intel Core/Xeon (pacote, cada núcleo e potência RAPL). |
-| FPS / frametime de jogos | [RTSS](https://www.guru3d.com/download/rtss-rivatuner-statistics-server-download/) (opcional) | Identifica o jogo em primeiro plano (API, resolução, tempo de GPU) e fornece fallback via pipe. Frames D3D10–12 e FPS real de DLSS Frame Gen vêm do ETW do Windows. |
+| FPS / frametime de jogos | [RTSS](https://www.guru3d.com/download/rtss-rivatuner-statistics-server-download/) (opcional) | Identifica o jogo em primeiro plano (API, resolução, tempo de GPU) e fornece fallback via pipe. Frames D3D10–12 e FPS real de DLSS, FSR e XeSS Frame Gen vêm do ETW do Windows. |
 | Console clássico (`conhost`) | Console do Windows 10/11 | Se a fonte padrão (Consolas) não tiver braille, o `wintop` troca temporariamente para uma fonte monoespaçada instalada com braille (Cascadia Mono, DejaVu Sans Mono) e restaura na saída, ou desenha com meios-blocos (`graph_symbols`). |
 
 ## Uso

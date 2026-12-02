@@ -21,24 +21,33 @@ use crate::ui::widgets::{Graph, GraphColor};
 use crate::win::printable;
 // --- Discos ---
 
-/// Ordem de exibição: discos com letra e o virtual; membros do pool depois (recolhidos se
-/// `fold`). Devolve (&disco, é membro).
+/// Ordem de exibição: discos com letra em ordem alfabética (sem letra depois, por número),
+/// com os membros do Storage Space logo abaixo do disco virtual quando há apenas um pool
+/// (recolhidos se `fold`). Devolve `(&disco, é_membro)`.
 pub(super) fn disk_order(st: &State) -> Vec<(&Disk, bool)> {
     let Some(Ok(list)) = st.fast.as_ref().map(|f| &f.disks) else {
         return Vec::new();
     };
-    let mut out: Vec<(&Disk, bool)> = list
+    let mut top: Vec<&Disk> = list.iter().filter(|d| d.pool_member != Ok(true)).collect();
+    top.sort_by_key(|d| (d.letters.first().map_or("~", String::as_str), d.number));
+    let members: Vec<&Disk> = if pool_folded(st, list.len()) {
+        Vec::new()
+    } else {
+        list.iter().filter(|d| d.pool_member == Ok(true)).collect()
+    };
+    let spaces_count = top
         .iter()
-        .filter(|d| d.pool_member != Ok(true))
-        .map(|d| (d, false))
-        .collect();
-    out.sort_by_key(|(d, _)| d.letters.first().map_or("~", String::as_str));
-    if !pool_folded(st, list.len()) {
-        out.extend(
-            list.iter()
-                .filter(|d| d.pool_member == Ok(true))
-                .map(|d| (d, true)),
-        );
+        .filter(|d| matches!(d.bus, Ok(crate::model::Bus::Spaces)))
+        .count();
+    let mut out = Vec::with_capacity(top.len() + members.len());
+    for d in top {
+        out.push((d, false));
+        if spaces_count == 1 && matches!(d.bus, Ok(crate::model::Bus::Spaces)) {
+            out.extend(members.iter().map(|m| (*m, true)));
+        }
+    }
+    if spaces_count != 1 {
+        out.extend(members.iter().map(|m| (*m, true)));
     }
     out
 }

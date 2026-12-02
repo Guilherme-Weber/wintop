@@ -42,10 +42,22 @@ const DXGI_PRESENT_START: u16 = 42;
 const DXGI_PRESENT_TEST: u32 = 0x1;
 /// `PCLStatsTraceLoggingProvider` (`pclstats.h` do Streamline da NVIDIA).
 pub const PCL: GUID = GUID::from_u128(0x0d216f06_82a6_4d49_bc4f_8f38ae56efab);
+/// `Intel-PresentMon` (provider ETW cross-vendor: AMD FSR-FG, AMD AFMF, Intel XeSS-FG, DLSS).
+pub const INTEL_PRESENTMON: GUID = GUID::from_u128(0xECAA4712_4644_442F_B94C_A32F6CF8A499);
 /// `PCLSTATS_SIMULATION_START`: um por frame real.
 const MARKER_SIM_START: u64 = 0;
 /// `PCLSTATS_NUM_PRESENTS_IN_BATCH`: `Value` = frames apresentados por frame real.
 const MARKER_PRESENTS_IN_BATCH: u64 = 22;
+/// Event IDs do `Intel-PresentMon` (`PresentData/ETW/Intel_PresentMon.h`, `#pragma pack(push, 1)`).
+const PM_PRESENT_FRAME_TYPE: u16 = 1;
+const PM_FLIP_FRAME_TYPE: u16 = 2;
+const PM_APP_SIM_START: u16 = 0x0034;
+/// Valores de `Intel_PresentMon::FrameType`.
+const PM_FT_ORIGINAL: u8 = 1;
+const PM_FT_INTEL_XEFG: u8 = 50;
+const PM_FT_AMD_AFMF: u8 = 100;
+const PM_FT_AMD_FSR_FG: u8 = 101;
+const PM_FT_NVIDIA_DLSS: u8 = 150;
 /// `FlushTimer` em milissegundos (evntrace.h, Windows 8+): sem isso o mínimo é 1 s, e os frames
 /// chegariam em blocos de até 1 s.
 const EVENT_TRACE_USE_MS_FLUSH_TIMER: u32 = 0x10;
@@ -60,10 +72,15 @@ const MAX_INBOX: usize = 65_536;
 pub enum Kind {
     /// Frame apresentado (real ou gerado), na swap chain dada.
     Present { swapchain: u64 },
-    /// Início da simulação de um frame real (Reflex).
+    /// Início da simulação de um frame real (Reflex `PCLStatsEvent`).
     SimStart,
-    /// Frames apresentados por frame real (frame gen ativo quando > 1).
+    /// Frames apresentados por frame real (Reflex `PCLStatsEventV3`; frame gen ativo quando > 1).
     Multiplier(u32),
+    /// Início da simulação de um frame real pelo `Intel-PresentMon` (`AppSimulationStart_Info`).
+    PmSimStart,
+    /// Frame classificado explicitamente pelo `Intel-PresentMon` (`PresentFrameType`/`FlipFrameType`):
+    /// `generated = true` para XeSS-FG, AMD AFMF, AMD FSR-FG ou NVIDIA DLSS; `false` para Original.
+    PmFrame { generated: bool },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -209,6 +226,23 @@ fn classify(provider: &GUID, id: u16, ptr64: bool, data: &[u8], tl: Option<&[u8]
             return None;
         }
         return Some(Kind::Present { swapchain });
+    }
+    if *provider == INTEL_PRESENTMON {
+        let frame_type = match id {
+            // PresentFrameType_Info: FrameId (u32) + FrameType (u8) [+ AppFrameId (u32)]
+            PM_PRESENT_FRAME_TYPE => data.get(4).copied(),
+            // FlipFrameType_Info: VidPn (u32) + Layer (u32) + PresentId (u64) + FrameType (u8)
+            PM_FLIP_FRAME_TYPE => data.get(16).copied(),
+            PM_APP_SIM_START if data.len() >= 4 => return Some(Kind::PmSimStart),
+            _ => None,
+        };
+        return match frame_type {
+            Some(PM_FT_ORIGINAL) => Some(Kind::PmFrame { generated: false }),
+            Some(PM_FT_INTEL_XEFG | PM_FT_AMD_AFMF | PM_FT_AMD_FSR_FG | PM_FT_NVIDIA_DLSS) => {
+                Some(Kind::PmFrame { generated: true })
+            }
+            _ => None,
+        };
     }
     if *provider != PCL {
         return None;
@@ -461,6 +495,7 @@ impl Session {
         if self.target.is_some() {
             let _ = self.enable(&DXGI, None);
             let _ = self.enable(&PCL, None);
+            let _ = self.enable(&INTEL_PRESENTMON, None);
         }
         self.shared
             .target
@@ -471,9 +506,10 @@ impl Session {
         }
         let e = self.enable(&DXGI, pid);
         if e == ERROR_SUCCESS {
-            // O PCL só existe em jogos com Reflex: falha ao ligar não é erro da fonte. Ligado só
-            // com o DXGI (senão ficaria ligado sem alvo, com o jogo emitindo o ping à toa).
+            // PCL (Reflex) e Intel-PresentMon (FSR FG, XeSS-FG, AFMF) só existem em jogos que os
+            // registram: falha ao ligar não é erro da fonte.
             let _ = self.enable(&PCL, pid);
+            let _ = self.enable(&INTEL_PRESENTMON, pid);
             Ok(())
         } else {
             self.target = None;
@@ -525,6 +561,7 @@ impl Drop for Session {
     fn drop(&mut self) {
         let _ = self.enable(&DXGI, None);
         let _ = self.enable(&PCL, None);
+        let _ = self.enable(&INTEL_PRESENTMON, None);
         let mut buf = props_buf(&self.name);
         // SAFETY: sessão iniciada por este processo; propriedades num buffer próprio.
         let _ = unsafe {
@@ -627,6 +664,86 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn eventos_do_intel_presentmon() {
+        // PresentFrameType_Info v0 (5 bytes) e v1 (9 bytes).
+        assert_eq!(
+            classify(
+                &INTEL_PRESENTMON,
+                PM_PRESENT_FRAME_TYPE,
+                true,
+                &[1, 0, 0, 0, 1],
+                None
+            ),
+            Some(Kind::PmFrame { generated: false })
+        );
+        for ft in [
+            PM_FT_INTEL_XEFG,
+            PM_FT_AMD_AFMF,
+            PM_FT_AMD_FSR_FG,
+            PM_FT_NVIDIA_DLSS,
+        ] {
+            assert_eq!(
+                classify(
+                    &INTEL_PRESENTMON,
+                    PM_PRESENT_FRAME_TYPE,
+                    true,
+                    &[1, 0, 0, 0, ft, 9, 0, 0, 0],
+                    None
+                ),
+                Some(Kind::PmFrame { generated: true })
+            );
+        }
+        // Repeated (2) e Unspecified (0) são ignorados.
+        assert_eq!(
+            classify(
+                &INTEL_PRESENTMON,
+                PM_PRESENT_FRAME_TYPE,
+                true,
+                &[1, 0, 0, 0, 2],
+                None
+            ),
+            None
+        );
+        // FlipFrameType_Info (17 bytes, FrameType em +16).
+        let mut flip = [0u8; 17];
+        flip[16] = PM_FT_AMD_AFMF;
+        assert_eq!(
+            classify(&INTEL_PRESENTMON, PM_FLIP_FRAME_TYPE, true, &flip, None),
+            Some(Kind::PmFrame { generated: true })
+        );
+        // AppSimulationStart_Info (4 bytes).
+        assert_eq!(
+            classify(
+                &INTEL_PRESENTMON,
+                PM_APP_SIM_START,
+                true,
+                &[7, 0, 0, 0],
+                None
+            ),
+            Some(Kind::PmSimStart)
+        );
+        // Payloads curtos nunca entram em pânico.
+        assert_eq!(
+            classify(
+                &INTEL_PRESENTMON,
+                PM_PRESENT_FRAME_TYPE,
+                true,
+                &[1, 2, 3],
+                None
+            ),
+            None
+        );
+        assert_eq!(
+            classify(&INTEL_PRESENTMON, PM_FLIP_FRAME_TYPE, true, &[0; 16], None),
+            None
+        );
+        assert_eq!(
+            classify(&INTEL_PRESENTMON, PM_APP_SIM_START, true, &[1, 2], None),
+            None
+        );
+    }
+
+    #[test]
     fn metadados_com_outtype_tag_e_array() {
         // Marker com OutType (0x80) e tag (OutType 0x80 + 2 bytes); depois um array: fim.
         let mut m = vec![0, 0, 0x81, 0x01];
@@ -674,7 +791,20 @@ pub(crate) mod tests {
             match classify(&PCL, 0, ptr64, data, Some(meta)) {
                 None | Some(Kind::SimStart) => {}
                 Some(Kind::Multiplier(v)) => assert!((1..=16).contains(&v)),
-                Some(Kind::Present { .. }) => panic!("present fora do DXGI"),
+                Some(Kind::Present { .. } | Kind::PmSimStart | Kind::PmFrame { .. }) => {
+                    panic!("evento fora do PCL")
+                }
+            }
+            for pm_id in [
+                PM_PRESENT_FRAME_TYPE,
+                PM_FLIP_FRAME_TYPE,
+                PM_APP_SIM_START,
+                99,
+            ] {
+                match classify(&INTEL_PRESENTMON, pm_id, ptr64, data, None) {
+                    None | Some(Kind::PmSimStart | Kind::PmFrame { .. }) => {}
+                    Some(other) => panic!("evento fora do Intel-PresentMon: {other:?}"),
+                }
             }
             let _ = classify(&DXGI, 42, ptr64, data, None);
             if let Some((_, f)) = tl_fields(meta, ptr64) {

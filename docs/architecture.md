@@ -38,7 +38,7 @@ flowchart LR
 
 When a 3D game is in focus, `wintop` resolves frame metrics through a three-tier fallback chain:
 
-1. **ETW real-time session (`wintop-fps-s<session>`):** subscribes to DXGI `Present_Start` filtered by the active game's PID, plus `PCLStatsTraceLoggingProvider` markers (`SIMULATION_START` for real rendered frames and `NUM_PRESENTS_IN_BATCH` for frame generation multiplier). Works even when the game started before `wintop`, covers D3D10, D3D11, and D3D12, and shows `ETW: exact`.
+1. **ETW real-time session (`wintop-fps-s<session>`):** subscribes to DXGI `Present_Start` filtered by the active game's PID, plus NVIDIA `PCLStatsTraceLoggingProvider` (`SIMULATION_START` and `NUM_PRESENTS_IN_BATCH`) and the cross-vendor `Intel-PresentMon` provider (`PresentFrameType`, `FlipFrameType`, and `AppSimulationStart` for AMD FSR FG, Intel XeSS-FG, AMD AFMF, and DLSS). Works even when the game started before `wintop`, covers D3D10, D3D11, and D3D12, and shows `ETW: exact`.
 2. **RTSS frametime named pipe (`\\.\pipe\RTSS_Frametime`):** 8 overlapped pipe instances receiving per-frame `{dwApp, dwFrametime}` records from the RTSS hook. Used for APIs without DXGI ETW presents (Vulkan, OpenGL, D3D9) when `wintop` opened before the game, labeled `pipe: exact`.
 3. **RTSS Shared Memory v2 (`RTSSSharedMemoryV2`):** sampled every 250 ms as a fallback when neither ETW nor the pipe delivers frames (for example, a Vulkan game opened before `wintop`), labeled `approx.`.
 

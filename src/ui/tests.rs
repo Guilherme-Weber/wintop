@@ -2136,3 +2136,40 @@ fn piso_80x24_nao_corta_percentual_de_vram() {
     );
     bordas_intactas(&mut st, 80, 24);
 }
+
+#[test]
+fn membros_do_pool_ficam_logo_abaixo_do_disco_virtual_antes_dos_pendrives() {
+    let mut st = State::new(1000);
+    let mut f = fast(1);
+    f.disks = Ok(vec![
+        disk(0, "Netac SSD", &["E:"], Bus::Sata, true, false),
+        disk(1, "Pool HDD 1", &[], Bus::Sata, false, true),
+        disk(2, "Pool HDD 2", &[], Bus::Sata, false, true),
+        disk(7, "NVMe OS", &["C:"], Bus::Nvme, true, false),
+        disk(8, "Storage Space", &["F:"], Bus::Spaces, false, false),
+        disk(9, "SMI USB", &["G:"], Bus::Usb, false, false),
+        disk(10, "Kingston USB", &[], Bus::Usb, false, false),
+        disk(11, "SanDisk USB", &[], Bus::Usb, false, false),
+    ]);
+    st.push_fast(f);
+    st.fold_pool = Some(false);
+    let out = render(&mut st, 160, 60);
+    let pos = |needle: &str| {
+        out.find(needle)
+            .unwrap_or_else(|| panic!("{needle} ausente:\n{out}"))
+    };
+    let f_pos = pos("F: Storage Space");
+    let d1_pos = pos("└ d1 Pool HDD 1");
+    let d2_pos = pos("└ d2 Pool HDD 2");
+    let g_pos = pos("G: SMI USB");
+    let d10_pos = pos("d10 Kingston USB");
+    let d11_pos = pos("d11 SanDisk USB");
+    assert!(
+        f_pos < d1_pos && d1_pos < d2_pos,
+        "membros fora de ordem:\n{out}"
+    );
+    assert!(
+        d2_pos < g_pos && g_pos < d10_pos && d10_pos < d11_pos,
+        "pendrives antes dos membros:\n{out}"
+    );
+}
