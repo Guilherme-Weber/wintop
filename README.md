@@ -20,7 +20,7 @@
   <img src="docs/images/overview.png" alt="wintop Overview tab showing CPU, RAM, GPU, VRAM, disks, network, and live ETW game FPS with DLSS 4x frame generation" width="100%" />
 </p>
 
-`wintop` puts per-thread CPU graphs, AMD and Intel package temperatures and power, compressed RAM breakdown, per-disk I/O and temperatures (including Windows Storage Spaces), mirrored network traffic, WDDM + NVML GPU telemetry, per-process VRAM, and real-time game FPS/frametime with DLSS Frame Generation into a single 3.27 MiB native executable.
+`wintop` puts per-thread CPU graphs, AMD and Intel package temperatures and power, compressed RAM breakdown, per-disk I/O and temperatures (including Windows Storage Spaces), mirrored network traffic, WDDM + NVML GPU telemetry, per-process VRAM, and real-time game FPS/frametime with DLSS, FSR, and XeSS Frame Generation into a single 3.28 MiB native executable.
 
 Every metric follows one rule: when running elevated, nothing fails silently. A broken sensor appears in red with its exact error message; expected empty states (such as a spun-down HDD or disconnected NIC) appear in gray.
 
@@ -55,7 +55,7 @@ Monitoring a Windows desktop or gaming rig usually means keeping Task Manager op
 
 ## Measured performance and hardening
 
-Numbers below were measured on an AMD Ryzen 7 5700X3D (16 threads), NVIDIA RTX 5070 Ti, 9 disks, Windows 11 x64 (`v1.4.7`, 1000 ms refresh interval). See [docs/benchmarks.md](docs/benchmarks.md) for full methodology, per-collector latencies, accuracy checks against synthetic loads, and reproduction commands.
+Numbers below were measured on an AMD Ryzen 7 5700X3D (16 threads), NVIDIA RTX 5070 Ti, 9 disks, Windows 11 x64 (1000 ms refresh interval). See [docs/benchmarks.md](docs/benchmarks.md) for per-version measurements, per-collector latencies, accuracy checks against synthetic loads, and reproduction commands.
 
 - **CPU overhead:** `0.050%` system CPU average for `wintop.exe` over 3.07 hours of live uptime (`0.075%` `wintop.exe` + `0.296%` `conhost.exe` over a 30 s live sample; `0.06%–0.10%` combined in fullscreen Windows Terminal).
 - **Memory footprint:** `12.4 MiB` working set / `38.8 MiB` private commit after 3 hours (`nvml.dll` accounts for ~26 MiB; replacing disk PDH with `IOCTL_DISK_PERFORMANCE` saved ~54 MiB).

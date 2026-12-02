@@ -20,7 +20,7 @@
   <img src="docs/images/overview.png" alt="Aba Overview do wintop mostrando CPU, RAM, GPU, VRAM, discos, rede e FPS ao vivo via ETW com DLSS Frame Generation 4x" width="100%" />
 </p>
 
-O `wintop` concentra num único executável nativo de 3,27 MiB o uso de CPU por thread, temperatura e potência de processadores AMD e Intel, detalhamento de RAM comprimida, I/O e temperatura de cada disco (incluindo Windows Storage Spaces), gráfico espelhado de rede, telemetria NVML + WDDM de GPU, VRAM por processo e FPS/frametime de jogos com DLSS Frame Generation.
+O `wintop` concentra num único executável nativo de 3,28 MiB o uso de CPU por thread, temperatura e potência de processadores AMD e Intel, detalhamento de RAM comprimida, I/O e temperatura de cada disco (incluindo Windows Storage Spaces), gráfico espelhado de rede, telemetria NVML + WDDM de GPU, VRAM por processo e FPS/frametime de jogos com DLSS, FSR e XeSS Frame Generation.
 
 Todas as métricas seguem uma regra direta: aberto como administrador, nada falha em silêncio. Uma fonte com problema aparece em vermelho com a causa exata; estados vazios esperados (como um HDD em repouso ou placa de rede desconectada) aparecem em cinza.
 
@@ -55,7 +55,7 @@ Acompanhar um PC Windows em uso ou em jogos normalmente exige deixar o Gerenciad
 
 ## Desempenho medido e segurança
 
-Os números abaixo foram medidos num AMD Ryzen 7 5700X3D (16 threads), NVIDIA RTX 5070 Ti, 9 discos, Windows 11 x64 (`v1.4.7`, intervalo de 1000 ms). A metodologia completa, latências por coletor, checagens com cargas sintéticas e comandos para reproduzir estão em [docs/benchmarks.md](docs/benchmarks.md).
+Os números abaixo foram medidos num AMD Ryzen 7 5700X3D (16 threads), NVIDIA RTX 5070 Ti, 9 discos, Windows 11 x64 (intervalo de 1000 ms). As medições por versão, latências por coletor, checagens com cargas sintéticas e comandos para reproduzir estão em [docs/benchmarks.md](docs/benchmarks.md).
 
 - **Consumo de CPU:** média de `0,050%` da CPU do sistema para o `wintop.exe` em 3,07 horas contínuas (`0,075%` `wintop.exe` + `0,296%` `conhost.exe` numa janela ao vivo de 30 s; `0,06%–0,10%` combinados no Windows Terminal em tela cheia).
 - **Memória:** `12,4 MiB` de working set e `38,8 MiB` de commit privado após 3 horas (`nvml.dll` responde por ~26 MiB; trocar o PDH de disco por `IOCTL_DISK_PERFORMANCE` economizou ~54 MiB).

@@ -1,7 +1,7 @@
 # Historical feasibility spike (Stage 0)
 
 > [!NOTE]
-> **Historical record (2026-11-20).** This document records the initial standalone Rust proof-of-concept spikes in `examples/` run before implementing `wintop`'s production collectors. For current v1.4.7 measurements and verification status, see [docs/benchmarks.md](../benchmarks.md) and [docs/metrics.md](../metrics.md).
+> **Historical record (2026-11-20).** This document records the initial standalone Rust proof-of-concept spikes in `examples/` run before implementing `wintop`'s production collectors. For current measurements and verification status, see [docs/benchmarks.md](../benchmarks.md) and [docs/metrics.md](../metrics.md).
 
 Executed elevated on 2026-11-20 on the primary development machine: AMD Ryzen 7 5700X3D (family 19h, model 21h), ASUS TUF GAMING X570-PLUS, NVIDIA RTX 5070 Ti (driver 621.01), Windows 11 Pro for Workstations, RTSS 7.3.7, PawnIO 2.2.0, `PawnIO.Modules` 0.2.12.
 
