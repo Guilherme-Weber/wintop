@@ -78,7 +78,7 @@ One row per physical disk; Windows Storage Spaces member disks are grouped benea
 | Average response time | `IOCTL_DISK_PERFORMANCE`: Δ(`ReadTime` + `WriteTime`) / Δ(`ReadCount` + `WriteCount`) | | | Verified |
 | IOPS and queue depth | `IOCTL_DISK_PERFORMANCE`: Δ(`ReadCount` + `WriteCount`)/s and instantaneous `QueueDepth` (shown on wide screens and `--check`) | | | Verified |
 | NVMe temperature (and native SATA) | `StorageDeviceTemperatureProperty` (property 52), ignoring sentinel `-32768`, every 10 s | A | | Within ≤ 1 °C of `Get-StorageReliabilityCounter` |
-| SATA temperature | SMART via `IOCTL_STORAGE_PREDICT_FAILURE` (attribute 194, fallback 190; fallback `SMART_RCV_DRIVE_DATA`), every 60 s | A | `asleep` (`GetDevicePowerState` checked first); `n/a` (USB drives without SMART) | Within ≤ 1 °C of `Get-StorageReliabilityCounter` |
+| SATA temperature | SMART via `IOCTL_STORAGE_PREDICT_FAILURE` (attribute 194, fallback 190; fallback `SMART_RCV_DRIVE_DATA`), every 60 s | A | `asleep` (`GetDevicePowerState` checked first); `n/a` (USB drives without SMART) | Within ≤ 1 °C of `Get-StorageReliabilityCounter`; real spin-down guard verified live on `ST3500418AS` |
 | Storage Space temperature | Maximum temperature across active member disks | A | `multiple pools: mapping pending`; `asleep` (all members asleep) | Verified |
 | SMART failure prediction | `PredictFailure` from `IOCTL_STORAGE_PREDICT_FAILURE` (red alert if predicted) | A | `not reported by the drive` (NVMe without IOCTL SMART); `see the member disks` (Storage Space) | Verified |
 

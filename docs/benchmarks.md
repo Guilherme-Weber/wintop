@@ -96,6 +96,7 @@ Every metric is checked against known synthetic loads or reference tools.
 | Intel CPU temperature (Package & cores) | Xeon E5-2670 v3 on Windows 10 (`IntelMSR`) | Validated against HWiNFO/hardware | Verified in v1.4.5 |
 | Disk temperatures (NVMe and SATA) | PowerShell `Get-StorageReliabilityCounter` across 8 physical drives | Within ≤ 1 °C on all drives | Matches |
 | USB flash drive capacity fallbacks | 3 real USB drives (`SMI USB DISK` 234.4 GiB, `Kingston DataTraveler 3.0` 28.8 GiB, `SanDisk Cruzer Blade` 14.9 GiB) via `capacidade_pelas_reservas` | Exact byte match across `LENGTH_INFO`, `GEOMETRY_EX`, and `READ_CAPACITY`; `wintop --check` 0 failures | Verified in v1.4.8 |
+| HDD real spin-down protection | Seagate `ST3500418AS` (SATA HDD, Storage Space member) in real sleep (`GetDevicePowerState` = `FALSE`), 3 consecutive `wintop --check` runs + wake transition | Remained `awake=False` across all 3 runs (`asleep` neutral for capacity, pool layout, and temp; 0 failures); resumed `465.8 GB`, `36 °C (SMART 194)`, `OK` after wake | Verified live in v1.4.8 |
 | GPU without NVML (DXGI + PDH) | RTX 5070 Ti with NVML forced to fail vs NVML | VRAM identical; GPU % within 2 pts under load, 6 pts idle (Copy spikes) | Verified via `sem_nvml_bate_com_o_nvml` |
 | VRAM per process | `fps_probe` allocating 256 MiB D3D11 textures | 270 MiB local VRAM reported | Matches allocation + runtime overhead |
 | FPS and 1% / 0.1% lows (ETW) | `fps_probe` D3D11 (expected 92.59 FPS, 50 ms stutters -> 20.00 FPS lows) | 92.75 FPS (ETW exact), 92.62 FPS (pipe); 1% low 19.96, 0.1% low 19.90 | Within 0.2% |
@@ -150,5 +151,4 @@ To keep claims accurate, these paths are implemented and unit-tested against spe
 
 - **Physical AMD and Intel GPUs:** the non-NVML path (DXGI + PDH) was verified by forcing NVML failure on an NVIDIA RTX 5070 Ti; AMD and Intel video engine names (`VideoCodec`, `VideoEncode`) follow WDDM documentation.
 - **AMD Zen 2, Zen 4, and Zen 5 CCD offsets:** Tctl and package power work across families 17h–1Ah, while per-CCD temperatures remain neutral until verified on physical silicon for each family.
-- **HDD in real spin-down:** `GetDevicePowerState` is checked before every SMART query to avoid waking sleeping drives, and the state machine is unit-tested, but none of the benchmark drives entered full spin-down during live runs.
 - **Legacy AMD FSR 3.0/3.1 Frame Generation without `Intel-PresentMon` or Reflex:** titles that emit neither `Intel-PresentMon` (`{ECAA4712-4644-442F-B94C-A32F6CF8A499}`) nor NVIDIA Reflex `PCL` markers report presented FPS only.
