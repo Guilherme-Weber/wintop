@@ -6,6 +6,27 @@ Todas as mudanças relevantes do projeto. Formato baseado em
 
 ## [Não lançado]
 
+## [1.4.8] - 2026-12-01
+
+### Adicionado
+
+- Frame Generation cross-vendor via provider ETW `Intel-PresentMon`
+  (`{ECAA4712-4644-442F-B94C-A32F6CF8A499}`): detecta FPS real e razão efetiva para **AMD FSR
+  Frame Generation**, **Intel XeSS-FG** e **AMD AFMF** (além de DLSS/Reflex), com classificação
+  por frame (`PresentFrameType`/`FlipFrameType`) e fallback por `AppSimulationStart` sem
+  duplicar contagem quando o Reflex dispara junto. Validado ao vivo em D3D12 (STALKER 2: DLSS,
+  FSR e XeSS-FG) e Vulkan (Indiana Jones).
+- Documentação repaginada: `README.md` em inglês + `README.pt-BR.md`, screenshots em 2× DPI das
+  quatro abas e nova suíte técnica em `docs/` (`benchmarks.md`, `architecture.md`,
+  `configuration.md`, `metrics.md` e `divergences.md`).
+
+### Corrigido
+
+- Tabela de discos: membros do Storage Space (`└ dN`) agora ficam imediatamente abaixo do disco
+  virtual, evitando que pendrives USB (com ou sem letra) apareçam entre o disco virtual e seus
+  membros.
+- Segurança: `curve25519-dalek` atualizado de `5.0.0` para `5.1.0` (`RUSTSEC-2026-0620`).
+
 ## [1.4.7] - 2026-11-28
 
 ### Alterado
