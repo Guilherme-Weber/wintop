@@ -130,6 +130,12 @@ impl Default for Config {
 }
 
 /// Texto do arquivo criado na 1ª execução.
+/// O modelo do `config.toml` com os padrões (testes conferem o que ele documenta).
+#[cfg(test)]
+pub(crate) fn template_text() -> String {
+    template(&Config::default())
+}
+
 fn template(c: &Config) -> String {
     let ignored: Vec<String> = c
         .rtss_ignored

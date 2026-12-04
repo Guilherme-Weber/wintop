@@ -320,84 +320,54 @@ pub fn parse_hex(s: &str) -> Option<Color> {
     Some(rgb(v))
 }
 
+/// Cor do tema que o `[colors]` do `config.toml` pode trocar.
+type Slot = fn(&mut Theme) -> &mut Color;
+
+/// Nome de cada cor trocável e o campo do tema: a única lista (validação do config, troca da cor
+/// e o comentário do modelo do `config.toml`, conferido no teste).
+const SLOTS: &[(&str, Slot)] = &[
+    ("border", |t| &mut t.border),
+    ("title", |t| &mut t.title),
+    ("text", |t| &mut t.text),
+    ("label", |t| &mut t.label),
+    ("accent", |t| &mut t.accent),
+    ("ok", |t| &mut t.ok),
+    ("warn", |t| &mut t.warn),
+    ("neutral", |t| &mut t.neutral),
+    ("fail", |t| &mut t.fail),
+    ("selected", |t| &mut t.selected),
+    ("dim", |t| &mut t.dim),
+    ("net_send", |t| &mut t.net_send),
+    ("net_recv", |t| &mut t.net_recv),
+    ("fps", |t| &mut t.fps),
+    ("frametime", |t| &mut t.frametime),
+    ("frametime_spike", |t| &mut t.frametime_spike),
+    ("fps_over", |t| &mut t.fps_over),
+    ("fps_low", |t| &mut t.fps_low),
+    ("encode", |t| &mut t.encode),
+    ("decode", |t| &mut t.decode),
+    ("ram_in_use", |t| &mut t.ram_in_use),
+    ("ram_compressed", |t| &mut t.ram_compressed),
+    ("disk_low", |t| &mut t.disk_low),
+    ("ram_modified", |t| &mut t.ram_modified),
+    ("ram_standby", |t| &mut t.ram_standby),
+    ("game", |t| &mut t.game),
+    ("vram_app", |t| &mut t.vram_app),
+    ("vram_compositor", |t| &mut t.vram_compositor),
+    ("vram_browser", |t| &mut t.vram_browser),
+    ("vram_system", |t| &mut t.vram_system),
+    ("vram_kernel", |t| &mut t.vram_kernel),
+    ("low", |t| &mut t.low),
+    ("mid", |t| &mut t.mid),
+    ("high", |t| &mut t.high),
+];
+
 pub fn is_color_name(name: &str) -> bool {
-    matches!(
-        name,
-        "border"
-            | "title"
-            | "text"
-            | "label"
-            | "accent"
-            | "ok"
-            | "warn"
-            | "neutral"
-            | "fail"
-            | "selected"
-            | "dim"
-            | "net_send"
-            | "net_recv"
-            | "fps"
-            | "frametime"
-            | "frametime_spike"
-            | "fps_over"
-            | "fps_low"
-            | "encode"
-            | "decode"
-            | "ram_in_use"
-            | "ram_compressed"
-            | "disk_low"
-            | "ram_modified"
-            | "ram_standby"
-            | "game"
-            | "vram_app"
-            | "vram_compositor"
-            | "vram_browser"
-            | "vram_system"
-            | "vram_kernel"
-            | "low"
-            | "mid"
-            | "high"
-    )
+    SLOTS.iter().any(|(n, _)| *n == name)
 }
 
 fn slot<'a>(t: &'a mut Theme, name: &str) -> Option<&'a mut Color> {
-    Some(match name {
-        "border" => &mut t.border,
-        "title" => &mut t.title,
-        "text" => &mut t.text,
-        "label" => &mut t.label,
-        "accent" => &mut t.accent,
-        "ok" => &mut t.ok,
-        "warn" => &mut t.warn,
-        "neutral" => &mut t.neutral,
-        "fail" => &mut t.fail,
-        "selected" => &mut t.selected,
-        "dim" => &mut t.dim,
-        "net_send" => &mut t.net_send,
-        "net_recv" => &mut t.net_recv,
-        "fps" => &mut t.fps,
-        "frametime" => &mut t.frametime,
-        "frametime_spike" => &mut t.frametime_spike,
-        "fps_over" => &mut t.fps_over,
-        "fps_low" => &mut t.fps_low,
-        "encode" => &mut t.encode,
-        "decode" => &mut t.decode,
-        "ram_in_use" => &mut t.ram_in_use,
-        "ram_compressed" => &mut t.ram_compressed,
-        "disk_low" => &mut t.disk_low,
-        "ram_modified" => &mut t.ram_modified,
-        "ram_standby" => &mut t.ram_standby,
-        "game" => &mut t.game,
-        "vram_app" => &mut t.vram_app,
-        "vram_compositor" => &mut t.vram_compositor,
-        "vram_browser" => &mut t.vram_browser,
-        "vram_system" => &mut t.vram_system,
-        "vram_kernel" => &mut t.vram_kernel,
-        "low" => &mut t.low,
-        "mid" => &mut t.mid,
-        "high" => &mut t.high,
-        _ => return None,
-    })
+    SLOTS.iter().find(|(n, _)| *n == name).map(|(_, f)| f(t))
 }
 
 #[cfg(test)]
@@ -445,48 +415,26 @@ mod tests {
             MONO
         );
         assert_eq!(build_with_no_color("nord", &[], false), NORD);
-        // `is_color_name` coincide com `slot`.
-        let mut dummy = DEFAULT;
-        for name in [
-            "border",
-            "title",
-            "text",
-            "label",
-            "accent",
-            "ok",
-            "warn",
-            "neutral",
-            "fail",
-            "selected",
-            "dim",
-            "net_send",
-            "net_recv",
-            "fps",
-            "frametime",
-            "frametime_spike",
-            "fps_over",
-            "fps_low",
-            "encode",
-            "decode",
-            "ram_in_use",
-            "ram_compressed",
-            "disk_low",
-            "ram_modified",
-            "ram_standby",
-            "game",
-            "vram_app",
-            "vram_compositor",
-            "vram_browser",
-            "vram_system",
-            "vram_kernel",
-            "low",
-            "mid",
-            "high",
-        ] {
+        // Cada nome aponta para um campo próprio (uma linha copiada apontaria dois nomes para
+        // a mesma cor) e está documentado no modelo do `config.toml`.
+        let mut t = DEFAULT;
+        for (i, (_, f)) in SLOTS.iter().enumerate() {
+            *f(&mut t) = Color::Rgb(0, 0, i as u8);
+        }
+        let template = crate::config::template_text();
+        for (i, (name, _)) in SLOTS.iter().enumerate() {
             assert!(is_color_name(name), "{name}");
-            assert!(slot(&mut dummy, name).is_some(), "{name}");
+            assert_eq!(
+                slot(&mut t, name).copied(),
+                Some(Color::Rgb(0, 0, i as u8)),
+                "{name}"
+            );
+            assert!(
+                template.contains(name),
+                "{name} fora do comentário do config.toml"
+            );
         }
         assert!(!is_color_name("desconhecida"));
-        assert!(slot(&mut dummy, "desconhecida").is_none());
+        assert!(slot(&mut t, "desconhecida").is_none());
     }
 }

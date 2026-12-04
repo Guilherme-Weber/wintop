@@ -23,13 +23,16 @@ Todas as mudanças relevantes do projeto. Formato baseado em
   rodapé juntavam os dados pela posição (podiam mostrar processos ou contar a falha de outra
   GPU). A junção agora é sempre pelo índice da GPU, e a dos discos sempre por número e modelo,
   numa regra única (`State::slow_of`, `State::disk_readings`).
+- Estado neutro "no volume" (disco sem volume) aparecia em inglês na interface pt-BR. Um teste
+  agora lê os fontes e falha se algum estado neutro fixo ficar sem tradução.
 
 ### Alterado
 
 - Aba Sensores e mínimo/máximo da sessão saem de um percurso único (`sensors_tab::walk`) com
   identidade tipada (`SensorId`): a sessão não monta mais texto a cada coleta, e um sensor
   renomeado não perde o histórico em silêncio. Sem mudança visível.
-
+- Cores trocáveis do tema numa tabela única (`theme::SLOTS`): nome, campo e validação do
+  `[colors]` saem dela; o teste confere que cada cor está documentada no `config.toml`.
 - Revisão de código com as regras de Rust idiomático (sem mudança visível na interface):
   motivos de métrica sem dado (`Missing`) em `Cow<'static, str>` (literais sem alocar a cada
   coleta), ordens atômicas mínimas e documentadas, um único helper para buffers `u64` vistos

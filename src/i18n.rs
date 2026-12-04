@@ -494,6 +494,7 @@ const PT_BR: &[(&str, &str)] = &[
     ("asleep", "repouso"),
     ("stopped", "parado"),
     ("disconnected", "desconectada"),
+    ("no volume", "sem volume"),
     ("protected", "protegido"),
     ("not read", "não lido"),
     ("not read yet", "ainda não lido"),
@@ -704,6 +705,60 @@ mod tests {
         let n = keys.len();
         keys.dedup();
         assert_eq!(keys.len(), n);
+    }
+
+    /// Todo estado neutro fixo do código de produção tem tradução: sem ela, a interface em pt-BR
+    /// mostra o texto em inglês sem aviso. Lê os fontes (`neutral("…")` e `Neutral("…")`) fora
+    /// dos módulos de teste.
+    #[test]
+    fn estados_neutros_de_producao_tem_traducao() {
+        fn sources(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            for e in std::fs::read_dir(dir).expect("src").flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    sources(&p, out);
+                } else if p.extension().is_some_and(|x| x == "rs") {
+                    out.push(p);
+                }
+            }
+        }
+        let mut files = Vec::new();
+        sources(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+            &mut files,
+        );
+        set(Lang::PtBr);
+        let mut untranslated = Vec::new();
+        for f in &files {
+            let name = f.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            if matches!(name, "tests.rs" | "fuzz.rs" | "probe_tests.rs") {
+                continue;
+            }
+            let text = std::fs::read_to_string(f).expect("fonte");
+            let prod = text
+                .split(
+                    "#[cfg(test)]
+mod ",
+                )
+                .next()
+                .unwrap_or("");
+            for pat in ["neutral(\"", "Neutral(\""] {
+                for (i, _) in prod.match_indices(pat) {
+                    let rest = &prod[i + pat.len()..];
+                    let Some(end) = rest.find('"') else { continue };
+                    let lit = &rest[..end];
+                    if tr(lit) == lit {
+                        untranslated.push(format!("{name}: {lit}"));
+                    }
+                }
+            }
+        }
+        set(Lang::EnUs);
+        assert!(files.len() > 30, "fontes não encontrados: {}", files.len());
+        assert!(
+            untranslated.is_empty(),
+            "sem tradução pt-BR: {untranslated:#?}"
+        );
     }
 
     #[test]
