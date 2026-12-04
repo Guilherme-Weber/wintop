@@ -109,8 +109,8 @@ pub fn run() {
     }
 
     // Cópia portátil: o config fica ao lado do exe (vale também para o --check).
-    let mode = update::mode();
-    if let update::Mode::Portable(d) = &mode {
+    let mode = install::mode();
+    if let install::Mode::Portable(d) = &mode {
         config::set_portable(d.clone());
     }
     // O --check só diagnostica (não cria o pipe nem inicia o RTSS): roda com a TUI aberta.
@@ -142,7 +142,7 @@ pub fn run() {
     // (só com um console de verdade; com a entrada redirecionada, segue como antes, com o config
     // em %APPDATA%).
     let mode = match mode {
-        update::Mode::Undecided(dir) if std::io::IsTerminal::is_terminal(&std::io::stdin()) => {
+        install::Mode::Undecided(dir) if std::io::IsTerminal::is_terminal(&std::io::stdin()) => {
             match update::ask_first_run(&dir) {
                 update::Choice::Quit => return,
                 update::Choice::Install => {
@@ -153,14 +153,14 @@ pub fn run() {
                 }
                 update::Choice::Portable => {
                     config::set_portable(dir.clone());
-                    update::Mode::Portable(dir)
+                    install::Mode::Portable(dir)
                 }
             }
         }
         m => m,
     };
     // Sobras de uma troca anterior (o exe antigo, que estava em uso).
-    update::remove_stale_old(&mode);
+    install::remove_stale_old(&mode);
 
     if let ui::Outcome::Restart(pending) = run_ui(&mode) {
         // Versão nova no lugar: a instância é liberada e o exe novo abre neste mesmo console
@@ -201,7 +201,7 @@ Opening the installed copy (Start menu: wintop)..."
 
 /// Interface: motor + TUI até `q`, Esc, Ctrl+C, Ctrl+Break ou fechar a janela (ou até a
 /// atualização aceita ser aplicada: `Outcome::Restart`).
-fn run_ui(mode: &update::Mode) -> ui::Outcome {
+fn run_ui(mode: &install::Mode) -> ui::Outcome {
     // Ctrl+C pode chegar desligado, herdado de quem abriu o wintop (processo criado com
     // CREATE_NEW_PROCESS_GROUP ou que ignorava Ctrl+C): (NULL, FALSE) restaura o padrão.
     // SAFETY: sem handler; só reativa o processamento normal do Ctrl+C neste processo.
@@ -218,20 +218,20 @@ fn run_ui(mode: &update::Mode) -> ui::Outcome {
     // antes de o terminal ser restaurado.
     // Configuração do usuário: intervalo, tema, pool e ignorados do RTSS (erro = padrões e aviso
     // na tela; nunca impede de abrir).
-    let cfg = config::load_home(true);
-    debug::set_enabled(cfg.config.debug);
-    for w in &cfg.warnings {
+    let cfg = config::Store::load_home(true);
+    debug::set_enabled(cfg.config().debug);
+    for w in cfg.warnings() {
         debug::log("config", w);
     }
     ui::theme::set(ui::theme::build_with_no_color(
-        &cfg.config.theme,
-        &cfg.config.colors,
+        &cfg.config().theme,
+        &cfg.config().colors,
         ui::theme::no_color(),
     ));
-    let interval = cfg.config.interval_ms;
-    let ignored = cfg.config.rtss_ignored.clone();
+    let interval = cfg.config().interval_ms;
+    let ignored = cfg.config().rtss_ignored.clone();
     // Versão nova: consultada numa thread (a TUI pergunta quando a resposta chegar).
-    let updates = cfg.config.check_updates.then(|| ui::UpdateCtx {
+    let updates = cfg.config().check_updates.then(|| ui::UpdateCtx {
         rx: update::spawn_check(),
         mode: mode.clone(),
     });

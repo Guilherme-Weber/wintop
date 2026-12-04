@@ -9,7 +9,7 @@ use super::disks::pool_folded;
 use super::gpu::busiest_engine;
 use super::gpu_tab::{self, GpuSort};
 use super::procs_tab::{self, ProcSort};
-use super::table::TableState;
+use super::table::{TableOps, TableState};
 use crate::model::{Disk, DiskTemp, Fast, Fps, Gpu, GpuProc, GpuSlow, Metric, Proc, Slow, View};
 
 /// Preferências que a interface muda e grava no `config.toml` (o resto do config só é lido).
@@ -54,11 +54,63 @@ pub enum Modal {
     /// Digitando o filtro (tecla `/`): as teclas vão para o texto.
     Filter,
     /// Janela de ajuda aberta (tecla `?`; qualquer tecla fecha).
-    Help,
+    Help { offset: usize, max: usize },
     /// Encerrar processo pedido (tecla Del na aba Processos), à espera da confirmação.
     ConfirmEnd { pid: u32, name: String, create: u64 },
     /// Pergunta de atualização (versão nova encontrada) ou atualização em andamento.
     Update(UpdateUi),
+}
+
+/// Rolagem da aba Sensores: deslocamento atual, se houve corte e quantas linhas ficaram
+/// além da última coluna (para `PgDn`/`End` avançarem sem passar do fim).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SensorScroll {
+    pub offset: usize,
+    pub overflow: bool,
+    pub beyond: usize,
+}
+
+impl SensorScroll {
+    pub fn scroll_up(&mut self, n: usize) {
+        self.offset = self.offset.saturating_sub(n);
+    }
+
+    pub fn scroll_down(&mut self, n: usize) {
+        if self.overflow {
+            let step = if self.beyond > 0 {
+                n.min(self.beyond)
+            } else {
+                n
+            };
+            self.offset = self.offset.saturating_add(step);
+        }
+    }
+
+    pub fn home(&mut self) {
+        self.offset = 0;
+    }
+
+    pub fn end(&mut self) {
+        self.offset = self.offset.saturating_add(self.beyond);
+    }
+
+    pub(super) fn clamp(&mut self, total_rows: usize) -> usize {
+        self.offset = self.offset.min(total_rows.saturating_sub(1));
+        self.offset
+    }
+
+    pub(super) fn record(&mut self, beyond: usize) {
+        self.overflow = beyond > 0;
+        self.beyond = beyond;
+    }
+}
+
+/// Mensagem curta de resultado de uma ação (ex.: encerrar processo ou falha de atualização).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Toast {
+    pub text: String,
+    pub err: bool,
+    pub at: std::time::Instant,
 }
 
 /// Estado dos runtimes pedidos sob demanda para um processo na aba GPU.
@@ -207,17 +259,11 @@ pub struct State {
     /// Áreas clicáveis do último desenho (mouse).
     pub hits: Hits,
     /// Caixa da aba Geral ampliada para a aba inteira (tecla `z`).
-    pub zoom: Option<Zoom>,
+    zoom: Option<Zoom>,
     /// Esconder a caixa de jogo (FPS e frametime) na aba Geral (tecla `f`).
-    pub hide_game: bool,
-    /// Aba Sensores: primeira linha mostrada, se o último desenho deixou linhas de fora e quantas
-    /// linhas ficaram além da última coluna (para `End` pular direto ao fim).
-    pub sensor_offset: usize,
-    pub sensor_overflow: bool,
-    pub sensor_beyond: usize,
-    /// Rolagem da janela de ajuda (`?`) e deslocamento máximo do último desenho.
-    pub help_offset: usize,
-    pub help_max: usize,
+    hide_game: bool,
+    /// Aba Sensores: deslocamento e estado de rolagem do último desenho.
+    pub sensors: SensorScroll,
     pub filter: String,
     /// Aba GPU: processos da GPU exibida, cursor, ordem e runtimes pedidos (Enter), por PID.
     pub gpu_procs: Option<Metric<Vec<GpuProc>>>,
@@ -228,8 +274,8 @@ pub struct State {
     pub paused: bool,
     /// Sobreposição ativa que captura o teclado (filtro, ajuda, confirmação ou atualização).
     pub modal: Modal,
-    /// Mensagem curta de uma ação (fim de processo): texto, se é erro, quando apareceu.
-    pub toast: Option<(String, bool, std::time::Instant)>,
+    /// Mensagem curta de uma ação (fim de processo).
+    pub toast: Option<Toast>,
     /// Do config (valem na hora quando o arquivo muda).
     pub frametime_alert_ms: f64,
     pub net_bytes: bool,
@@ -257,11 +303,20 @@ impl State {
         matches!(self.modal, Modal::Filter)
     }
 
+    /// Exibe a mensagem curta (`toast`) na tela até `TOAST_FOR`.
+    pub fn show_toast(&mut self, text: impl Into<String>, err: bool, at: std::time::Instant) {
+        self.toast = Some(Toast {
+            text: text.into(),
+            err,
+            at,
+        });
+    }
+
     /// Expira a mensagem curta (`toast`) depois de `TOAST_FOR`; devolve `true` se ela sumiu
     /// (pede redesenho mesmo com a tela pausada).
     pub fn expire_toast(&mut self, now: std::time::Instant) -> bool {
-        if let Some((_, _, at)) = &self.toast
-            && now.saturating_duration_since(*at) >= TOAST_FOR
+        if let Some(t) = &self.toast
+            && now.saturating_duration_since(t.at) >= TOAST_FOR
         {
             self.toast = None;
             return true;
@@ -286,6 +341,34 @@ impl State {
             .and_then(|f| f.disks.as_ref().ok())
             .map_or(0, Vec::len);
         self.fold_pool = Some(!pool_folded(self, total));
+    }
+
+    pub fn zoom(&self) -> Option<Zoom> {
+        self.zoom
+    }
+
+    pub fn set_zoom(&mut self, z: Option<Zoom>) {
+        self.zoom = if self.hide_game && z == Some(Zoom::Game) {
+            None
+        } else {
+            z
+        };
+    }
+
+    pub fn cycle_zoom(&mut self) {
+        self.zoom = Zoom::next(self.zoom, self.hide_game);
+    }
+
+    pub fn hide_game(&self) -> bool {
+        self.hide_game
+    }
+
+    pub(super) fn active_table_mut(&mut self) -> Option<&mut dyn TableOps> {
+        match self.tab {
+            Tab::Processes => Some(&mut self.proc_table),
+            Tab::Gpu => Some(&mut self.gpu_table),
+            Tab::Overview | Tab::Sensors => None,
+        }
     }
 
     /// Tecla `f`: esconde ou mostra a caixa de jogo (FPS e frametime) na aba Geral.
@@ -438,12 +521,13 @@ impl State {
     }
 
     /// Troca de aba: a lista da aba que sai é descartada (ao voltar, espera dado novo em vez
-    /// de mostrar um retrato velho).
+    /// de mostrar um retrato velho) e as áreas de clique de lista são limpas.
     pub fn set_tab(&mut self, t: Tab) {
         if t != self.tab {
             self.tab = t;
             self.procs = None;
             self.gpu_procs = None;
+            self.hits.list = None;
             if matches!(self.modal, Modal::Filter) {
                 self.modal = Modal::None;
             }

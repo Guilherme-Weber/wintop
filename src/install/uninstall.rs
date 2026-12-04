@@ -1,5 +1,8 @@
 //! Entrada em "Aplicativos instalados" e desinstalação (inclusive rodando de dentro da pasta).
 
+use super::acl::is_link;
+use super::exe::image_path;
+use super::task::delete_task;
 use super::*;
 
 /// Chave de "Aplicativos instalados" (Adicionar ou remover programas).

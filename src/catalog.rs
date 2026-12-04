@@ -642,6 +642,31 @@ impl GpuSlow {
             }
         }
     }
+
+    /// Falha nas métricas desta GPU (VRAM, shared e, se `skip_pcie == false`, PCIe); exclui
+    /// `procs`/`engines`, que pertencem apenas à aba GPU.
+    pub fn has_failure(&self, skip_pcie: bool) -> bool {
+        any_fail(|v| {
+            struct Filter<'a>(&'a mut dyn Visitor, bool);
+            impl Visitor for Filter<'_> {
+                fn section(&mut self, key: &str, title: &str) {
+                    self.0.section(key, title);
+                }
+                fn device(&mut self, key: &str, title: &str) {
+                    self.0.device(key, title);
+                }
+                fn metric(&mut self, item: Item<'_>) {
+                    let excluded = matches!(item.key, "procs" | "engines")
+                        || (self.1 && matches!(item.key, "pcie_tx" | "pcie_rx"));
+                    if !excluded {
+                        self.0.metric(item);
+                    }
+                }
+            }
+            let mut f = Filter(v, skip_pcie);
+            self.visit(&mut f);
+        })
+    }
 }
 
 impl DiskTemp {
@@ -653,6 +678,10 @@ impl DiskTemp {
         metric(v, "health", "SMART health", &self.health, |p| {
             if *p { "FAILURE PREDICTED" } else { "OK" }.into()
         });
+    }
+
+    pub fn has_failure(&self) -> bool {
+        any_fail(|v| self.visit(v))
     }
 }
 
@@ -753,6 +782,17 @@ impl Fps {
                 g.visit(v);
             }
         }
+    }
+
+    /// Fontes em falha no bloco de jogo (`rtss`, `pipe`, `etw` e, com jogo lido, métricas).
+    pub fn failing_sources(&self) -> usize {
+        fn failed<T>(m: &Result<T, Missing>) -> bool {
+            matches!(m, Err(Missing::Fail(_)))
+        }
+        usize::from(failed(&self.rtss))
+            + usize::from(failed(&self.pipe))
+            + usize::from(failed(&self.etw))
+            + usize::from(self.game.as_ref().is_ok_and(Game::has_failure))
     }
 }
 

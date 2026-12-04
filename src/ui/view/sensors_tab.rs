@@ -8,7 +8,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
 use super::table::{Col, cell, col, dim, fit, flex, header, note, row};
-use super::{State, boxed, label, metric, metric_styled, missing, put, raw_text, temp_color};
+use super::{State, boxed, label, metric_styled, missing, put, temp_color, text as text_span};
 use crate::fmt::num;
 use crate::i18n::tr;
 use crate::model::{Metric, Missing};
@@ -58,6 +58,8 @@ pub(in crate::ui) enum GpuSensor {
 pub(in crate::ui) struct SensorRow {
     pub group: String,
     pub name: String,
+    /// Parte literal no final do nome (ex.: modelo do disco), que não passa por `tr`.
+    pub raw_tail: Option<String>,
     pub value: SensorValue,
     /// Sensor numérico com mínimo e máximo da sessão.
     pub id: Option<SensorId>,
@@ -77,25 +79,35 @@ type Out<'o> = &'o mut dyn FnMut(Reading<'_>);
 type Fmt = (&'static str, usize, Option<f64>);
 
 /// Sensor numérico: `id` e o valor atual vão para a sessão; a linha, para a aba.
-#[expect(
-    clippy::needless_pass_by_value,
-    reason = "Metric<f64> é pequeno e quase sempre derivado na chamada (map, clone)"
-)]
 fn sensor(
     out: Out<'_>,
     id: SensorId,
     group: &dyn Fn() -> String,
     name: &dyn Fn() -> String,
     m: Metric<f64>,
+    fmt: Fmt,
+) {
+    sensor_with_tail(out, id, group, name, None, m, fmt);
+}
+
+fn sensor_with_tail(
+    out: Out<'_>,
+    id: SensorId,
+    group: &dyn Fn() -> String,
+    name: &dyn Fn() -> String,
+    raw_tail: Option<&str>,
+    m: Metric<f64>,
     (unit, dec, limit): Fmt,
 ) {
     let now = m.as_ref().ok().copied();
+    let tail = raw_tail.map(str::to_string);
     out(Reading {
         id: Some(id),
         now,
-        row: &|| SensorRow {
+        row: &move || SensorRow {
             group: group(),
             name: name(),
+            raw_tail: tail.clone(),
             value: SensorValue::Num(m.clone(), unit, dec, limit),
             id: Some(id),
         },
@@ -110,6 +122,7 @@ fn text(out: Out<'_>, group: &dyn Fn() -> String, name: &str, m: &dyn Fn() -> Me
         row: &|| SensorRow {
             group: group(),
             name: name.into(),
+            raw_tail: None,
             value: SensorValue::Text(m()),
             id: None,
         },
@@ -131,6 +144,7 @@ fn failed_num(
         row: &|| SensorRow {
             group: group(),
             name: name.into(),
+            raw_tail: None,
             value: SensorValue::Num(Err(e.clone()), "°C", 1, limit),
             id: None,
         },
@@ -377,10 +391,8 @@ fn disks(st: &State, out: Out<'_>) {
             for r in st.disk_readings() {
                 let t = r.temp;
                 let model = r.disk.and_then(|d| d.model.as_ref().ok());
-                let name = || match model {
-                    Some(m) => format!("Disk {} {}", t.number, printable(m)),
-                    None => format!("Disk {}", t.number),
-                };
+                let name = || format!("Disk {}", t.number);
+                let tail = model.map(|m| format!(" {}", printable(m)));
                 fn changed<T>() -> Metric<T> {
                     crate::model::neutral("disk changed: waiting for a new reading")
                 }
@@ -402,7 +414,15 @@ fn disks(st: &State, out: Out<'_>) {
                     number: t.number,
                     model: model_hash(model.map(String::as_str)),
                 };
-                sensor(out, id, &grp, &name, value, ("°C", 0, Some(70.0)));
+                sensor_with_tail(
+                    out,
+                    id,
+                    &grp,
+                    &name,
+                    tail.as_deref(),
+                    value,
+                    ("°C", 0, Some(70.0)),
+                );
                 // Recuada sob o disco da linha de cima (sem repetir o nome inteiro).
                 text(out, &grp, "  SMART", &health);
             }
@@ -434,8 +454,7 @@ const SENSOR_COLS: [Col; 4] = [
 pub(super) fn draw_sensors(frame: &mut Frame<'_>, area: Rect, st: &mut State) {
     // Rolagem (↑↓, PgUp/PgDn, rodinha) só quando nem com colunas tudo cabe.
     let all = sensor_rows(st);
-    let offset = st.sensor_offset.min(all.len().saturating_sub(1));
-    st.sensor_offset = offset;
+    let offset = st.sensors.clamp(all.len());
     let rows: Vec<SensorRow> = all.into_iter().skip(offset).collect();
     let title = if offset > 0 {
         format!("from row {} · session min · max (r resets)", offset + 1)
@@ -498,8 +517,7 @@ pub(super) fn draw_sensors(frame: &mut Frame<'_>, area: Rect, st: &mut State) {
         .flatten()
         .filter_map(sensor_of)
         .collect();
-    st.sensor_overflow = !beyond.is_empty();
-    st.sensor_beyond = beyond.len();
+    st.sensors.record(beyond.len());
     if !beyond.is_empty()
         && let Some(last) = layout.get_mut(ncols - 1)
     {
@@ -599,9 +617,6 @@ fn value_span(r: &SensorRow) -> Span<'static> {
             metric_styled(m, color, |v| format!("{} {unit}", num(*v, *dec)))
         }
         SensorValue::Text(m) => match m {
-            Ok(v) if matches!(r.name.as_str(), "Name" | "Driver" | "VBIOS") => {
-                raw_text(printable(v))
-            }
             Ok(v) if r.name.trim() == "SMART" && v == "OK" => {
                 Span::styled(v.clone(), Style::new().fg(th().ok))
             }
@@ -616,7 +631,7 @@ fn value_span(r: &SensorRow) -> Span<'static> {
                 Span::styled(printable(&tr(v)), Style::new().fg(th().warn))
             }
             Err(e) => missing(e),
-            Ok(_) => metric(m, Clone::clone),
+            Ok(v) => text_span(printable(v)),
         },
     }
 }
@@ -635,7 +650,10 @@ fn sensor_lines(r: &SensorRow, cw: u16, widths: &[Option<u16>], st: &State) -> V
         }
         SensorValue::Text(_) => (value_span(r), String::new(), String::new()),
     };
-    let name = printable(&tr(&r.name));
+    let mut name = printable(&tr(&r.name));
+    if let Some(tail) = &r.raw_tail {
+        name.push_str(&printable(tail));
+    }
     let name_w = usize::from(widths[0].unwrap_or(0));
     let mut out = Vec::new();
     let name_fits = Span::raw(name.as_str()).width() <= name_w;

@@ -1138,15 +1138,14 @@ mod tests {
     #[test]
     #[ignore = "hardware: compara com o PDH sob carga (terminal elevado)"]
     fn compara_com_pdh() {
-        use crate::pdh::{Query, read_array};
+        use crate::pdh::Query;
         let c = win::windows_drive().expect("unidade do Windows");
         let n = volume_letters()
             .into_iter()
             .find(|(_, l)| l.starts_with(c))
             .expect("disco do sistema")
             .0;
-        let qr = Query::open();
-        let q = qr.as_ref().expect("PDH");
+        let q = Query::open();
         let names = [
             "% Idle Time",
             "Disk Read Bytes/sec",
@@ -1175,7 +1174,7 @@ mod tests {
             let pdh: Vec<f64> = slots
                 .iter()
                 .map(|s| {
-                    read_array(&qr, s)
+                    q.array(s)
                         .expect("PDH")
                         .into_iter()
                         .find(|(name, _)| name.split_whitespace().next() == Some(&n.to_string()))

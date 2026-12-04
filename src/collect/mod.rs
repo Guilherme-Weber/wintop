@@ -37,6 +37,7 @@ pub fn shared_nvml() -> SharedNvml {
 
 pub use pawnio::dll_path as pawnio_dll;
 pub use rtss::RtssCollector;
+pub(crate) use rtss::exe_path as rtss_exe;
 
 /// Executa um coletor; pânico vira falha com a mensagem.
 fn guarded<T>(name: &str, f: impl FnOnce() -> Metric<T>) -> Metric<T> {
@@ -139,10 +140,6 @@ pub struct SlowCollectors {
     gpu: Result<gpu::GpuSlowCollector, String>,
     disk_temp: Result<disk_temp::DiskTempCollector, String>,
     procs: procs::ProcCollector,
-    /// Engines por processo já em coleta (aba GPU visível no ciclo anterior).
-    engines_open: bool,
-    /// Ciclos seguidos com a aba GPU fora de vista.
-    gpu_hidden: u32,
 }
 
 /// Espera entre a 1ª leitura das taxas (aba recém-aberta) e a publicada.
@@ -154,8 +151,6 @@ impl SlowCollectors {
             gpu: create("GPU PCIe", || gpu::GpuSlowCollector::new(nvml)),
             disk_temp: create("disk temperature", disk_temp::DiskTempCollector::new),
             procs: procs::ProcCollector::new(),
-            engines_open: false,
-            gpu_hidden: 0,
         }
     }
 
@@ -178,32 +173,14 @@ impl SlowCollectors {
         if !want_procs {
             self.procs.reset(game_pid != 0);
         }
-        // Fora da aba GPU por um ciclo inteiro: a consulta fecha. Voltar antes disso não reabre
-        // a consulta nem repete o aquecimento.
-        if view.gpu {
-            self.gpu_hidden = 0;
-        } else if self.engines_open {
-            self.gpu_hidden += 1;
-            if self.gpu_hidden >= 2 {
-                if let Ok(g) = &mut self.gpu {
-                    g.close_engines();
-                }
-                self.engines_open = false;
-            }
-        }
         // Aquecimento das taxas que acabaram de entrar em vista.
         let mut warm = false;
         if want_procs && !self.procs.primed() {
             let _ = guarded("process", || self.procs.read());
             warm = true;
         }
-        if view.gpu
-            && !self.engines_open
-            && let Ok(g) = &mut self.gpu
-        {
-            let _ = catch_unwind(AssertUnwindSafe(|| g.collect_engines()));
-            self.engines_open = true;
-            warm = true;
+        if let Ok(g) = &mut self.gpu {
+            warm |= catch_unwind(AssertUnwindSafe(|| g.prepare_engines(view.gpu))).unwrap_or(false);
         }
         if warm && wait(TAB_WARMUP) {
             return None;

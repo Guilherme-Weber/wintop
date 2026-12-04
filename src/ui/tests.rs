@@ -1125,6 +1125,7 @@ fn injections() -> Vec<(&'static str, Inject)> {
         ("disk.bus", disk(|d, t| d.bus = f(t))),
         ("disk.ssd", disk(|d, t| d.ssd = f(t))),
         ("disk.capacity", disk(|d, t| d.capacity = f(t))),
+        ("disk.free", disk(|d, t| d.free = f(t))),
         ("disk.pool_member", disk(|d, t| d.pool_member = f(t))),
         (
             "disk.io",
@@ -1274,6 +1275,7 @@ fn injections() -> Vec<(&'static str, Inject)> {
         ("game.lows", game(|g, t| g.lows = f(t))),
         ("game.bound", game(|g, t| g.bound = f(t))),
         ("rtss.pipe", Box::new(|_, _, fp, t| fp.pipe = f(t))),
+        ("rtss.etw", Box::new(|_, _, fp, t| fp.etw = f(t))),
     ]
 }
 
@@ -1393,7 +1395,7 @@ fn aba_gpu_ordena_por_coluna_e_filtra() {
 #[test]
 fn ajuda_e_pausa_aparecem() {
     let mut st = filled();
-    st.modal = view::Modal::Help;
+    st.modal = view::Modal::Help { offset: 0, max: 0 };
     let out = render(&mut st, 160, 48);
     assert!(
         out.contains("any key closes") && out.contains("pause the screen"),
@@ -1459,17 +1461,17 @@ fn confirmacao_de_encerrar_processo() {
     );
     // A mensagem do resultado aparece e some ao expirar.
     st.modal = view::Modal::None;
-    st.toast = Some((
-        "ended x.exe (PID 1)".into(),
-        false,
-        std::time::Instant::now(),
-    ));
+    st.toast = Some(view::Toast {
+        text: "ended x.exe (PID 1)".into(),
+        err: false,
+        at: std::time::Instant::now(),
+    });
     assert!(render(&mut st, 160, 48).contains("ended x.exe (PID 1)"));
-    st.toast = Some((
-        "old".into(),
-        false,
-        std::time::Instant::now() - view::TOAST_FOR,
-    ));
+    st.toast = Some(view::Toast {
+        text: "old".into(),
+        err: false,
+        at: std::time::Instant::now() - view::TOAST_FOR,
+    });
     assert!(st.expire_toast(std::time::Instant::now()));
     assert!(!render(&mut st, 160, 48).contains("old"));
 }
@@ -1558,7 +1560,16 @@ fn mouse_abas_cabecalho_linhas_e_rodinha() {
         .iter()
         .find(|(_, _, t)| *t == view::Tab::Gpu)
         .expect("aba GPU");
-    assert_eq!(super::on_mouse(&mut st, click(x0 + 1, 0)), (true, true));
+    assert_eq!(
+        st.on_mouse(click(x0 + 1, 0), &[]),
+        (
+            true,
+            vec![view::Effect::SetView(crate::model::View {
+                procs: false,
+                gpu: true,
+            })]
+        )
+    );
     assert_eq!(st.tab, view::Tab::Gpu);
     // Volta à aba Processos com a lista já coletada.
     let mut st = tab_state(view::Tab::Processes);
@@ -1571,21 +1582,21 @@ fn mouse_abas_cabecalho_linhas_e_rodinha() {
         .find(|(_, _, i)| *i == 1)
         .expect("coluna Name");
     // Cabeçalho: Name ordena; de novo, inverte.
-    let _ = super::on_mouse(&mut st, click(name_x, hy));
+    let _ = st.on_mouse(click(name_x, hy), &[]);
     assert_eq!(
         st.proc_table.sort,
         view::ProcSort::from_index(1).expect("Name")
     );
-    let _ = super::on_mouse(&mut st, click(name_x, hy));
+    let _ = st.on_mouse(click(name_x, hy), &[]);
     assert!(st.proc_table.reverse);
     // Linha: a 3ª linha visível fica selecionada.
-    let _ = super::on_mouse(&mut st, click(body.x + 2, body.y + 2));
+    let _ = st.on_mouse(click(body.x + 2, body.y + 2), &[]);
     let _ = render(&mut st, 160, 48);
     let sel = st.selected_proc().expect("selecionado");
     let rows = super::view::procs_tab::proc_rows(&st, st.procs.as_ref().unwrap().as_ref().unwrap());
     assert_eq!(sel.pid, rows[2].0.pid);
     // Rodinha: desce 3 linhas.
-    let _ = super::on_mouse(&mut st, ev(MouseEventKind::ScrollDown, 10, 10));
+    let _ = st.on_mouse(ev(MouseEventKind::ScrollDown, 10, 10), &[]);
     let _ = render(&mut st, 160, 48);
     let after = st.selected_proc().expect("selecionado");
     let rows = super::view::procs_tab::proc_rows(&st, st.procs.as_ref().unwrap().as_ref().unwrap());
@@ -1605,16 +1616,16 @@ fn zoom_amplia_uma_caixa_e_volta() {
         z = view::Zoom::next(z, false);
         let Some(zz) = z else { break };
         names.push(zz.name());
-        st.zoom = z;
+        st.set_zoom(z);
         let out = render(&mut st, 160, 48);
         assert!(out.contains(&format!("zoom: {}", zz.name())), "{out}");
     }
     assert_eq!(names, ["cpu + memory", "gpu", "net", "disks", "game"]);
     // Ampliada, a caixa dos discos mostra todos (sem "+N more").
-    st.zoom = Some(view::Zoom::Disks);
+    st.set_zoom(Some(view::Zoom::Disks));
     let out = render(&mut st, 120, 30);
     assert!(!out.contains("more"), "{out}");
-    st.zoom = None;
+    st.set_zoom(None);
     assert!(!render(&mut st, 160, 48).contains("zoom:"));
 }
 
@@ -1623,16 +1634,16 @@ fn sensores_rolam_quando_nao_cabem() {
     let mut st = tab_state(view::Tab::Sensors);
     // Tão baixo que nem com colunas cabe tudo: há linhas de fora e a rolagem anda.
     let out = render(&mut st, 60, 12);
-    assert!(st.sensor_overflow, "{out}");
+    assert!(st.sensors.overflow, "{out}");
     let first = out.lines().nth(4).unwrap_or_default().to_string();
-    st.sensor_offset = 3;
+    st.sensors.offset = 3;
     let out = render(&mut st, 60, 12);
     assert!(out.contains("from row 4"), "{out}");
     assert_ne!(out.lines().nth(4).unwrap_or_default(), first);
     // Com espaço, sem rolagem.
-    st.sensor_offset = 0;
+    st.sensors.offset = 0;
     let _ = render(&mut st, 200, 60);
-    assert!(!st.sensor_overflow);
+    assert!(!st.sensors.overflow);
 }
 
 /// Segunda GPU, sem NVML (AMD), como o coletor a monta: uso, encode, decode e VRAM pelo DXGI e
@@ -1793,7 +1804,7 @@ fn filtro_pt_br_sem_traducao() {
 #[test]
 fn ajuda_pt_br() {
     let mut st = filled();
-    st.modal = view::Modal::Help;
+    st.modal = view::Modal::Help { offset: 0, max: 0 };
     insta::assert_snapshot!(pt_br(st, 160, 40));
 }
 
@@ -2021,7 +2032,7 @@ fn discos_80x24_nao_corta_falha_de_temperatura() {
         }
     }
     // Com zoom ou sem notas de sobra: na linha do disco C: o "! failed" cabe inteiro em 80 cols.
-    st.zoom = Some(view::Zoom::Disks);
+    st.set_zoom(Some(view::Zoom::Disks));
     let out = render(&mut st, 80, 24);
     assert!(out.contains("! failed"), "{out}");
     bordas_intactas(&mut st, 80, 24);
@@ -2135,6 +2146,51 @@ fn piso_80x24_nao_corta_percentual_de_vram() {
         "percentual de VRAM cortado em 80x24:\n{out}"
     );
     bordas_intactas(&mut st, 80, 24);
+}
+
+#[test]
+fn pt_br_preserva_nomes_com_palavras_de_traducao() {
+    let mut st = tab_state(view::Tab::Overview);
+    if let Some(f) = st.fast.as_mut().map(std::sync::Arc::make_mut) {
+        if let Ok(cpu) = &mut f.cpu {
+            cpu.name = Ok("free used CPU".into());
+        }
+        if let Ok(gs) = &mut f.gpus {
+            gs[0].name = Ok("none enabled GPU".into());
+        }
+        if let Ok(ns) = &mut f.nics {
+            ns[0].alias = "free used NIC".into();
+        }
+        if let Ok(ds) = &mut f.disks {
+            ds[0].model = Ok("used SSD free".into());
+        }
+    }
+    if let Some(fps) = st.fps.as_mut().map(std::sync::Arc::make_mut)
+        && let Ok(g) = &mut fps.game
+    {
+        g.name = "none free game".into();
+    }
+    let _lang = LangGuard::set(crate::i18n::Lang::PtBr);
+    let out = render(&mut st, 160, 48);
+    assert!(out.contains("cpu · free used CPU"), "{out}");
+    assert!(out.contains("gpu · none enabled GPU"), "{out}");
+    assert!(out.contains("free used NIC"), "{out}");
+    assert!(out.contains("used SSD free"), "{out}");
+    assert!(out.contains("jogo · none free game"), "{out}");
+    assert!(out.contains("ativada"), "enum virt não traduzido:\n{out}");
+
+    let mut st_procs = tab_state(view::Tab::Processes);
+    if let Some(Ok(list)) = &mut st_procs.procs {
+        list[0].name = "free_used_none.exe".into();
+    }
+    let out_procs = render(&mut st_procs, 120, 24);
+    assert!(out_procs.contains("free_used_none.exe"), "{out_procs}");
+
+    st.set_tab(view::Tab::Sensors);
+    let out_sens = render(&mut st, 120, 36);
+    assert!(out_sens.contains("Disco 0 used SSD free"), "{out_sens}");
+    assert!(out_sens.contains("none enabled GPU"), "{out_sens}");
+    assert!(out_sens.contains("Temperatura"), "{out_sens}");
 }
 
 #[test]

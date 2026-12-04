@@ -10,7 +10,7 @@ use ratatui::widgets::Paragraph;
 
 use super::state::{MinMax, Series, State};
 use super::{
-    boxed, empty_box, faded, failed, label, line, metric_styled, missing, put, raw_text, wrap,
+    boxed, empty_box, faded, failed, label, line, metric_styled, missing, put, text, wrap,
 };
 use crate::fmt::{bits, bytes};
 use crate::model::{Missing, Nic};
@@ -122,7 +122,7 @@ pub(super) fn draw_net(frame: &mut Frame<'_>, area: Rect, st: &State) {
         line(
             frame,
             vec![
-                raw_text(printable(&n.alias)).add_modifier(Modifier::BOLD),
+                text(printable(&n.alias)).add_modifier(Modifier::BOLD),
                 Span::styled(
                     format!("  {}", printable(&n.description)),
                     Style::new().fg(th().label),

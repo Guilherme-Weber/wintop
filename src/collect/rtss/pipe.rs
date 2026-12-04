@@ -1,12 +1,11 @@
 //! Servidor overlapped do named pipe \\.\pipe\RTSS_Frametime (8 instâncias com DACL restrita).
 
-use std::collections::{HashMap, HashSet};
 use std::os::windows::io::{AsRawHandle, OwnedHandle};
 use std::time::Instant;
 
 use windows::Win32::Foundation::{
     ERROR_IO_PENDING, ERROR_MORE_DATA, ERROR_NO_DATA, ERROR_OPERATION_ABORTED,
-    ERROR_PIPE_CONNECTED, HANDLE,
+    ERROR_PIPE_CONNECTED, HANDLE, WAIT_OBJECT_0,
 };
 use windows::Win32::Security::SECURITY_ATTRIBUTES;
 use windows::Win32::Storage::FileSystem::{
@@ -18,50 +17,28 @@ use windows::Win32::System::Pipes::{
     ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_MESSAGE,
     PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_MESSAGE, PIPE_WAIT,
 };
-use windows::Win32::System::Threading::{CreateEventW, ResetEvent, SetEvent};
+use windows::Win32::System::Threading::{
+    CreateEventW, ResetEvent, SetEvent, WaitForMultipleObjects, WaitForSingleObject,
+};
 use windows::core::PCWSTR;
 
-use super::Ring;
-use super::shm::MAX_APPS;
 use crate::win::{own, wide};
 
-/// Registros completos de 8 bytes; a sobra de uma mensagem partida (`ERROR_MORE_DATA`) fica em
-/// `carry`; sobra numa mensagem completa (malformada) é descartada.
-///
-/// `known`: índices de apps (fora dos ignorados) na última leitura da Shared Memory. Um índice
-/// ainda desconhecido (jogo que acabou de abrir, antes da próxima amostra) entra com teto
-/// pequeno, em no máximo `MAX_UNKNOWN_RINGS` filas: um cliente local inundando o pipe com
-/// índices inventados não faz a memória crescer.
-pub(super) fn feed(
-    rings: &mut HashMap<u32, Ring>,
-    known: &HashSet<u32>,
-    ignored: &HashSet<u32>,
+/// Decodifica registros completos de 8 bytes `(app, frametime_us)` do protocolo do pipe.
+/// A sobra de uma mensagem partida (`ERROR_MORE_DATA`) fica em `carry`; sobra numa mensagem
+/// completa (malformada) é descartada.
+pub(super) fn decode_records(
     carry: &mut Vec<u8>,
     data: &[u8],
     complete: bool,
+    mut on_record: impl FnMut(u32, u32),
 ) {
     carry.extend_from_slice(data);
     let whole = carry.len() / 8 * 8;
-    let now = Instant::now();
-    let mut unknown = rings.keys().filter(|i| !known.contains(i)).count();
     for rec in carry[..whole].as_chunks::<8>().0 {
         let app = u32::from_le_bytes([rec[0], rec[1], rec[2], rec[3]]);
         let us = u32::from_le_bytes([rec[4], rec[5], rec[6], rec[7]]);
-        // Índice fora da Shared Memory ou frametime 0 (sem delta): registro ignorado.
-        if (app as usize) >= MAX_APPS || us == 0 || ignored.contains(&app) {
-            continue;
-        }
-        if known.contains(&app) {
-            rings.entry(app).or_default().push(now, us);
-        } else if let Some(r) = rings.get_mut(&app) {
-            r.push_capped(now, us, UNKNOWN_FRAMES);
-        } else if unknown < MAX_UNKNOWN_RINGS {
-            unknown += 1;
-            rings
-                .entry(app)
-                .or_default()
-                .push_capped(now, us, UNKNOWN_FRAMES);
-        }
+        on_record(app, us);
     }
     carry.drain(..whole);
     if complete {
@@ -71,23 +48,16 @@ pub(super) fn feed(
 
 // --- Pipe ---
 
-pub(super) const INSTANCES: usize = 8;
+const INSTANCES: usize = 8;
 /// Buffer de leitura por instância: 512 registros de 8 bytes por leitura (mensagens maiores
 /// chegam em partes, com ERROR_MORE_DATA).
 const BUF: usize = 4 * 1024;
-/// Frames guardados por app: 1000 FPS × 60 s.
-pub(super) const MAX_FRAMES: usize = 60_000;
 /// Conclusões de leitura atendidas por período: acima disso o pipe espera o próximo período
 /// (um cliente inundando não prende a thread num laço).
-pub(super) const MAX_SIGNALS_PER_PUMP: u32 = 1024;
-/// Índices ainda fora da Shared Memory: quantos e quantos frames cada (4 s a 1000 FPS).
-pub(super) const MAX_UNKNOWN_RINGS: usize = 8;
-/// Apps com a janela completa de frames (os 3D mais recentes da Shared Memory).
-pub(super) const MAX_KNOWN: usize = 8;
-pub(super) const UNKNOWN_FRAMES: usize = 4096;
+const MAX_SIGNALS_PER_PUMP: u32 = 1024;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Pending {
+enum Pending {
     None,
     Connect,
     /// Cliente conectou antes do `ConnectNamedPipe`: evento sinalizado à mão.
@@ -99,14 +69,14 @@ pub(super) enum Pending {
 
 /// Uma instância do pipe. `ov` e `buf` em Box: o endereço não muda com I/O pendente. Toda
 /// conclusão passa pelo evento e é tratada no laço (`on_signal`), uma por vez.
-pub(super) struct Instance {
+struct Instance {
     pipe: OwnedHandle,
     event: OwnedHandle,
     ov: Box<OVERLAPPED>,
     buf: Box<[u8]>,
     carry: Vec<u8>,
-    pub(super) pending: Pending,
-    pub(super) connected: bool,
+    pending: Pending,
+    connected: bool,
 }
 
 fn h(o: &OwnedHandle) -> HANDLE {
@@ -114,7 +84,7 @@ fn h(o: &OwnedHandle) -> HANDLE {
 }
 
 impl Instance {
-    pub(super) fn event_handle(&self) -> HANDLE {
+    fn event_handle(&self) -> HANDLE {
         h(&self.event)
     }
 
@@ -178,7 +148,7 @@ impl Instance {
         }
     }
 
-    pub(super) fn start_connect(&mut self) {
+    fn start_connect(&mut self) {
         self.connected = false;
         self.carry.clear();
         self.fresh_ov();
@@ -241,12 +211,7 @@ impl Instance {
     }
 
     /// O evento sinalizou: trata uma conclusão e arma a próxima operação.
-    pub(super) fn on_signal(
-        &mut self,
-        rings: &mut HashMap<u32, Ring>,
-        known: &HashSet<u32>,
-        ignored: &HashSet<u32>,
-    ) {
+    fn on_signal(&mut self, on_record: &mut impl FnMut(u32, u32)) {
         // SAFETY: evento válido; a próxima operação (ou `signal`) volta a sinalizá-lo.
         unsafe {
             let _ = ResetEvent(h(&self.event));
@@ -280,25 +245,11 @@ impl Instance {
                 let got = (n as usize).min(self.buf.len());
                 match r {
                     Ok(()) => {
-                        feed(
-                            rings,
-                            known,
-                            ignored,
-                            &mut self.carry,
-                            &self.buf[..got],
-                            true,
-                        );
+                        decode_records(&mut self.carry, &self.buf[..got], true, &mut *on_record);
                         self.start_read();
                     }
                     Err(e) if e.code() == ERROR_MORE_DATA.to_hresult() => {
-                        feed(
-                            rings,
-                            known,
-                            ignored,
-                            &mut self.carry,
-                            &self.buf[..got],
-                            false,
-                        );
+                        decode_records(&mut self.carry, &self.buf[..got], false, &mut *on_record);
                         self.start_read();
                     }
                     Err(e) if e.code() == ERROR_OPERATION_ABORTED.to_hresult() => {}
@@ -329,37 +280,114 @@ impl Drop for Instance {
     }
 }
 
-/// As 8 instâncias do pipe, ou erro. Todas ou nenhuma: uma vaga livre deixaria outro processo
-/// do usuário criar uma instância e receber conexões do hook (GW inclui CREATE_PIPE_INSTANCE).
 /// Nome do pipe que o hook do RTSS procura.
 const PIPE_NAME: &str = r"\\.\pipe\RTSS_Frametime";
 
-pub(super) fn create_pipe() -> Result<Vec<Instance>, String> {
-    create_pipe_named(PIPE_NAME)
+/// Servidor overlapped das 8 instâncias do pipe com justiça round-robin entre clientes.
+pub(super) struct PipeServer {
+    instances: Vec<Instance>,
+    turn: usize,
 }
 
-pub(super) fn create_pipe_named(name: &str) -> Result<Vec<Instance>, String> {
-    let name = wide(name);
-    let sid = crate::win::user_sid().ok_or("could not read the user SID")?;
-    // DACL protegida: SYSTEM e Administradores com controle total; o usuário (jogo sem
-    // elevação) com GRGW, sem WRITE_DAC/WRITE_OWNER. Rótulo de integridade média.
-    let sd = crate::win::SecurityDescriptor::from_sddl(&format!(
-        "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;{sid})S:(ML;;NW;;;ME)"
-    ))
-    .map_err(|e| format!("pipe SDDL: {e}"))?;
-    let sa = SECURITY_ATTRIBUTES {
-        nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
-        lpSecurityDescriptor: sd.raw().0,
-        bInheritHandle: false.into(),
-    };
-    let instances: Result<Vec<Instance>, String> = (0..INSTANCES)
-        .map(|i| Instance::create(&name, i == 0, &sa))
-        .collect();
-    drop(sd);
-    let mut instances =
-        instances.map_err(|e| format!("frametime pipe (another server running?): {e}"))?;
-    for inst in &mut instances {
-        inst.start_connect();
+impl PipeServer {
+    /// Inicia todas as instâncias do pipe padrão. Todas ou nenhuma: uma vaga livre deixaria
+    /// outro processo do usuário criar uma instância e receber conexões do hook (GW inclui
+    /// CREATE_PIPE_INSTANCE).
+    pub(super) fn start() -> Result<Self, String> {
+        Self::start_with_name(PIPE_NAME)
     }
-    Ok(instances)
+
+    #[cfg(test)]
+    pub(super) fn start_named(name: &str) -> Result<Self, String> {
+        Self::start_with_name(name)
+    }
+
+    fn start_with_name(name: &str) -> Result<Self, String> {
+        let name = wide(name);
+        let sid = crate::win::user_sid().ok_or("could not read the user SID")?;
+        // DACL protegida: SYSTEM e Administradores com controle total; o usuário (jogo sem
+        // elevação) com GRGW, sem WRITE_DAC/WRITE_OWNER. Rótulo de integridade média.
+        let sd = crate::win::SecurityDescriptor::from_sddl(&format!(
+            "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;{sid})S:(ML;;NW;;;ME)"
+        ))
+        .map_err(|e| format!("pipe SDDL: {e}"))?;
+        let sa = SECURITY_ATTRIBUTES {
+            nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: sd.raw().0,
+            bInheritHandle: false.into(),
+        };
+        let instances: Result<Vec<Instance>, String> = (0..INSTANCES)
+            .map(|i| Instance::create(&name, i == 0, &sa))
+            .collect();
+        drop(sd);
+        let mut instances =
+            instances.map_err(|e| format!("frametime pipe (another server running?): {e}"))?;
+        for inst in &mut instances {
+            inst.start_connect();
+        }
+        Ok(Self { instances, turn: 0 })
+    }
+
+    /// Rearma instâncias inativas e devolve `(total, conectadas)`.
+    pub(super) fn rearm_and_status(&mut self) -> (usize, usize) {
+        for inst in self
+            .instances
+            .iter_mut()
+            .filter(|i| i.pending == Pending::None)
+        {
+            inst.start_connect();
+        }
+        let connected = self.instances.iter().filter(|i| i.connected).count();
+        (self.instances.len(), connected)
+    }
+
+    /// Atende conclusões de conexão e leitura até `deadline` ou `stop`. Devolve `true` se `stop`
+    /// sinalizou.
+    pub(super) fn pump(
+        &mut self,
+        deadline: Instant,
+        stop: HANDLE,
+        mut on_record: impl FnMut(u32, u32),
+    ) -> bool {
+        let mut handled = 0u32;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return false;
+            }
+            let timeout = left.as_millis().min(u128::from(u32::MAX - 1)) as u32;
+            if handled >= MAX_SIGNALS_PER_PUMP {
+                // SAFETY: evento válido (dono: o motor, que espera esta thread terminar).
+                return unsafe { WaitForSingleObject(stop, timeout) } == WAIT_OBJECT_0;
+            }
+            // O evento de parada vem primeiro (índice 0); depois os das instâncias armadas,
+            // começando por uma diferente a cada volta (justiça entre clientes).
+            let mut events = [HANDLE::default(); INSTANCES + 1];
+            let mut armed = [0usize; INSTANCES];
+            events[0] = stop;
+            let mut n = 0;
+            for i in 0..self.instances.len() {
+                let k = (i + self.turn) % self.instances.len();
+                if self.instances[k].pending != Pending::None {
+                    armed[n] = k;
+                    events[n + 1] = self.instances[k].event_handle();
+                    n += 1;
+                }
+            }
+            self.turn = self.turn.wrapping_add(1);
+            // SAFETY: eventos válidos (no máximo 9).
+            let r = unsafe { WaitForMultipleObjects(&events[..=n], false, timeout) };
+            let idx = r.0.wrapping_sub(WAIT_OBJECT_0.0) as usize;
+            if idx == 0 {
+                return true;
+            }
+            match armed[..n].get(idx - 1) {
+                Some(&k) => {
+                    self.instances[k].on_signal(&mut on_record);
+                    handled += 1;
+                }
+                None => return false, // timeout ou erro
+            }
+        }
+    }
 }

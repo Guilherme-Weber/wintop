@@ -9,9 +9,10 @@ use ratatui::widgets::Paragraph;
 
 use super::state::{MinMax, Series, Session, State};
 use super::{
-    TEMP_BAR_W, aligned_bar_text_w, bar_line, bar_sep, bar_value, boxed, brief, draw_temp_bar,
-    empty_box, faded, failed_span, label, line, metric, metric_styled, minmax, missing, put,
-    section_divider, sep, temp_color, text, text_room, usage_color, v_divider, with_failure, wrap,
+    TEMP_BAR_W, aligned_bar_text_w, bar_line, bar_sep, boxed, boxed_subject, brief, draw_bar_row,
+    draw_temp_bar, empty_box, faded, failed_span, label, line, metric, metric_styled, minmax,
+    missing, put, section_divider, sep, temp_color, text, usage_color, v_divider, with_failure,
+    wrap,
 };
 use crate::fmt::{bytes, num};
 use crate::i18n::tr;
@@ -137,22 +138,36 @@ pub(super) struct PreparedGpu {
     phys_only: Vec<Line<'static>>,
 }
 
+struct GpuLayout {
+    card_h: u16,
+    vram_h: u16,
+    div_h: u16,
+    avail_top: u16,
+    use_session: bool,
+}
+
 impl PreparedGpu {
-    fn layout_metrics(&self, inner_h: u16) -> (u16, u16) {
+    fn layout(&self, inner_h: u16) -> GpuLayout {
         let card_h = self.details.card.len() as u16;
         let legends_h = (self.details.vram_legend.len() + self.details.shared_legend.len()) as u16;
         let with_session_h = self.with_session.len() as u16;
         let phys_only_h = self.phys_only.len() as u16;
-        let vram_extra_h = if inner_h >= 2 + legends_h + card_h + 1 + with_session_h + 4 {
+        let use_session = inner_h >= 2 + legends_h + card_h + 1 + with_session_h + 4;
+        let vram_extra_h = if use_session {
             with_session_h
         } else {
             phys_only_h
         };
         let vram_h = 2 + legends_h + vram_extra_h;
         let div_h = u16::from(inner_h >= vram_h + card_h + 3);
-        let n_cells = self.cells.len() as u16;
         let avail_top = inner_h.saturating_sub(vram_h + card_h + div_h);
-        (n_cells, avail_top)
+        GpuLayout {
+            card_h,
+            vram_h,
+            div_h,
+            avail_top,
+            use_session,
+        }
     }
 }
 
@@ -195,7 +210,8 @@ pub(super) fn snap_top_height(
     let Some(p) = prepared else {
         return top_h;
     };
-    let (n_cells, avail_top) = p.layout_metrics(top_h.saturating_sub(2));
+    let n_cells = p.cells.len() as u16;
+    let avail_top = p.layout(top_h.saturating_sub(2)).avail_top;
     if n_cells < 2 || avail_top < n_cells * 2 || avail_top.is_multiple_of(n_cells) {
         return top_h;
     }
@@ -207,8 +223,8 @@ pub(super) fn snap_top_height(
         if cand < min_top || cand > max_top {
             continue;
         }
-        let (n, avail) = p.layout_metrics(cand.saturating_sub(2));
-        if n >= 2 && avail >= n * 2 && avail.is_multiple_of(n) {
+        let avail = p.layout(cand.saturating_sub(2)).avail_top;
+        if n_cells >= 2 && avail >= n_cells * 2 && avail.is_multiple_of(n_cells) {
             return cand;
         }
     }
@@ -243,17 +259,18 @@ pub(super) fn draw_gpu(
     } else {
         "gpu".to_string()
     };
-    let name = g
-        .name
-        .as_ref()
-        .map_or_else(|_| gpu.clone(), |n| format!("{gpu} · {n}"));
     let block = with_failure(
         // A engine ativa já está no cabeçalho do gráfico e no painel (em negrito).
-        boxed(&name, ""),
+        boxed_subject(&gpu, g.name.as_ref().ok().map(String::as_str), ""),
         g.name.as_ref().err(),
     );
     let inner = block.inner(area);
     frame.render_widget(block, area);
+    let prep = match prepared {
+        Some(p) if p.inner_w == inner.width => p,
+        _ => prepare_gpu_inner(st, g, inner.width),
+    };
+    let gl = prep.layout(inner.height);
     let PreparedGpu {
         engine,
         engine_v,
@@ -262,35 +279,28 @@ pub(super) fn draw_gpu(
         with_session,
         phys_only,
         ..
-    } = match prepared {
-        Some(p) if p.inner_w == inner.width => p,
-        _ => prepare_gpu_inner(st, g, inner.width),
-    };
+    } = prep;
     // Sem altura para tudo, os extremos da VRAM saem primeiro (continuam na aba Sensores): as
     // leituras ao vivo têm prioridade.
-    let card_h = details.card.len() as u16;
-    let legends_h = (details.vram_legend.len() + details.shared_legend.len()) as u16;
-    let vram_extra = if inner.height >= 2 + legends_h + card_h + 1 + with_session.len() as u16 + 4 {
+    let vram_extra = if gl.use_session {
         with_session
     } else {
         phys_only
     };
-    let vram_h = 2 + legends_h + vram_extra.len() as u16;
-    let div_h = u16::from(inner.height >= vram_h + card_h + 3);
     // Engines ao lado do gráfico, como a grade por lógico da CPU: o 3D (ou, com ele no gráfico
     // principal, a engine mais usada fora ele e o vídeo), encoder, decoder e a memória.
     let n_cells = cells.len() as u16;
     // Os detalhes (métricas) têm prioridade sobre a altura do gráfico; sem linhas em branco
     // acima de `clk` ou `── vram ──` (todo o espaço vai para os gráficos).
-    let avail_top = inner.height.saturating_sub(vram_h + card_h + div_h);
-    let graph_min = n_cells.max(4).min(avail_top.max(2));
+    let graph_min = n_cells.max(4).min(gl.avail_top.max(2));
     let [top, card_area, div_area, vram_area] = Layout::vertical([
         Constraint::Min(graph_min),
-        Constraint::Length(card_h),
-        Constraint::Length(div_h),
-        Constraint::Length(vram_h),
+        Constraint::Length(gl.card_h),
+        Constraint::Length(gl.div_h),
+        Constraint::Length(gl.vram_h),
     ])
     .areas(inner);
+    let div_h = gl.div_h;
     // Termômetro vertical à direita quando há espaço e leitura de temperatura (NVML).
     let gpu_temp = if g.no_nvml.is_none() {
         g.temp.as_ref().ok().copied()
@@ -397,14 +407,12 @@ pub(super) fn draw_gpu(
     let b = vram_area;
     let min_text_w = aligned_bar_text_w(&[&g.dedicated, &g.shared]);
     let mut y = 0u16;
-    match slow.map(|s| &s.vram) {
-        Some(Ok(v)) => vram_bar(
+    match (slow.map(|s| &s.vram), y < b.height) {
+        (Some(Ok(v)), true) => vram_bar(
             frame,
-            b,
-            y,
+            Rect::new(b.x, b.y + y, b.width, 1),
             "VRAM  ",
-            v,
-            details.game_pid,
+            (v, details.game_pid),
             &g.dedicated,
             min_text_w,
         ),
@@ -420,14 +428,12 @@ pub(super) fn draw_gpu(
         );
         y += 1;
     }
-    match slow.map(|s| &s.shared) {
-        Some(Ok(sv)) => vram_bar(
+    match (slow.map(|s| &s.shared), y < b.height) {
+        (Some(Ok(sv)), true) => vram_bar(
             frame,
-            b,
-            y,
+            Rect::new(b.x, b.y + y, b.width, 1),
             "shared",
-            sv,
-            details.game_pid,
+            (sv, details.game_pid),
             &g.shared,
             min_text_w,
         ),
@@ -900,57 +906,37 @@ fn vram_parts(b: &VramBreakdown, game_pid: Option<u32>) -> Vec<(VramKind, u64)> 
     parts
 }
 
-/// Barra de memória da GPU (`VRAM` ou `shared`) cortada por categoria, na linha `row_y`.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "posição, dados e larguras de uma linha de desenho; chamado em dois lugares"
-)]
+/// Barra de memória da GPU (`VRAM` ou `shared`) cortada por categoria, na linha `row`.
 pub(super) fn vram_bar(
     frame: &mut Frame<'_>,
-    area: Rect,
-    row_y: u16,
+    row: Rect,
     title: &str,
-    b: &VramBreakdown,
-    game_pid: Option<u32>,
+    (b, game_pid): (&VramBreakdown, Option<u32>),
     metric_val: &Metric<(u64, u64)>,
     min_text_w: u16,
 ) {
-    if row_y >= area.height {
-        return;
-    }
-    let y = area.y + row_y;
     let parts = vram_parts(b, game_pid);
-    let (val_line, raw_w) = bar_value(metric_val);
-    let label_w = VRAM_LABEL_W.min(area.width);
-    let target_w = if metric_val.is_err() {
-        raw_w
-    } else {
-        raw_w.max(min_text_w)
-    };
-    let text_w = text_room(target_w, metric_val.is_err(), area.width, label_w);
-    line(frame, vec![label(title)], area.x, y, label_w, area);
-    let bar_w = area.width.saturating_sub(label_w + text_w);
-    let colored: Vec<(u64, Color)> = parts
-        .iter()
-        .filter(|(k, _)| *k != VramKind::Free)
-        .map(|&(k, v)| (v, vram_color(k)))
-        .collect();
-    frame.render_widget(
-        Segmented {
-            parts: &colored,
-            total: b.total,
-        },
-        Rect::new(area.x + label_w, y, bar_w, 1).intersection(area),
-    );
-    let p = if metric_val.is_err() {
-        Paragraph::new(val_line)
-    } else {
-        Paragraph::new(val_line).right_aligned()
-    };
-    put(
+    draw_bar_row(
         frame,
-        p,
-        Rect::new(area.x + label_w + bar_w, y, text_w, 1),
-        area,
+        row,
+        0,
+        title,
+        Some(VRAM_LABEL_W),
+        metric_val,
+        min_text_w,
+        |frame, bar| {
+            let colored: Vec<(u64, Color)> = parts
+                .iter()
+                .filter(|(k, _)| *k != VramKind::Free)
+                .map(|&(k, v)| (v, vram_color(k)))
+                .collect();
+            frame.render_widget(
+                Segmented {
+                    parts: &colored,
+                    total: b.total,
+                },
+                bar,
+            );
+        },
     );
 }

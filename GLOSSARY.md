@@ -37,6 +37,13 @@ identifiers.
   the fast-thread disk (same number; same model when known). `current = false` means another
   disk took the number and the reading must wait.
 - **Preferences** (`Prefs`): what the interface changes and saves to `config.toml` (interval,
-  theme, pool folding, game box). The event loop compares them before and after each key or
-  click to save the file and update the engine; a reload of an edited `config.toml` applies them
-  without saving back.
+  theme, pool folding, game box, GPU index). `view/controller.rs` derives `Effect`s by comparing
+  `Prefs` and `View` before and after each key or click; a reload from `config::Store` applies
+  them without saving back.
+- **Controller / Effect** (`view/controller.rs`): pure state handlers (`on_key`, `on_mouse`,
+  `on_paste`, `on_update_offer`, `ingest`, `sync_config`, `apply_config`) that mutate `State`
+  and return `(dirty, Vec<Effect>)` for `ui::LoopRuntime` to execute in the OS/engine.
+- **Config store** (`config::Store`): single owner of `config.toml` persistence (`cfg-save`
+  worker with coalescing queue, rollback on write failure, and mtime-based reload).
+- **Table** (`view/table.rs`): shared sorting, filtering, selection, and rendering contract for
+  list tabs (`SortCol`, `TableInput`, `TableOps`, `render_table`).

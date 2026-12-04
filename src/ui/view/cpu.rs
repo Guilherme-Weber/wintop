@@ -9,10 +9,9 @@ use ratatui::widgets::Paragraph;
 
 use super::state::{Series, State};
 use super::{
-    TEMP_BAR_W, aligned_bar_text_w, bar_line, bar_sep, bar_value, boxed, brief, draw_temp_bar,
-    empty_box, faded, label, line, metric, metric_styled, minmax, missing, put,
-    section_divider_right, sep, temp_colored, text, text_room, usage_color, v_divider,
-    with_failure, wrap,
+    TEMP_BAR_W, aligned_bar_text_w, bar_line, bar_sep, boxed, boxed_subject, brief, draw_bar_row,
+    draw_temp_bar, empty_box, faded, label, line, metric, metric_styled, minmax, missing, put,
+    section_divider_right, sep, temp_colored, text, usage_color, v_divider, with_failure, wrap,
 };
 use crate::fmt::{bytes, num};
 use crate::i18n::tr;
@@ -39,12 +38,8 @@ fn total_width(w: u16) -> u16 {
 /// Caixa da CPU com a memória nas últimas linhas (depois de um divisor).
 /// Devolve a largura do gráfico de cada célula por lógico (para a GPU usar a mesma largura nas
 /// células das engines quando a grade está visível).
-pub(super) fn draw_cpu(
-    frame: &mut Frame<'_>,
-    area: Rect,
-    st: &State,
-    mem_pre: Option<MemText>,
-) -> Option<u16> {
+pub(super) fn draw_cpu(frame: &mut Frame<'_>, area: Rect, st: &State) -> Option<u16> {
+    let mem_pre = mem_text(st, area.width);
     let mem_rows = mem_pre.as_ref().map_or(2, |t| t.height().saturating_sub(2));
     let Some(Ok(c)) = st.fast.as_ref().map(|f| &f.cpu) else {
         // CPU sem dado: o estado dela em cima, a memória continua embaixo.
@@ -57,10 +52,6 @@ pub(super) fn draw_cpu(
         draw_memory_body(frame, inner, st, mem_pre);
         return None;
     };
-    let name = c
-        .name
-        .as_ref()
-        .map_or_else(|_| "cpu".to_string(), |n| format!("cpu · {n}"));
     let per_len = c.per_logical.as_ref().map_or(0, Vec::len);
     let sensors = st.fast.as_ref().map(|f| &f.cpu_sensors);
     let cpu_tctl = sensors
@@ -70,7 +61,14 @@ pub(super) fn draw_cpu(
         Ok(t) => format!("{} cores · {} threads", t.cores, t.logical),
         Err(_) => format!("{per_len} threads"),
     };
-    let block = with_failure(boxed(&name, &right), c.name.as_ref().err());
+    let block = with_failure(
+        boxed_subject(
+            "cpu",
+            c.name.as_ref().ok().map(String::as_str),
+            &crate::i18n::tr(&right),
+        ),
+        c.name.as_ref().err(),
+    );
     let whole = block.inner(area);
     frame.render_widget(block, area);
     // Memória embaixo, depois de um divisor rotulado (como a VRAM na caixa da GPU).
@@ -177,13 +175,7 @@ pub(super) fn draw_cpu(
             } else {
                 th().neutral
             },
-            |v| {
-                if *v {
-                    "enabled".into()
-                } else {
-                    "disabled".into()
-                }
-            },
+            |v| crate::i18n::tr(if *v { "enabled" } else { "disabled" }).into_owned(),
         ),
         bar_sep(),
     ]);
@@ -436,7 +428,7 @@ fn draw_core_grid(
 // --- Memória ---
 
 /// Linhas de texto da caixa de memória, já quebradas na largura.
-pub(super) struct MemText {
+struct MemText {
     legend: Vec<Line<'static>>,
     session: Vec<Line<'static>>,
     pools: Vec<Line<'static>>,
@@ -445,7 +437,7 @@ pub(super) struct MemText {
 
 impl MemText {
     /// Altura da caixa: RAM, legenda, commit, sessão, pagefile, pools, alertas e as bordas.
-    pub(super) fn height(&self) -> u16 {
+    fn height(&self) -> u16 {
         (3 + self.legend.len() + self.session.len() + self.pools.len() + self.alerts.len() + 2)
             as u16
     }
@@ -528,7 +520,7 @@ fn ram_parts(m: &Memory, game_ram: Option<u64>) -> Option<RamParts> {
     })
 }
 
-pub(super) fn mem_text(st: &State, width: u16) -> Option<MemText> {
+fn mem_text(st: &State, width: u16) -> Option<MemText> {
     let m = st.fast.as_ref()?.memory.as_ref().ok()?;
     let inner = width.saturating_sub(2);
     let legend = match ram_parts(m, game_ram_bytes(st)) {
@@ -717,64 +709,41 @@ fn ram_bar(
     ram: &Metric<(u64, u64)>,
     min_text_w: u16,
 ) {
-    if area.height == 0 {
-        return;
-    }
-    let (val_line, raw_w) = bar_value(ram);
-    let label_w = RAM_LABEL_W.min(area.width);
-    let target_w = if ram.is_err() {
-        raw_w
-    } else {
-        raw_w.max(min_text_w)
-    };
-    let text_w = text_room(target_w, ram.is_err(), area.width, label_w);
-    line(
+    draw_bar_row(
         frame,
-        vec![label("RAM      ")],
-        area.x,
-        area.y,
-        label_w,
         area,
-    );
-    let bar_w = area.width.saturating_sub(label_w + text_w);
-    let bar = Rect::new(area.x + label_w, area.y, bar_w, 1).intersection(area);
-    match (ram_parts(m, game_ram), ram) {
-        (Some(p), _) => {
-            let mut parts = Vec::with_capacity(5);
-            if p.game > 0 {
-                parts.push((p.game, th().game));
+        0,
+        "RAM      ",
+        Some(RAM_LABEL_W),
+        ram,
+        min_text_w,
+        |frame, bar| match (ram_parts(m, game_ram), ram) {
+            (Some(p), _) => {
+                let mut parts = Vec::with_capacity(5);
+                if p.game > 0 {
+                    parts.push((p.game, th().game));
+                }
+                parts.push((p.in_use, th().ram_in_use));
+                if p.compressed > 0 {
+                    parts.push((p.compressed, th().ram_compressed));
+                }
+                parts.extend([
+                    (p.modified, th().ram_modified),
+                    (p.standby, th().ram_standby),
+                ]);
+                frame.render_widget(
+                    Segmented {
+                        parts: &parts,
+                        total: p.total,
+                    },
+                    bar,
+                );
             }
-            parts.push((p.in_use, th().ram_in_use));
-            if p.compressed > 0 {
-                parts.push((p.compressed, th().ram_compressed));
+            (None, Ok((u, t))) => {
+                let v = if *t > 0 { *u as f64 / *t as f64 } else { 0.0 };
+                frame.render_widget(Meter { value: v }, bar);
             }
-            parts.extend([
-                (p.modified, th().ram_modified),
-                (p.standby, th().ram_standby),
-            ]);
-            frame.render_widget(
-                Segmented {
-                    parts: &parts,
-                    total: p.total,
-                },
-                bar,
-            );
-        }
-        (None, Ok((u, t))) => {
-            let v = if *t > 0 { *u as f64 / *t as f64 } else { 0.0 };
-            frame.render_widget(Meter { value: v }, bar);
-        }
-        (None, Err(_)) => {}
-    }
-    let p = if ram.is_err() {
-        Paragraph::new(val_line)
-    } else {
-        Paragraph::new(val_line).right_aligned()
-    };
-    put(
-        frame,
-        p,
-        Rect::new(area.x + label_w + bar_w, area.y, text_w, 1),
-        area,
+            (None, Err(_)) => {}
+        },
     );
 }

@@ -10,6 +10,8 @@
 //!   (a edição do usuário não se perde).
 
 use std::path::PathBuf;
+use std::sync::{Arc, Condvar, Mutex, mpsc};
+use std::time::SystemTime;
 
 use toml_edit::{Array, DocumentMut, Item, Value, value};
 
@@ -243,6 +245,15 @@ impl ConfigDir {
             Self::Portable(d) => crate::userfile::UserDir::open_exe_dir(d).map(Some),
             Self::Roaming { base, dir } => crate::userfile::UserDir::open(base, dir, create),
         }
+    }
+
+    fn mtime(&self) -> Option<SystemTime> {
+        let meta = std::fs::symlink_metadata(self.file_path()).ok()?;
+        meta.file_type().is_file().then(|| meta.modified().ok())?
+    }
+
+    fn load(&self, create: bool) -> Loaded {
+        load_at(Some(self.clone()), create)
     }
 }
 
@@ -543,13 +554,14 @@ fn update_doc(doc: &mut DocumentMut, c: &Config) {
 
 /// Gravação de `config.toml` já serializada em memória, pronta para ir para o disco em outra
 /// thread sem travar a interface.
-pub struct SaveJob {
+struct SaveJob {
     loc: ConfigDir,
     text: String,
+    config: Config,
 }
 
 impl SaveJob {
-    pub fn write(&self) -> Result<(), String> {
+    fn write(&self) -> Result<(), String> {
         self.loc
             .open(true)?
             .ok_or("config folder not created")?
@@ -559,7 +571,7 @@ impl SaveJob {
 
 impl Loaded {
     /// Atualiza o documento em memória e devolve a gravação pronta para o disco.
-    pub fn prepare_save(&mut self, c: &Config) -> Result<SaveJob, String> {
+    fn prepare_save(&mut self, c: &Config) -> Result<SaveJob, String> {
         if !self.writable {
             return Err("config not saved (see the warning)".into());
         }
@@ -570,13 +582,17 @@ impl Loaded {
         update_doc(doc, c);
         let text = doc.to_string();
         self.config = c.clone();
-        Ok(SaveJob { loc, text })
+        Ok(SaveJob {
+            loc,
+            text,
+            config: c.clone(),
+        })
     }
 
     /// Grava os valores que a interface muda (intervalo, tema, pool), mantendo o resto do
     /// documento. Devolve o erro para a interface avisar.
     #[cfg(test)]
-    pub fn save(&mut self, c: &Config) -> Result<(), String> {
+    fn save(&mut self, c: &Config) -> Result<(), String> {
         let prev = self.config.clone();
         let job = self.prepare_save(c)?;
         if let Err(e) = job.write() {
@@ -585,10 +601,219 @@ impl Loaded {
         }
         Ok(())
     }
+}
 
-    /// Gravação liberada (o aviso de leitura explica por que não).
-    pub fn writable(&self) -> bool {
-        self.writable
+/// Eventos assíncronos do `Store` para a interface.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StoreEvent {
+    /// O arquivo mudou no disco e foi recarregado (`config()` e `warnings()` atualizados).
+    Reloaded,
+    /// A gravação em segundo plano terminou sem erro.
+    Saved,
+    /// A gravação falhou (`config()` voltou para o último estado persistido).
+    SaveFailed(String),
+}
+
+struct PendingSave {
+    latest: Option<(u64, SaveJob)>,
+    closed: bool,
+}
+
+type SaveResult = (u64, Config, Result<(), String>, Option<SystemTime>);
+
+/// Estado vivo do `config.toml`: guarda a configuração atual, o último estado gravado em disco
+/// (para rollback em falha), a data vista para recarga externa e o worker que coalesça gravações.
+pub struct Store {
+    loaded: Loaded,
+    persisted: Config,
+    mtime: Option<SystemTime>,
+    seq: u64,
+    pending: Arc<(Mutex<PendingSave>, Condvar)>,
+    results: mpsc::Receiver<SaveResult>,
+    results_tx: mpsc::Sender<SaveResult>,
+    join: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Store {
+    /// Abre o `config.toml` do lugar em uso (portátil ou `%APPDATA%`); `create` cria na 1ª vez.
+    pub fn load_home(create: bool) -> Self {
+        Self::from_loaded(load_home(create))
+    }
+
+    fn from_loaded(loaded: Loaded) -> Self {
+        let mtime = loaded.loc.as_ref().and_then(ConfigDir::mtime);
+        let persisted = loaded.config.clone();
+        let (results_tx, results) = mpsc::channel();
+        let pending = Arc::new((
+            Mutex::new(PendingSave {
+                latest: None,
+                closed: false,
+            }),
+            Condvar::new(),
+        ));
+        Self {
+            loaded,
+            persisted,
+            mtime,
+            seq: 0,
+            pending,
+            results,
+            results_tx,
+            join: None,
+        }
+    }
+
+    /// Config só em memória (sem arquivo nem worker), para testes.
+    #[cfg(test)]
+    pub(crate) fn in_memory(config: Config) -> Self {
+        Self::from_loaded(Loaded::in_memory(config))
+    }
+
+    pub fn config(&self) -> &Config {
+        &self.loaded.config
+    }
+
+    pub fn warnings(&self) -> &[String] {
+        &self.loaded.warnings
+    }
+
+    #[cfg(test)]
+    pub(crate) fn writable(&self) -> bool {
+        self.loaded.writable
+    }
+
+    fn ensure_worker(&mut self) -> bool {
+        if self.join.is_some() {
+            return true;
+        }
+        let shared = Arc::clone(&self.pending);
+        let tx = self.results_tx.clone();
+        let spawned = std::thread::Builder::new()
+            .name("cfg-save".into())
+            .spawn(move || {
+                let (lock, cvar) = &*shared;
+                loop {
+                    let (seq, job) = {
+                        let mut guard = lock
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        loop {
+                            if let Some(item) = guard.latest.take() {
+                                break item;
+                            }
+                            if guard.closed {
+                                return;
+                            }
+                            guard = cvar
+                                .wait(guard)
+                                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        }
+                    };
+                    let r = job.write();
+                    let mtime = r.is_ok().then(|| job.loc.mtime()).flatten();
+                    let _ = tx.send((seq, job.config, r, mtime));
+                }
+            });
+        match spawned {
+            Ok(h) => {
+                self.join = Some(h);
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
+    /// Atualiza em memória e enfileira a gravação em segundo plano (coalescendo rajadas).
+    /// Ignora quando o valor não mudou ou quando o arquivo está bloqueado contra sobrescrita.
+    pub fn save(&mut self, c: &Config) -> Option<StoreEvent> {
+        if !self.loaded.writable || *c == self.loaded.config {
+            return None;
+        }
+        let job = match self.loaded.prepare_save(c) {
+            Ok(j) => j,
+            Err(e) => return Some(StoreEvent::SaveFailed(e)),
+        };
+        self.seq += 1;
+        let seq = self.seq;
+        if self.ensure_worker() {
+            let (lock, cvar) = &*self.pending;
+            let mut guard = lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.latest = Some((seq, job));
+            cvar.notify_one();
+            None
+        } else {
+            let r = job.write();
+            let mtime = r.is_ok().then(|| job.loc.mtime()).flatten();
+            self.finish_save(seq, job.config, r, mtime)
+        }
+    }
+
+    fn finish_save(
+        &mut self,
+        seq: u64,
+        written: Config,
+        r: Result<(), String>,
+        mtime: Option<SystemTime>,
+    ) -> Option<StoreEvent> {
+        match r {
+            Ok(()) => {
+                self.persisted = written;
+                if mtime.is_some() {
+                    self.mtime = mtime;
+                }
+                (seq == self.seq).then_some(StoreEvent::Saved)
+            }
+            Err(e) => {
+                if seq == self.seq {
+                    self.loaded.config = self.persisted.clone();
+                }
+                Some(StoreEvent::SaveFailed(e))
+            }
+        }
+    }
+
+    /// Recolhe conclusões das gravações em segundo plano.
+    pub fn poll(&mut self) -> Vec<StoreEvent> {
+        let mut events = Vec::new();
+        while let Ok((seq, written, r, mtime)) = self.results.try_recv() {
+            if let Some(ev) = self.finish_save(seq, written, r, mtime) {
+                events.push(ev);
+            }
+        }
+        events
+    }
+
+    /// Confere a data de modificação do arquivo e recarrega se mudou fora do wintop.
+    pub fn check_reload(&mut self) -> Option<StoreEvent> {
+        let loc = self.loaded.loc.as_ref()?;
+        let m = loc.mtime();
+        if m == self.mtime {
+            return None;
+        }
+        self.mtime = m;
+        let new = loc.load(false);
+        let changed = new.config != self.loaded.config || new.warnings != self.loaded.warnings;
+        self.loaded = new;
+        self.persisted = self.loaded.config.clone();
+        changed.then_some(StoreEvent::Reloaded)
+    }
+}
+
+impl Drop for Store {
+    fn drop(&mut self) {
+        let (lock, cvar) = &*self.pending;
+        {
+            let mut guard = lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.closed = true;
+            cvar.notify_all();
+        }
+        if let Some(j) = self.join.take() {
+            let _ = j.join();
+        }
     }
 }
 
@@ -791,6 +1016,65 @@ mod tests {
         // Intervalo fora dos limites é ajustado (não recusado).
         let doc: DocumentMut = "interval_ms = 99999".parse().expect("toml");
         assert_eq!(from_doc(&doc, &mut Vec::new()).interval_ms, 10_000);
+    }
+
+    #[test]
+    fn store_salva_coalescido_recarrega_e_reverte_em_erro() {
+        let t = temp("store");
+        std::fs::create_dir_all(t.file.parent().expect("pasta")).expect("pasta");
+        std::fs::write(&t.file, "# comentario preservado\ninterval_ms = 500\n").expect("escrita");
+        let loc = ConfigDir::Roaming {
+            base: t.base.clone(),
+            dir: t.dir.clone(),
+        };
+        let mut store = Store::from_loaded(loc.load(true));
+        assert!(store.writable());
+        assert_eq!(store.config().interval_ms, 500);
+
+        // Coalesce rajada de saves em segundo plano e preserva comentário no drop/flush.
+        let mut c1 = store.config().clone();
+        c1.interval_ms = 700;
+        assert_eq!(store.save(&c1), None);
+        let mut c2 = c1.clone();
+        c2.interval_ms = 900;
+        c2.theme = "nord".into();
+        assert_eq!(store.save(&c2), None);
+        drop(store);
+        let text = std::fs::read_to_string(&t.file).expect("leitura");
+        assert!(text.contains("# comentario preservado"), "{text}");
+        assert!(
+            text.contains("interval_ms = 900") && text.contains("theme = \"nord\""),
+            "{text}"
+        );
+
+        // Edição externa detectada pelo mtime (garante mtime diferente).
+        let mut store = Store::from_loaded(loc.load(false));
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        std::fs::write(&t.file, "interval_ms = 1200\n").expect("edicao externa");
+        assert_eq!(store.check_reload(), Some(StoreEvent::Reloaded));
+        assert_eq!(store.config().interval_ms, 1200);
+
+        // Erro de gravação reverte `config()` para o estado persistido.
+        let mut store_ro = Store::from_loaded(Loaded {
+            config: Config::default(),
+            doc: None,
+            loc: None,
+            warnings: Vec::new(),
+            writable: true,
+        });
+        let bad = Config {
+            interval_ms: 1500,
+            ..Default::default()
+        };
+        let err = store_ro.save(&bad);
+        assert!(matches!(err, Some(StoreEvent::SaveFailed(_))), "{err:?}");
+        assert_eq!(store_ro.config().interval_ms, DEFAULT_INTERVAL_MS);
+
+        // Arquivo com erro (não gravável) ignora `save` silenciosamente.
+        let mut nw = Store::in_memory(Config::default());
+        assert!(!nw.writable());
+        assert_eq!(nw.save(&bad), None);
+        assert_eq!(nw.config().interval_ms, DEFAULT_INTERVAL_MS);
     }
 }
 

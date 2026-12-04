@@ -273,9 +273,7 @@ fn security_report<W: Write>(r: &mut Report<W>) {
                 .or_else(crate::model::fail),
         }
     };
-    let rtss = crate::win::reg_sz_32(r"SOFTWARE\Unwinder\RTSS", "InstallPath")
-        .map(std::path::PathBuf::from)
-        .filter(|p| p.is_file());
+    let rtss = crate::collect::rtss_exe().filter(|p| p.is_file());
     r.line(
         "rtss",
         "RTSS.exe",

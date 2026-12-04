@@ -25,14 +25,10 @@ use windows::core::Interface;
 use std::collections::HashMap;
 use std::time::Instant;
 
-use super::gpu_engine::{
-    AdapterUse, AdapterUseAcc, EngineCollector, Engines, EnginesAcc, parse_engine,
-};
-use super::vram::{ProcMem, VramCollector};
-use crate::model::{
-    Fan, Gpu, GpuProc, GpuSlow, Metric, Missing, Reason, VramBreakdown, fail, neutral,
-};
-use crate::pdh::{self, PdhError, Query, Slot};
+use super::gpu_engine::{AdapterUse, EngineCollector, Engines, aggregate_adapter_use};
+use super::vram::VramCollector;
+use crate::model::{Fan, Gpu, GpuSlow, Metric, Missing, Reason, fail, neutral};
+use crate::pdh::{PdhError, Query, Slot};
 use crate::win;
 
 const NVIDIA: u32 = 0x10DE;
@@ -242,12 +238,12 @@ fn sum_for(items: &[(String, f64)], prefix: &str) -> Option<f64> {
 /// Soma um contador `\GPU Adapter Memory(*)` para cada adaptador em uma única passagem sem alocar
 /// `String` por instância PDH.
 fn sum_adapter_memory(
-    q: &Result<Query, PdhError>,
+    q: &Query,
     slot: &Slot,
     prefixes: &[Option<&str>],
 ) -> Result<Vec<Option<f64>>, PdhError> {
     let mut sums = vec![None; prefixes.len()];
-    pdh::for_each_array(q, slot, |name, v| {
+    q.for_each_array(slot, |name, v| {
         for (sum, pref) in sums.iter_mut().zip(prefixes) {
             if let Some(p) = pref
                 && win::starts_with_ignore_ascii_case(name, p)
@@ -363,39 +359,88 @@ fn statics(nvml: &Result<Nvml, String>) -> Vec<Static> {
         .collect()
 }
 
+fn should_rematch(lost_any: bool, any_adapter_fail: bool, elapsed: std::time::Duration) -> bool {
+    (lost_any || any_adapter_fail) && elapsed >= REMATCH_EVERY
+}
+
+/// Inventário compartilhado das GPUs (estáticos + prefixos LUID/DXGI) com retentativa de
+/// associação após reset de driver ou eGPU desconectada.
+struct GpuInventory {
+    gpus: Vec<Static>,
+    rematched: Instant,
+}
+
+impl GpuInventory {
+    fn new(nvml: &Result<Nvml, String>) -> Self {
+        Self {
+            gpus: statics(nvml),
+            rematched: Instant::now(),
+        }
+    }
+
+    fn ensure_ready(&mut self, nvml: &Result<Nvml, String>) -> Result<bool, Missing> {
+        let mut rematched = false;
+        if self.gpus.is_empty() && self.rematched.elapsed() >= REMATCH_EVERY {
+            self.rematched = Instant::now();
+            self.gpus = statics(nvml);
+            rematched = true;
+        }
+        if self.gpus.is_empty() {
+            return match nvml {
+                Err(e) => Err(Missing::Fail(e.clone().into())),
+                Ok(_) => Err(Missing::Fail(NO_GPU.into())),
+            };
+        }
+        Ok(rematched)
+    }
+
+    fn maybe_rematch(&mut self, nvml: &Result<Nvml, String>, lost_any: bool) -> bool {
+        let any_fail = self
+            .gpus
+            .iter()
+            .any(|s| matches!(s.adapter, Err(Missing::Fail(_))));
+        if should_rematch(lost_any, any_fail, self.rematched.elapsed()) {
+            self.rematched = Instant::now();
+            self.gpus = statics(nvml);
+            return true;
+        }
+        false
+    }
+
+    fn prefixes(&self) -> Vec<Option<&str>> {
+        self.gpus
+            .iter()
+            .map(|s| s.adapter.as_ref().ok().map(|(p, _)| p.as_str()))
+            .collect()
+    }
+}
+
 pub struct GpuCollector {
     nvml: SharedNvml,
-    gpus: Vec<Static>,
-    query: Result<Query, PdhError>,
+    inv: GpuInventory,
+    query: Query,
     dedicated: Slot,
     shared: Slot,
     /// `\GPU Engine(*)` do adaptador (uso sem NVML e a engine fora o 3D e o vídeo), e as
     /// coletas desde que entrou (taxa). ~540 instâncias, ~1 ms por coleta (medido na RTX 5070 Ti).
     engines: Option<Slot>,
     engine_samples: u32,
-    /// Última nova associação NVML-DXGI (ver `REMATCH_EVERY`).
-    rematched: Instant,
 }
 
 impl GpuCollector {
     pub fn new(nvml: SharedNvml) -> Self {
         let query = Query::open();
-        let add = |p: &str| match &query {
-            Ok(q) => q.add(p),
-            Err(e) => Err(e.clone()),
-        };
-        let dedicated = add(r"\GPU Adapter Memory(*)\Dedicated Usage");
-        let shared = add(r"\GPU Adapter Memory(*)\Shared Usage");
-        let gpus = statics(nvml.as_ref());
+        let dedicated = query.add(r"\GPU Adapter Memory(*)\Dedicated Usage");
+        let shared = query.add(r"\GPU Adapter Memory(*)\Shared Usage");
+        let inv = GpuInventory::new(nvml.as_ref());
         let mut c = Self {
             nvml,
-            gpus,
+            inv,
             query,
             dedicated,
             shared,
             engines: None,
             engine_samples: 0,
-            rematched: Instant::now(),
         };
         c.open_engines();
         c
@@ -403,43 +448,22 @@ impl GpuCollector {
 
     /// Abre o contador das engines (uso sem NVML; a engine fora o 3D e o vídeo em todas).
     fn open_engines(&mut self) {
-        if !self.gpus.is_empty() && self.engines.is_none() {
-            self.engines = Some(match &self.query {
-                Ok(q) => q.add(r"\GPU Engine(*)\Utilization Percentage"),
-                Err(e) => Err(e.clone()),
-            });
+        if !self.inv.gpus.is_empty() && self.engines.is_none() {
+            self.engines = Some(self.query.add(r"\GPU Engine(*)\Utilization Percentage"));
             self.engine_samples = 0;
         }
-    }
-
-    /// Refaz a lista e a associação (LUID novo, GPU que sumiu ou apareceu).
-    fn rematch(&mut self) {
-        self.rematched = Instant::now();
-        self.gpus = statics(self.nvml.as_ref());
-        self.open_engines();
     }
 
     pub fn read(&mut self) -> Metric<Vec<Gpu>> {
         // Lista vazia (GPU fora do DXGI no meio de um reset, eGPU ainda não conectada): procura
         // de novo, no mesmo ritmo da nova associação.
-        if self.gpus.is_empty() && self.rematched.elapsed() >= REMATCH_EVERY {
-            self.rematch();
+        match self.inv.ensure_ready(self.nvml.as_ref()) {
+            Ok(true) => self.open_engines(),
+            Ok(false) => {}
+            Err(m) => return Err(m),
         }
-        if self.gpus.is_empty() {
-            return match self.nvml.as_ref() {
-                Err(e) => fail(e.clone()),
-                Ok(_) => fail(NO_GPU),
-            };
-        }
-        let sampled = match &self.query {
-            Ok(q) => q.collect(),
-            Err(e) => Err(e.clone()),
-        };
-        let prefixes: Vec<Option<&str>> = self
-            .gpus
-            .iter()
-            .map(|s| s.adapter.as_ref().ok().map(|(p, _)| p.as_str()))
-            .collect();
+        let sampled = self.query.collect();
+        let prefixes = self.inv.prefixes();
         let dedicated = sampled
             .clone()
             .and_then(|()| sum_adapter_memory(&self.query, &self.dedicated, &prefixes));
@@ -455,27 +479,12 @@ impl GpuCollector {
                 (_, Err(e)) | (Err(e), _) => fail(e.clone()),
                 // 1ª coleta: a taxa ainda não existe (não é "0%").
                 _ if self.engine_samples < 2 => neutral("waiting for a second sample"),
-                _ => {
-                    let mut accs: Vec<AdapterUseAcc> =
-                        (0..prefixes.len()).map(|_| AdapterUseAcc::new()).collect();
-                    pdh::for_each_array(&self.query, slot, |name, v| {
-                        let Some((_, adapter, eng, engtype)) = parse_engine(name) else {
-                            return;
-                        };
-                        for (acc, pref) in accs.iter_mut().zip(&prefixes) {
-                            if let Some(p) = pref
-                                && win::starts_with_ignore_ascii_case(adapter, p)
-                            {
-                                acc.push_parsed(&adapter[p.len()..], eng, engtype, v);
-                            }
-                        }
-                    })
-                    .map(|()| accs.into_iter().map(AdapterUseAcc::finish).collect())
-                    .or_else(fail)
-                }
+                _ => aggregate_adapter_use(&prefixes, |emit| self.query.for_each_array(slot, emit))
+                    .or_else(fail),
             },
         };
         let out = self
+            .inv
             .gpus
             .iter()
             .enumerate()
@@ -528,14 +537,9 @@ impl GpuCollector {
             .collect::<Vec<Gpu>>();
         // LUID trocado (reset do driver), ou a associação anterior falhou (a GPU sumiu do DXGI
         // no meio do reset): associa de novo para a próxima coleta. GPUs idênticas (neutro) não.
-        if (out.iter().any(|g| lost_adapter(&g.dedicated))
-            || self
-                .gpus
-                .iter()
-                .any(|s| matches!(s.adapter, Err(Missing::Fail(_)))))
-            && self.rematched.elapsed() >= REMATCH_EVERY
-        {
-            self.rematch();
+        let lost_any = out.iter().any(|g| lost_adapter(&g.dedicated));
+        if self.inv.maybe_rematch(self.nvml.as_ref(), lost_any) {
+            self.open_engines();
         }
         Ok(out)
     }
@@ -660,96 +664,33 @@ fn missing_gpu(index: u32, m: &Missing) -> Gpu {
 /// PCIe TX/RX (thread lenta; cada leitura leva ~23 ms), VRAM/shared por categoria e processos.
 pub struct GpuSlowCollector {
     nvml: SharedNvml,
-    /// Cada GPU (mesma lista e ordem do coletor rápido) e `(prefixo PDH/LUID, shared_total DXGI)`.
-    gpus: Vec<(Source, Metric<(String, u64)>)>,
+    inv: GpuInventory,
     vram: VramCollector,
     /// Engines por processo: consulta aberta só com a aba GPU visível.
     engines: EngineCollector,
     /// Última leitura de PCIe por GPU: (instante, TX, RX).
     pcie: HashMap<u32, (Instant, Metric<u64>, Metric<u64>)>,
-    /// Última nova associação NVML-DXGI (ver `REMATCH_EVERY`).
-    rematched: Instant,
-}
-
-fn slow_list(nvml: &Result<Nvml, String>) -> Vec<(Source, Metric<(String, u64)>)> {
-    gpu_list(nvml)
-        .into_iter()
-        .map(|(s, a)| (s, a.map(|a| (prefix_of(&a), a.shared_total))))
-        .collect()
 }
 
 /// Intervalo mínimo entre leituras de PCIe (o piso da thread lenta).
 const PCIE_EVERY: std::time::Duration = std::time::Duration::from_millis(1900);
 
-/// VRAM dedicada e compartilhada por categoria, e a lista de processos (aba GPU) de um adaptador.
-fn vram_and_procs(
-    vram: &mut VramCollector,
-    adapter: &Metric<(String, u64)>,
-    total: Metric<u64>,
-    collected: &Result<(), String>,
-    engines: Option<Result<&Engines, &Missing>>,
-    names: Option<&HashMap<u32, String>>,
-) -> (
-    Metric<VramBreakdown>,
-    Metric<VramBreakdown>,
-    Option<Metric<Vec<GpuProc>>>,
-) {
-    let breakdown = match (adapter, total, collected) {
-        (Ok((l, _)), Ok(t), Ok(())) => vram.read(l, t, names),
-        (Err(e), _, _) => Err(e.clone()),
-        (_, Err(e), _) => Err(e),
-        (_, _, Err(e)) => fail(e.clone()),
-    };
-    let shared_breakdown = match (adapter, collected) {
-        (Ok((l, shared_total)), Ok(())) => vram.read_shared(l, *shared_total, names),
-        (Err(e), _) => Err(e.clone()),
-        (_, Err(e)) => fail(e.clone()),
-    };
-    let procs = engines.map(|eng| {
-        let (l, _) = adapter.clone()?;
-        // LUID trocado (reset): a lista vazia esconderia a causa.
-        if lost_adapter(&breakdown) {
-            return fail(NO_PDH_INSTANCE);
-        }
-        collected.clone().or_else(fail)?;
-        let local = breakdown.as_ref().ok().map(|b| b.processes.as_slice());
-        let mem = vram.per_process_detail(&l, local).or_else(fail)?;
-        if names.is_none() {
-            // Sem a lista de processos: o cache cobre os PIDs desta lista.
-            let engine_pids: Vec<u32> = eng.map_or_default(|e| e.keys().copied().collect());
-            vram.refresh_names(mem.keys().copied().chain(engine_pids));
-        }
-        let list = gpu_procs(&mem, eng, names.unwrap_or(&vram.names));
-        // Engines em falha e nenhum processo com VRAM: a lista vazia esconderia a causa.
-        match eng {
-            Err(e) if list.is_empty() => Err(e.clone()),
-            _ => Ok(list),
-        }
-    });
-    (breakdown, shared_breakdown, procs)
-}
-
 impl GpuSlowCollector {
     pub fn new(nvml: SharedNvml) -> Self {
-        let gpus = slow_list(nvml.as_ref());
+        let inv = GpuInventory::new(nvml.as_ref());
         Self {
             nvml,
-            gpus,
-            rematched: Instant::now(),
+            inv,
             vram: VramCollector::new(),
             engines: EngineCollector::new(),
             pcie: HashMap::new(),
         }
     }
 
-    /// Coleta as engines por processo (aba GPU). Devolve se já há taxa.
-    pub fn collect_engines(&mut self) -> Result<bool, String> {
-        self.engines.collect()
-    }
-
-    /// Fecha a consulta das engines (aba GPU fora de vista).
-    pub fn close_engines(&mut self) {
-        self.engines.close();
+    /// Prepara o coletor de engines conforme a visibilidade da aba GPU. Devolve `true` apenas se
+    /// houve coleta de aquecimento bem-sucedida.
+    pub fn prepare_engines(&mut self, visible: bool) -> bool {
+        self.engines.prepare(visible)
     }
 
     /// `detail`: aba GPU visível (lista de processos por GPU, com as engines coletadas aqui).
@@ -760,76 +701,41 @@ impl GpuSlowCollector {
         names: Option<&HashMap<u32, String>>,
     ) -> Metric<Vec<GpuSlow>> {
         // Como no coletor rápido: lista vazia procura de novo.
-        if self.gpus.is_empty() && self.rematched.elapsed() >= REMATCH_EVERY {
-            self.rematched = Instant::now();
-            self.gpus = slow_list(self.nvml.as_ref());
-            self.pcie.clear();
-        }
-        if self.gpus.is_empty() {
-            return match self.nvml.as_ref() {
-                Err(e) => fail(e.clone()),
-                Ok(_) => fail(NO_GPU),
-            };
+        match self.inv.ensure_ready(self.nvml.as_ref()) {
+            Ok(true) => self.pcie.clear(),
+            Ok(false) => {}
+            Err(m) => return Err(m),
         }
         // Uma coleta PDH por ciclo, para todas as GPUs (a VRAM e o detalhe leem dela).
-        let collected = self.vram.collect();
-        let engines_per_gpu: Option<Metric<Vec<Engines>>> = detail.then(|| {
-            match self.engines.collect() {
-                Ok(true) => {
-                    let mut accs: Vec<EnginesAcc> =
-                        (0..self.gpus.len()).map(|_| EnginesAcc::new()).collect();
-                    self.engines
-                        .for_each_row(|name, v| {
-                            let Some((pid, adapter, _, engtype)) = parse_engine(name) else {
-                                return;
-                            };
-                            for (acc, (_, luid)) in accs.iter_mut().zip(&self.gpus) {
-                                if let Ok((p, _)) = luid
-                                    && win::starts_with_ignore_ascii_case(adapter, p)
-                                {
-                                    acc.push_parsed(pid, engtype, v);
-                                }
-                            }
-                        })
-                        .map(|()| accs.into_iter().map(EnginesAcc::finish).collect())
-                        .or_else(fail)
-                }
-                // 1ª coleta depois de abrir: a taxa ainda não existe (não é "0%").
-                Ok(false) => neutral("waiting for a second sample"),
-                Err(e) => fail(e),
-            }
-        });
+        let collected = self.vram.begin_cycle();
+        let prefixes = self.inv.prefixes();
+        let engines_per_gpu: Option<Metric<Vec<Engines>>> =
+            detail.then(|| self.engines.read_per_gpu(&prefixes));
         let Self {
             nvml,
-            gpus,
+            inv,
             vram,
             pcie,
             ..
         } = self;
         let mut out = Vec::new();
-        for (pos, (source, adapter)) in gpus.iter().enumerate() {
+        let mut lost_any = false;
+        for (pos, s) in inv.gpus.iter().enumerate() {
             let index = pos as u32;
-            let device = match (source, nvml.as_ref()) {
+            let device = match (&s.source, nvml.as_ref()) {
                 (Source::Nvml(i), Ok(n)) => Some(nv(n.device_by_index(*i))),
                 (Source::Nvml(_), Err(e)) => Some(fail(e.clone())),
                 (Source::Dxgi(..), _) => None,
             };
-            let total = match (&device, source) {
-                (Some(d), _) => d
-                    .as_ref()
-                    .map_err(Clone::clone)
-                    .and_then(|d| nv(d.memory_info()).map(|m| m.total)),
-                (None, Source::Dxgi(a, _)) => Ok(a.dedicated_total),
-                (None, Source::Nvml(_)) => fail("NVML device missing"),
-            };
             let gpu_engines = engines_per_gpu
                 .as_ref()
                 .map(|m| m.as_ref().map(|v| &v[pos]));
-            let (vram_b, shared_b, procs) =
-                vram_and_procs(vram, adapter, total, &collected, gpu_engines, names);
+            let mem =
+                vram.read_adapter(&s.adapter, s.total.clone(), &collected, gpu_engines, names);
+            lost_any |= mem.lost_adapter;
             // PCIe custa ~23 ms por sentido: no máximo a cada `PCIE_EVERY`, mesmo quando abrir
             // uma aba acorda a thread lenta antes da hora. KB/s → bytes/s.
-            let (pcie_tx, pcie_rx) = match (&device, source) {
+            let (pcie_tx, pcie_rx) = match (&device, &s.source) {
                 (Some(Ok(d)), _) => {
                     let fresh = pcie
                         .get(&index)
@@ -854,66 +760,17 @@ impl GpuSlowCollector {
                 index,
                 pcie_tx,
                 pcie_rx,
-                vram: vram_b,
-                shared: shared_b,
-                procs,
+                vram: mem.dedicated,
+                shared: mem.shared,
+                procs: mem.procs,
             });
         }
         // Como no coletor rápido: LUID trocado ou associação anterior em falha.
-        if (out
-            .iter()
-            .any(|g| lost_adapter(&g.vram) || lost_adapter(&g.shared))
-            || self
-                .gpus
-                .iter()
-                .any(|(_, l)| matches!(l, Err(Missing::Fail(_)))))
-            && self.rematched.elapsed() >= REMATCH_EVERY
-        {
-            self.rematched = Instant::now();
-            self.gpus = slow_list(self.nvml.as_ref());
+        if self.inv.maybe_rematch(self.nvml.as_ref(), lost_any) {
             self.pcie.clear();
         }
         Ok(out)
     }
-}
-
-/// Junta a VRAM por processo e as engines: um processo entra se tem VRAM ou engine em uso.
-fn gpu_procs(
-    mem: &HashMap<u32, ProcMem>,
-    engines: Result<&Engines, &Missing>,
-    names: &HashMap<u32, String>,
-) -> Vec<GpuProc> {
-    let mut pids: Vec<u32> = mem.keys().copied().collect();
-    if let Ok(e) = engines {
-        pids.extend(e.keys().copied());
-    }
-    pids.sort_unstable();
-    pids.dedup();
-    pids.into_iter()
-        .map(|pid| {
-            let (local, non_local, committed) = mem.get(&pid).copied().unwrap_or_default();
-            GpuProc {
-                pid,
-                name: names
-                    .get(&pid)
-                    .cloned()
-                    .unwrap_or_else(|| format!("pid {pid}")),
-                local,
-                non_local,
-                committed,
-                engines: match engines {
-                    Ok(e) => Ok(e.get(&pid).cloned().unwrap_or_default()),
-                    Err(err) => Err(err.clone()),
-                },
-            }
-        })
-        .filter(|p| {
-            p.local + p.non_local + p.committed > 0
-                || p.engines
-                    .as_ref()
-                    .is_ok_and(|e| e.iter().any(|(_, v)| *v > 0.0))
-        })
-        .collect()
 }
 
 #[cfg(test)]
@@ -1025,12 +882,12 @@ mod tests {
             }
         }
         assert!(
-            without.gpus[0]
+            without.inv.gpus[0]
                 .name
                 .as_ref()
                 .is_ok_and(|n| n.contains("NVIDIA"))
         );
-        assert!(without.gpus[0].driver.is_ok());
+        assert!(without.inv.gpus[0].driver.is_ok());
         let mean = diffs.iter().map(|d| d.abs()).sum::<f64>() / diffs.len() as f64;
         println!("diferença média do uso: {mean:.1} pontos");
         assert!(mean < 15.0, "uso pelas engines longe do NVML: {diffs:?}");
@@ -1088,6 +945,18 @@ mod tests {
         ];
         assert_eq!(sum_for(&items, &p), Some(100.0));
         assert_eq!(sum_for(&items, &luid_prefix(0, 1)), None);
+    }
+
+    #[test]
+    fn politica_de_reassociacao_do_inventario() {
+        assert!(!should_rematch(false, false, REMATCH_EVERY));
+        assert!(!should_rematch(
+            true,
+            false,
+            REMATCH_EVERY - std::time::Duration::from_secs(1)
+        ));
+        assert!(should_rematch(true, false, REMATCH_EVERY));
+        assert!(should_rematch(false, true, REMATCH_EVERY));
     }
 
     #[test]

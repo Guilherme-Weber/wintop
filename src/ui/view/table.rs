@@ -114,13 +114,48 @@ impl Cursor {
 }
 
 /// Coluna ordenável de uma tabela (Processos ou GPU).
-pub trait SortCol: Copy + Eq + Default {
-    fn index(self) -> usize;
-    fn from_index(i: usize) -> Option<Self>;
-    fn next(self) -> Self;
-    fn prev(self) -> Self;
+pub trait SortCol: Copy + Eq + Default + 'static {
+    const ALL: &'static [Self];
+
+    fn index(self) -> usize {
+        Self::ALL.iter().position(|s| *s == self).unwrap_or(0)
+    }
+
+    fn from_index(i: usize) -> Option<Self> {
+        Self::ALL.get(i).copied()
+    }
+
+    fn next(self) -> Self {
+        Self::ALL[(self.index() + 1) % Self::ALL.len()]
+    }
+
+    fn prev(self) -> Self {
+        Self::ALL[(self.index() + Self::ALL.len() - 1) % Self::ALL.len()]
+    }
+
     /// Ordem natural: texto e PID crescentes; números decrescentes (o maior no topo).
     fn natural_desc(self) -> bool;
+}
+
+/// Ação uniforme sobre uma tabela interativa (Processos ou GPU).
+#[derive(Clone, Copy, Debug)]
+pub enum TableInput {
+    Up,
+    Down,
+    PageUp,
+    PageDown,
+    Home,
+    End,
+    PrevSort,
+    NextSort,
+    Invert,
+    Scroll { down: bool, lines: usize },
+    ClickCol(usize),
+    SelectRow(usize),
+}
+
+pub(super) trait TableOps {
+    fn apply(&mut self, input: TableInput);
 }
 
 /// Cursor, coluna de ordenação e direção de uma tabela interativa.
@@ -158,6 +193,26 @@ impl<S: SortCol> TableState<S> {
                 self.sort = s;
                 self.reverse = false;
             }
+        }
+    }
+}
+
+impl<S: SortCol> TableOps for TableState<S> {
+    fn apply(&mut self, input: TableInput) {
+        match input {
+            TableInput::Up => self.cursor.up(1),
+            TableInput::Down => self.cursor.down(1),
+            TableInput::PageUp => self.cursor.page_up(),
+            TableInput::PageDown => self.cursor.page_down(),
+            TableInput::Home => self.cursor.home(),
+            TableInput::End => self.cursor.end(),
+            TableInput::PrevSort => self.prev_sort(),
+            TableInput::NextSort => self.next_sort(),
+            TableInput::Invert => self.invert(),
+            TableInput::Scroll { down: true, lines } => self.cursor.down(lines),
+            TableInput::Scroll { down: false, lines } => self.cursor.up(lines),
+            TableInput::ClickCol(c) => self.click_col(c),
+            TableInput::SelectRow(r) => self.cursor.select(r),
         }
     }
 }
@@ -397,6 +452,93 @@ pub(super) fn filter_header(shown: usize, total: usize, filter: &str, filtering:
         printable(filter),
         if filtering { "_" } else { "" }
     )
+}
+
+/// Filtro por nome (substring case-insensitive) ou PID exato (`filter_lower` já em minúsculas).
+pub(super) fn matches_filter(name: &str, pid: u32, filter_lower: &str) -> bool {
+    filter_lower.is_empty()
+        || name.to_lowercase().contains(filter_lower)
+        || pid.to_string() == filter_lower
+}
+
+/// Comparação de nomes por ASCII case-insensitive (sem alocar, adequada para executáveis).
+pub(super) fn cmp_name_ascii(a: &str, b: &str) -> std::cmp::Ordering {
+    a.bytes()
+        .map(|c| c.to_ascii_lowercase())
+        .cmp(b.bytes().map(|c| c.to_ascii_lowercase()))
+}
+
+/// Fundo e negrito da linha selecionada; em modo monocromático usa `REVERSED` para distinguir
+/// do negrito usado no processo do jogo.
+pub(super) fn selected_row_style() -> Style {
+    let mut style = Style::new().bg(th().selected).add_modifier(Modifier::BOLD);
+    if th().is_mono() {
+        style = style.add_modifier(Modifier::REVERSED);
+    }
+    style
+}
+
+/// Cabeçalho, resolução do cursor, área de acerto do mouse e linhas visíveis de uma tabela.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "parâmetros distintos de desenho da tabela (área, estado, colunas e callbacks de linha)"
+)]
+pub(super) fn render_table<S: SortCol, T>(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    table: &mut TableState<S>,
+    hit: &mut Option<super::ListHit>,
+    cols: &[Col],
+    rows: &[T],
+    pid_of: impl Fn(&T) -> u32,
+    cells_of: impl Fn(&T) -> Vec<(String, Style)>,
+) {
+    if area.height < 2 || area.width < 4 {
+        return;
+    }
+    let widths = fit(cols, area.width);
+    let head = Rect::new(area.x, area.y, area.width, 1);
+    put(
+        frame,
+        Paragraph::new(header(
+            cols,
+            &widths,
+            Some((table.sort.index(), table.desc())),
+        )),
+        head,
+        area,
+    );
+    let body_h = usize::from(area.height - 1);
+    let pids: Vec<u32> = rows.iter().map(&pid_of).collect();
+    let (sel, offset) = table.cursor.resolve(&pids, body_h);
+    *hit = Some(super::ListHit {
+        header_y: head.y,
+        cols: col_ranges(area.x, &widths),
+        body: Rect::new(area.x, area.y + 1, area.width, body_h as u16),
+        offset,
+        len: rows.len(),
+    });
+    if rows.is_empty() {
+        note(
+            frame,
+            Rect::new(area.x, area.y + 1, area.width, 1),
+            super::label("no process matches the filter"),
+        );
+        return;
+    }
+    for (i, item) in rows.iter().enumerate().skip(offset).take(body_h) {
+        let mut line = row(cols, &widths, cells_of(item));
+        if Some(i) == sel {
+            line = line.style(selected_row_style());
+        }
+        let y = area.y + 1 + (i - offset) as u16;
+        put(
+            frame,
+            Paragraph::new(line),
+            Rect::new(area.x, y, area.width, 1),
+            area,
+        );
+    }
 }
 
 pub(super) fn game_pid(st: &State) -> Option<u32> {

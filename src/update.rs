@@ -13,8 +13,8 @@
 //!   antiga como nova). Do zip só saem `wintop.exe` e os arquivos conhecidos de `modules\`,
 //!   lidos na memória (nada é extraído por caminho do arquivo).
 
-use std::path::{Path, PathBuf};
-use std::sync::mpsc;
+use std::path::Path;
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 use windows::Win32::Networking::WinHttp::{
@@ -46,37 +46,7 @@ const MAX_SIG: usize = 1024;
 const CHECK_TIMEOUT: Duration = Duration::from_secs(5);
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// De onde esta cópia roda.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Mode {
-    /// `<Program Files>\wintop\wintop.exe`.
-    Installed,
-    /// Pasta do exe, com o `config.toml` dela.
-    Portable(PathBuf),
-    /// Pasta do exe, sem escolha feita ainda.
-    Undecided(PathBuf),
-}
-
-/// Modo desta cópia (pelo caminho do exe e pelo `config.toml` ao lado).
-pub fn mode() -> Mode {
-    let Ok(me) = std::env::current_exe() else {
-        return Mode::Undecided(PathBuf::new());
-    };
-    let dir = me.parent().map_or_else(PathBuf::new, crate::win::long_path);
-    let canon = crate::install::canon;
-    if let Ok(inst) = crate::install::install_dir()
-        && canon(&dir) == canon(&inst)
-    {
-        return Mode::Installed;
-    }
-    if dir.join("config.toml").is_file() {
-        Mode::Portable(dir)
-    } else {
-        Mode::Undecided(dir)
-    }
-}
-
-/// (maior, menor, correção) de "x.y.z" (apenas dígitos ASCII, sem `+`).
+/// `(maior, menor, correção)` de "x.y.z" (apenas dígitos ASCII, sem `+`).
 fn parse_version(s: &str) -> Option<(u32, u32, u32)> {
     let mut it = s.split('.');
     let part = |p: &str| -> Option<u32> {
@@ -555,11 +525,9 @@ pub fn unpack(verified: VerifiedZip<'_>, version: &str) -> Result<Package, Strin
             modules.push((f.to_string(), r?));
         }
     }
-    for f in MODULE_FILES.iter().filter(|f| f.ends_with(".bin")) {
-        if !modules.iter().any(|(n, _)| n == f) {
-            return Err(format!("modules/{f} not in the package"));
-        }
-    }
+    crate::install::validate_required_modules(&modules, |f| {
+        format!("modules/{f} not in the package")
+    })?;
     Ok(Package { exe, modules })
 }
 
@@ -583,105 +551,41 @@ pub fn download(version: &str) -> Result<Package, String> {
     unpack(verified, version)
 }
 
-/// Atualização aplicada no disco, pronta para reabrir a versão nova.
-///
-/// Na cópia portátil, mantém a pasta e o exe travados (sem escrita nem rename por processos sem
-/// elevação) até `relaunch` abrir o processo filho.
-pub struct PendingRestart {
-    exe: PathBuf,
-    _held: Option<(crate::userfile::UserDir, crate::userfile::Held)>,
+use crate::install::{Mode, PendingRestart};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ApplyPhase {
+    Downloading,
+    Writing,
+    Done,
+    Cancelled,
 }
 
-impl std::fmt::Debug for PendingRestart {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("PendingRestart")
-            .field("exe", &self.exe)
-            .field("held", &self._held.is_some())
-            .finish()
-    }
-}
+/// Marca `ApplyPhase::Writing` durante a troca em disco e conclui para `ApplyPhase::Done` no
+/// drop (mesmo em pânico).
+struct WritePhaseGuard<'a>(&'a Mutex<ApplyPhase>);
 
-impl PendingRestart {
-    pub fn exe(&self) -> &Path {
-        &self.exe
-    }
-
-    /// Reabre a versão nova no mesmo console e espera por ela. Na cópia portátil o exe segue
-    /// travado (e conferido) até o processo filho existir.
-    pub fn relaunch(self) -> std::io::Result<std::process::ExitStatus> {
-        let child = std::process::Command::new(&self.exe).spawn();
-        drop(self._held);
-        child?.wait()
-    }
-}
-
-/// Troca a cópia portátil em `dir` (pasta do usuário: tudo pelo `userfile`, sem seguir links).
-/// O exe novo é gravado inteiro como `.new` antes de mexer no atual: a pasta nunca fica sem
-/// `wintop.exe` além do instante entre os dois renames.
-fn apply_portable(dir: &Path, pkg: &Package) -> Result<PendingRestart, String> {
-    let d = crate::userfile::UserDir::open_exe_dir(dir)?;
-    if !pkg.modules.is_empty() {
-        let m = d
-            .sub("modules", true)?
-            .ok_or("modules folder not created")?;
-        for (f, data) in &pkg.modules {
-            m.write_bytes(f, data)?;
+impl<'a> WritePhaseGuard<'a> {
+    fn enter(phase: &'a Mutex<ApplyPhase>) -> Option<Self> {
+        let mut p = phase
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if *p == ApplyPhase::Cancelled {
+            return None;
         }
+        *p = ApplyPhase::Writing;
+        Some(Self(phase))
     }
-    d.write_bytes("wintop.exe.new", &pkg.exe)?;
-    crate::install::swap_exe(
-        || free_old(&d),
-        || d.rename("wintop.exe", "wintop.exe.old").map(|_| ()),
-        || d.rename("wintop.exe.new", "wintop.exe").map(|_| ()),
-        || {
-            let _ = d.rename("wintop.exe.old", "wintop.exe");
-        },
-        || {
-            let _ = d.remove("wintop.exe.new");
-        },
-        || {
-            // Apagado se ninguém o usa (o exe em execução fica até a próxima abertura).
-            let _ = d.remove("wintop.exe.old");
-        },
-    )?;
-    let held = d.hold("wintop.exe", &pkg.exe)?;
-    Ok(PendingRestart {
-        exe: dir.join("wintop.exe"),
-        _held: Some((d, held)),
-    })
 }
 
-/// Tira o `wintop.exe.old` do caminho (ver `install::free_old`): apagado, ou renomeado para um
-/// nome único se ainda estiver em uso.
-fn free_old(d: &crate::userfile::UserDir) -> Result<(), String> {
-    if d.remove("wintop.exe.old").is_ok() {
-        return Ok(());
-    }
-    d.rename("wintop.exe.old", &crate::install::unique_old_name())
-        .map(|_| ())
-}
-
-/// Na partida: apaga (melhor esforço) as sobras `.old` de trocas anteriores que ninguém usa.
-pub fn remove_stale_old(mode: &Mode) {
-    match mode {
-        Mode::Installed => crate::install::remove_stale_old(),
-        Mode::Portable(d) | Mode::Undecided(d) => {
-            let Ok(entries) = std::fs::read_dir(d) else {
-                return;
-            };
-            let old: Vec<String> = entries
-                .flatten()
-                .map(|e| e.file_name().to_string_lossy().to_string())
-                .filter(|n| crate::install::is_old_exe(n))
-                .collect();
-            if old.is_empty() {
-                return;
-            }
-            if let Ok(dir) = crate::userfile::UserDir::open_exe_dir(d) {
-                for n in old {
-                    let _ = dir.remove(&n);
-                }
-            }
+impl Drop for WritePhaseGuard<'_> {
+    fn drop(&mut self) {
+        let mut p = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if *p == ApplyPhase::Writing {
+            *p = ApplyPhase::Done;
         }
     }
 }
@@ -690,8 +594,7 @@ pub fn remove_stale_old(mode: &Mode) {
 /// aguarda a troca concluir (evita o SO encerrar a thread no meio dos renames do exe).
 pub struct ApplyHandle {
     rx: mpsc::Receiver<Result<PendingRestart, String>>,
-    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    writing: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    phase: Arc<Mutex<ApplyPhase>>,
     join: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -703,58 +606,52 @@ impl ApplyHandle {
 
 impl Drop for ApplyHandle {
     fn drop(&mut self) {
-        use std::sync::atomic::Ordering;
-        self.cancel.store(true, Ordering::Release);
+        let should_join = {
+            let mut p = self
+                .phase
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            match *p {
+                ApplyPhase::Downloading => {
+                    *p = ApplyPhase::Cancelled;
+                    false
+                }
+                ApplyPhase::Writing => {
+                    *p = ApplyPhase::Cancelled;
+                    true
+                }
+                ApplyPhase::Done | ApplyPhase::Cancelled => false,
+            }
+        };
         // Só bloqueia no `join` se a fase de gravação/troca em disco já começou (rápida, ms).
-        if self.writing.load(Ordering::Acquire)
-            && let Some(j) = self.join.take()
-        {
+        if should_join && let Some(j) = self.join.take() {
             let _ = j.join();
         }
     }
 }
 
-/// Baixa, confere e aplica `version` na cópia em uso.
+/// Baixa, confere e aplica na cópia em uso usando `dl` e `write`.
 fn apply_with_guards(
-    version: &str,
-    mode: &Mode,
-    cancel: &std::sync::atomic::AtomicBool,
-    writing: &std::sync::atomic::AtomicBool,
+    phase: &Mutex<ApplyPhase>,
+    dl: impl FnOnce() -> Result<Package, String>,
+    write: impl FnOnce(Package) -> Result<PendingRestart, String>,
 ) -> Result<PendingRestart, String> {
-    use std::sync::atomic::Ordering;
-    let pkg = download(version)?;
-    if cancel.load(Ordering::Acquire) {
-        return Err("update cancelled".into());
-    }
-    writing.store(true, Ordering::Release);
-    if cancel.load(Ordering::Acquire) {
-        writing.store(false, Ordering::Release);
-        return Err("update cancelled".into());
-    }
-    let res = match mode {
-        Mode::Installed => {
-            crate::install::update_installed(&pkg.exe, &pkg.modules)?;
-            let exe = crate::install::install_dir()?.join("wintop.exe");
-            Ok(PendingRestart { exe, _held: None })
-        }
-        Mode::Portable(d) | Mode::Undecided(d) => apply_portable(d, &pkg),
-    };
-    writing.store(false, Ordering::Release);
-    res
+    let pkg = dl()?;
+    let _guard = WritePhaseGuard::enter(phase).ok_or("update cancelled")?;
+    write(pkg)
 }
 
-/// `apply` numa thread (a TUI segue desenhando).
-pub fn spawn_apply(version: String, mode: Mode) -> ApplyHandle {
+fn spawn_apply_with(
+    work: impl FnOnce(&Mutex<ApplyPhase>) -> Result<PendingRestart, String> + Send + 'static,
+) -> ApplyHandle {
     let (tx, rx) = mpsc::sync_channel(1);
-    let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let writing = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let c = std::sync::Arc::clone(&cancel);
-    let w = std::sync::Arc::clone(&writing);
+    let phase = Arc::new(Mutex::new(ApplyPhase::Downloading));
+    let p = Arc::clone(&phase);
     let tx_err = tx.clone();
     let join = match std::thread::Builder::new()
         .name("wintop-update".into())
         .spawn(move || {
-            let r = std::panic::catch_unwind(|| apply_with_guards(&version, &mode, &c, &w))
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(&p)))
                 .unwrap_or_else(|_| Err("update failed (panic)".into()));
             let _ = tx.send(r);
         }) {
@@ -764,12 +661,18 @@ pub fn spawn_apply(version: String, mode: Mode) -> ApplyHandle {
             None
         }
     };
-    ApplyHandle {
-        rx,
-        cancel,
-        writing,
-        join,
-    }
+    ApplyHandle { rx, phase, join }
+}
+
+/// `apply` numa thread (a TUI segue desenhando).
+pub fn spawn_apply(version: String, mode: Mode) -> ApplyHandle {
+    spawn_apply_with(move |phase| {
+        apply_with_guards(
+            phase,
+            || download(&version),
+            |pkg| crate::install::apply_update(&mode, &pkg.exe, &pkg.modules),
+        )
+    })
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1128,118 +1031,63 @@ mod tests {
         }
     }
 
-    /// Troca portátil com o exe em execução (uma cópia do ping.exe rodando como wintop.exe), na
-    /// pasta criada por este processo (elevado na CI: dono Administradores, aceito na pasta do
-    /// exe): o atual vira `.old`, o novo assume o nome travado contra troca até o reinício, os
-    /// módulos são gravados; uma segunda troca com o `.old` ainda em uso o põe de lado com nome
-    /// único, e a limpeza da partida apaga as sobras.
     #[test]
-    fn troca_portatil_com_exe_aberto() {
-        let tmp = std::env::temp_dir().join(format!("wintop-upd-{}", std::process::id()));
-        let dir = tmp.join("wintop-port");
-        std::fs::create_dir_all(&dir).unwrap();
-        let ping = crate::win::system_dir().unwrap().join("PING.EXE");
-        std::fs::copy(&ping, dir.join("wintop.exe")).unwrap();
-        let mut child = std::process::Command::new(dir.join("wintop.exe"))
-            .args(["-n", "30", "127.0.0.1"])
-            .stdout(std::process::Stdio::null())
-            .spawn()
-            .unwrap();
-        let pkg = Package {
-            exe: b"MZnew".to_vec(),
-            modules: vec![("AMDFamily17.bin".into(), b"mod".to_vec())],
-        };
-        let r = apply_portable(&dir, &pkg);
-        if r.is_err() {
-            let _ = child.kill();
-        }
-        let pending = r.unwrap();
-        assert_eq!(pending.exe(), dir.join("wintop.exe"));
-        assert_eq!(std::fs::read(dir.join("wintop.exe")).unwrap(), b"MZnew");
-        assert!(dir.join("wintop.exe.old").is_file());
-        assert_eq!(
-            std::fs::read(dir.join("modules").join("AMDFamily17.bin")).unwrap(),
-            b"mod"
-        );
-        // Travado até o reinício: nem gravar nem renomear o exe novo.
-        assert!(
-            std::fs::OpenOptions::new()
-                .write(true)
-                .open(dir.join("wintop.exe"))
-                .is_err()
-        );
-        assert!(std::fs::rename(dir.join("wintop.exe"), dir.join("x.exe")).is_err());
-        drop(pending);
-        // Segunda troca com o .old ainda em execução.
-        let pkg2 = Package {
-            exe: b"MZnew2".to_vec(),
-            modules: Vec::new(),
-        };
-        let r = apply_portable(&dir, &pkg2);
-        let _ = child.kill();
-        let _ = child.wait();
-        drop(r.unwrap());
-        assert_eq!(std::fs::read(dir.join("wintop.exe")).unwrap(), b"MZnew2");
-        let names = || -> Vec<String> {
-            std::fs::read_dir(&dir)
-                .unwrap()
-                .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
-                .collect()
-        };
-        let n = names();
-        assert!(
-            n.iter()
-                .any(|x| x != "wintop.exe.old" && crate::install::is_old_exe(x)),
-            "{n:?}"
-        );
-        assert!(
-            !n.iter()
-                .any(|x| x.ends_with(".tmp") || x.ends_with(".new") || x.ends_with(".pin")),
-            "{n:?}"
-        );
-        // Partida seguinte: sobras apagadas.
-        remove_stale_old(&Mode::Portable(dir.clone()));
-        let n = names();
-        assert!(!n.iter().any(|x| crate::install::is_old_exe(x)), "{n:?}");
-        let _ = std::fs::remove_dir_all(&tmp);
-    }
+    fn apply_handle_cancela_download_e_espera_gravacao() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        // 1) Drop durante o download não espera a thread e impede entrar em Writing.
+        let (dl_started_tx, dl_started_rx) = mpsc::channel();
+        let (release_dl_tx, release_dl_rx) = mpsc::channel();
+        let wrote = Arc::new(AtomicBool::new(false));
+        let wrote_c = Arc::clone(&wrote);
+        let h = spawn_apply_with(move |phase| {
+            apply_with_guards(
+                phase,
+                || {
+                    let _ = dl_started_tx.send(());
+                    let _ = release_dl_rx.recv();
+                    Ok(Package {
+                        exe: Vec::new(),
+                        modules: Vec::new(),
+                    })
+                },
+                |_| {
+                    wrote_c.store(true, Ordering::Release);
+                    Err("unused".into())
+                },
+            )
+        });
+        dl_started_rx.recv().unwrap();
+        let t0 = std::time::Instant::now();
+        drop(h);
+        assert!(t0.elapsed() < Duration::from_millis(200));
+        let _ = release_dl_tx.send(());
+        std::thread::sleep(Duration::from_millis(30));
+        assert!(!wrote.load(Ordering::Acquire));
 
-    /// O exe travado pelo `hold` (sem compartilhar escrita nem exclusão) ainda abre como processo:
-    /// o `relaunch` cria o filho com a trava posta.
-    #[test]
-    fn exe_travado_ainda_executa() {
-        let dir = std::env::temp_dir().join(format!("wintop-hold-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let ping = crate::win::system_dir().unwrap().join("PING.EXE");
-        let bytes = std::fs::read(&ping).unwrap();
-        std::fs::write(dir.join("wintop.exe"), &bytes).unwrap();
-        let d = crate::userfile::UserDir::open_exe_dir(&dir).unwrap();
-        assert!(
-            d.hold("wintop.exe", b"outro").is_err(),
-            "conteúdo diferente aceito"
-        );
-        let held = d.hold("wintop.exe", &bytes).unwrap();
-        let st = std::process::Command::new(dir.join("wintop.exe"))
-            .args(["-n", "1", "127.0.0.1"])
-            .stdout(std::process::Stdio::null())
-            .status();
-        drop(held);
-        drop(d);
-        let _ = std::fs::remove_dir_all(&dir);
-        assert!(st.unwrap().success());
-    }
-
-    #[test]
-    fn nomes_das_sobras_old() {
-        use crate::install::is_old_exe;
-        assert!(is_old_exe("wintop.exe.old"));
-        assert!(is_old_exe("WINTOP.EXE.12.345.old"));
-        assert!(!is_old_exe("wintop.exe"));
-        assert!(!is_old_exe("wintop.exe.new"));
-        assert!(!is_old_exe("config.old"));
-        assert!(!is_old_exe("wintop.exe.1.old"));
-        assert!(!is_old_exe("wintop.exe.a.b.old"));
-        assert!(!is_old_exe("wintop.exe..1.old"));
+        // 2) Drop durante a gravação bloqueia até a gravação terminar.
+        let (wr_started_tx, wr_started_rx) = mpsc::channel();
+        let finished = Arc::new(AtomicBool::new(false));
+        let finished_c = Arc::clone(&finished);
+        let h2 = spawn_apply_with(move |phase| {
+            apply_with_guards(
+                phase,
+                || {
+                    Ok(Package {
+                        exe: Vec::new(),
+                        modules: Vec::new(),
+                    })
+                },
+                |_| {
+                    let _ = wr_started_tx.send(());
+                    std::thread::sleep(Duration::from_millis(80));
+                    finished_c.store(true, Ordering::Release);
+                    Err("done".into())
+                },
+            )
+        });
+        wr_started_rx.recv().unwrap();
+        drop(h2);
+        assert!(finished.load(Ordering::Acquire));
     }
 
     /// A chave com que a release.yml confere o `.sig` é a embutida aqui.
@@ -1304,7 +1152,9 @@ mod real {
         );
         let v = latest_version().expect("releases/latest");
         let pkg = download(&v).expect("pacote");
-        crate::install::update_installed(&pkg.exe, &pkg.modules).expect("troca");
+        let _ =
+            crate::install::apply_update(&crate::install::Mode::Installed, &pkg.exe, &pkg.modules)
+                .expect("troca");
         let exe = crate::install::install_dir().unwrap().join("wintop.exe");
         let out = std::process::Command::new(&exe)
             .arg("--version")

@@ -5,16 +5,25 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
-use windows::Win32::System::Threading::{WaitForMultipleObjects, WaitForSingleObject};
+use windows::Win32::System::Threading::WaitForSingleObject;
 
 mod pipe;
 mod shm;
 
-use pipe::{
-    INSTANCES, Instance, MAX_FRAMES, MAX_KNOWN, MAX_SIGNALS_PER_PUMP, Pending, create_pipe,
-};
+use pipe::PipeServer;
+pub(crate) use shm::exe_path;
 pub use shm::hooked_now;
-use shm::{ACTIVE_MS, App, SHM_NAME, api_name, is_ignored, read_apps, select_game, start_rtss};
+use shm::{
+    ACTIVE_MS, App, MAX_APPS, SHM_NAME, api_name, is_ignored, read_apps, select_game, start_rtss,
+};
+
+/// Frames guardados por app: 1000 FPS × 60 s.
+const MAX_FRAMES: usize = 60_000;
+/// Índices ainda fora da Shared Memory: quantos e quantos frames cada (4 s a 1000 FPS).
+const MAX_UNKNOWN_RINGS: usize = 8;
+/// Apps com a janela completa de frames (os 3D mais recentes da Shared Memory).
+const MAX_KNOWN: usize = 8;
+const UNKNOWN_FRAMES: usize = 4096;
 
 use crate::collect::etw;
 use crate::model::{Fps, FrameGen, FrameSource, Game, Metric, Missing, Reason, fail, neutral};
@@ -404,6 +413,32 @@ impl FrameTracker {
         self.published = None;
     }
 
+    /// Registra um frame recebido pelo pipe. Índices ainda fora da Shared Memory (jogo
+    /// recém-aberto) entram com teto pequeno em no máximo `MAX_UNKNOWN_RINGS` filas, para um
+    /// cliente inundando o pipe com índices inventados não crescer a memória.
+    fn push_pipe_frame(&mut self, app: u32, us: u32, now: Instant) {
+        // Índice fora da Shared Memory ou frametime 0 (sem delta): registro ignorado.
+        if (app as usize) >= MAX_APPS || us == 0 || self.ignored.contains(&app) {
+            return;
+        }
+        if self.known.contains(&app) {
+            self.exact.entry(app).or_default().push(now, us);
+        } else if let Some(r) = self.exact.get_mut(&app) {
+            r.push_capped(now, us, UNKNOWN_FRAMES);
+        } else if self
+            .exact
+            .keys()
+            .filter(|i| !self.known.contains(i))
+            .count()
+            < MAX_UNKNOWN_RINGS
+        {
+            self.exact
+                .entry(app)
+                .or_default()
+                .push_capped(now, us, UNKNOWN_FRAMES);
+        }
+    }
+
     /// Atualiza índices conhecidos/ignorados, poda anéis, escolhe o jogo em foco e devolve
     /// `(índice_do_jogo_em_apps, pid_desejado_para_etw)`.
     fn sync_apps(
@@ -628,8 +663,7 @@ pub struct RtssCollector {
     started_at: Option<Instant>,
     start_error: Option<String>,
     /// `Err(None)`: pipe desligado de propósito (`--check`); `Err(Some(e))`: falhou.
-    pipe: Result<Vec<Instance>, Option<String>>,
-    turn: usize,
+    pipe: Result<PipeServer, Option<String>>,
     /// Sessão ETW: `Err(None)` = desligada de propósito (`--check`); `Err(Some(e))` = falhou.
     etw: Result<etw::Session, Option<String>>,
     /// Falha ao ligar os providers para o jogo atual.
@@ -646,11 +680,10 @@ impl RtssCollector {
             started_at: None,
             start_error: None,
             pipe: if pipe {
-                create_pipe().map_err(Some)
+                PipeServer::start().map_err(Some)
             } else {
                 Err(None)
             },
-            turn: 0,
             // Junto com o pipe: só no modo normal (o `--check` roda com a TUI aberta e não
             // pode parar a sessão dela).
             etw: if pipe {
@@ -683,54 +716,19 @@ impl RtssCollector {
     /// Atende o pipe até `deadline` (conclusões de conexão e leitura). Volta na hora se `stop`
     /// (evento manual) for sinalizado; devolve `true` nesse caso.
     pub fn pump(&mut self, deadline: Instant, stop: HANDLE) -> bool {
-        let mut handled = 0u32;
-        loop {
+        let Ok(pipe) = &mut self.pipe else {
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
                 return false;
             }
             let timeout = left.as_millis().min(u128::from(u32::MAX - 1)) as u32;
-            let Ok(instances) = &mut self.pipe else {
-                // SAFETY: evento válido (dono: o motor, que espera esta thread terminar).
-                return unsafe { WaitForSingleObject(stop, timeout) } == WAIT_OBJECT_0;
-            };
-            if handled >= MAX_SIGNALS_PER_PUMP {
-                // SAFETY: evento válido.
-                return unsafe { WaitForSingleObject(stop, timeout) } == WAIT_OBJECT_0;
-            }
-            // O evento de parada vem primeiro (índice 0); depois os das instâncias armadas,
-            // começando por uma diferente a cada volta (justiça entre clientes).
-            let mut events = [HANDLE::default(); INSTANCES + 1];
-            let mut armed = [0usize; INSTANCES];
-            events[0] = stop;
-            let mut n = 0;
-            for i in 0..instances.len() {
-                let k = (i + self.turn) % instances.len();
-                if instances[k].pending != Pending::None {
-                    armed[n] = k;
-                    events[n + 1] = instances[k].event_handle();
-                    n += 1;
-                }
-            }
-            self.turn = self.turn.wrapping_add(1);
-            // SAFETY: eventos válidos (no máximo 9).
-            let r = unsafe { WaitForMultipleObjects(&events[..=n], false, timeout) };
-            let idx = r.0.wrapping_sub(WAIT_OBJECT_0.0) as usize;
-            if idx == 0 {
-                return true;
-            }
-            match armed[..n].get(idx - 1) {
-                Some(&k) => {
-                    instances[k].on_signal(
-                        &mut self.tracker.exact,
-                        &self.tracker.known,
-                        &self.tracker.ignored,
-                    );
-                    handled += 1;
-                }
-                None => return false, // timeout ou erro
-            }
-        }
+            // SAFETY: evento válido (dono: o motor, que espera esta thread terminar).
+            return unsafe { WaitForSingleObject(stop, timeout) } == WAIT_OBJECT_0;
+        };
+        let tracker = &mut self.tracker;
+        pipe.pump(deadline, stop, |app, us| {
+            tracker.push_pipe_frame(app, us, Instant::now());
+        })
     }
 
     /// Shared Memory aberta, ou o estado do RTSS (iniciando ou falha).
@@ -778,13 +776,8 @@ impl RtssCollector {
 
     /// Uma amostra: estado do RTSS e do jogo.
     pub fn sample(&mut self) -> Fps {
-        if let Ok(list) = &mut self.pipe {
-            for inst in list.iter_mut().filter(|i| i.pending == Pending::None) {
-                inst.start_connect();
-            }
-        }
-        let pipe = match &self.pipe {
-            Ok(list) => Ok((list.len(), list.iter().filter(|i| i.connected).count())),
+        let pipe = match &mut self.pipe {
+            Ok(srv) => Ok(srv.rearm_and_status()),
             Err(Some(e)) => fail(e.clone()),
             Err(None) => neutral("not started in --check"),
         };
@@ -919,7 +912,7 @@ fn positive(v: f64) -> Metric<f64> {
 mod tests {
     use std::os::windows::io::{AsRawHandle, OwnedHandle};
 
-    use super::pipe::*;
+    use super::pipe::{PipeServer, decode_records};
     use super::shm::*;
     use super::*;
 
@@ -1121,26 +1114,29 @@ mod tests {
         let mut seed = rec(0, 6944);
         seed.extend(rec(3, 16_000));
         seed.extend(rec(200, 1));
-        let known: HashSet<u32> = [0, 1].into();
-        let ignored: HashSet<u32> = [1].into();
-        let mut rings = HashMap::new();
+        let mut tr = FrameTracker::new(Vec::new());
+        tr.known = [0, 1].into();
+        tr.ignored = [1].into();
         let mut carry = Vec::new();
         crate::fuzz::run("pipe", &[seed], 512, |r, b| {
             // Recomeça de vez em quando: as filas desconhecidas voltam a ser criadas (o ramo
             // do teto não fica sempre cheio) e a conferência abaixo não varre 90 mil frames.
             if r.chance(64) {
-                rings.clear();
+                tr.exact.clear();
                 carry.clear();
             }
             let complete = r.chance(2);
-            feed(&mut rings, &known, &ignored, &mut carry, b, complete);
+            let now = Instant::now();
+            decode_records(&mut carry, b, complete, |app, us| {
+                tr.push_pipe_frame(app, us, now);
+            });
             assert!(carry.len() < 8);
             assert!(!complete || carry.is_empty());
-            let unknown = rings.keys().filter(|i| !known.contains(i)).count();
+            let unknown = tr.exact.keys().filter(|i| !tr.known.contains(i)).count();
             assert!(unknown <= MAX_UNKNOWN_RINGS);
-            for (i, ring) in &rings {
-                assert!((*i as usize) < MAX_APPS && !ignored.contains(i));
-                let cap = if known.contains(i) {
+            for (i, ring) in &tr.exact {
+                assert!((*i as usize) < MAX_APPS && !tr.ignored.contains(i));
+                let cap = if tr.known.contains(i) {
                     MAX_FRAMES
                 } else {
                     UNKNOWN_FRAMES
@@ -1223,7 +1219,7 @@ mod tests {
         use std::os::windows::io::FromRawHandle;
         let name = format!(r"\\.\pipe\wintop_test_{}", std::process::id());
         let mut c = RtssCollector::new(false, false);
-        c.pipe = create_pipe_named(&name).map_err(Some);
+        c.pipe = PipeServer::start_named(&name).map_err(Some);
         assert!(c.pipe.is_ok(), "{:?}", c.pipe.as_ref().err());
         // SAFETY: evento sem nome; o handle passa a ter dono na hora.
         let ev = unsafe {
@@ -1451,9 +1447,9 @@ mod tests {
 
     #[test]
     fn indices_desconhecidos_tem_teto() {
-        let mut rings = HashMap::new();
+        let mut tr = FrameTracker::new(Vec::new());
+        tr.known = [3].into_iter().collect();
         let mut carry = Vec::new();
-        let known: HashSet<u32> = [3].into_iter().collect();
         // Um cliente inunda 200 índices inventados com 10 mil frames cada.
         let mut data = Vec::new();
         for app in 0..200u32 {
@@ -1462,84 +1458,66 @@ mod tests {
                 data.extend(1000u32.to_le_bytes());
             }
         }
+        let now = Instant::now();
         for _ in 0..200 {
-            feed(&mut rings, &known, &HashSet::new(), &mut carry, &data, true);
+            decode_records(&mut carry, &data, true, |app, us| {
+                tr.push_pipe_frame(app, us, now);
+            });
         }
-        let unknown: Vec<_> = rings.keys().filter(|i| !known.contains(i)).collect();
+        let unknown: Vec<_> = tr.exact.keys().filter(|i| !tr.known.contains(i)).collect();
         assert!(unknown.len() <= MAX_UNKNOWN_RINGS, "{}", unknown.len());
-        assert!(rings.values().all(|r| r.frames.len() <= MAX_FRAMES));
+        assert!(tr.exact.values().all(|r| r.frames.len() <= MAX_FRAMES));
         assert!(
-            rings
+            tr.exact
                 .iter()
-                .filter(|(i, _)| !known.contains(i))
+                .filter(|(i, _)| !tr.known.contains(i))
                 .all(|(_, r)| r.frames.len() <= UNKNOWN_FRAMES)
         );
         // O índice conhecido guarda tudo.
-        assert_eq!(rings[&3].frames.len(), 200 * 50);
+        assert_eq!(tr.exact[&3].frames.len(), 200 * 50);
     }
 
     #[test]
     fn registros_partidos_entre_mensagens() {
-        let mut rings = HashMap::new();
+        let mut tr = FrameTracker::new(Vec::new());
+        tr.known = all_known();
         let mut carry = Vec::new();
         let mut rec = 7u32.to_le_bytes().to_vec();
         rec.extend(16_000u32.to_le_bytes());
-        feed(
-            &mut rings,
-            &all_known(),
-            &HashSet::new(),
-            &mut carry,
-            &rec[..5],
-            false,
-        ); // ERROR_MORE_DATA no meio
-        feed(
-            &mut rings,
-            &all_known(),
-            &HashSet::new(),
-            &mut carry,
-            &rec[5..],
-            true,
-        );
-        let got: Vec<u32> = rings[&7].frames.iter().map(|(_, us)| *us).collect();
+        let now = Instant::now();
+        decode_records(&mut carry, &rec[..5], false, |app, us| {
+            tr.push_pipe_frame(app, us, now);
+        }); // ERROR_MORE_DATA no meio
+        decode_records(&mut carry, &rec[5..], true, |app, us| {
+            tr.push_pipe_frame(app, us, now);
+        });
+        let got: Vec<u32> = tr.exact[&7].frames.iter().map(|(_, us)| *us).collect();
         assert_eq!(got, vec![16_000]);
-        feed(
-            &mut rings,
-            &all_known(),
-            &HashSet::new(),
-            &mut carry,
-            &rec[..3],
-            true,
-        ); // malformada: descartada
+        decode_records(&mut carry, &rec[..3], true, |app, us| {
+            tr.push_pipe_frame(app, us, now);
+        }); // malformada: descartada
         assert!(carry.is_empty());
         // Índice fora da Shared Memory é ignorado.
         let mut bad = 9999u32.to_le_bytes().to_vec();
         bad.extend(1u32.to_le_bytes());
-        feed(
-            &mut rings,
-            &all_known(),
-            &HashSet::new(),
-            &mut carry,
-            &bad,
-            true,
-        );
-        assert!(!rings.contains_key(&9999));
+        decode_records(&mut carry, &bad, true, |app, us| {
+            tr.push_pipe_frame(app, us, now);
+        });
+        assert!(!tr.exact.contains_key(&9999));
     }
 
     #[test]
     fn frametime_zero_ignorado() {
-        let mut rings = HashMap::new();
+        let mut tr = FrameTracker::new(Vec::new());
+        tr.known = all_known();
         let mut carry = Vec::new();
         let mut rec = 3u32.to_le_bytes().to_vec();
         rec.extend(0u32.to_le_bytes());
-        feed(
-            &mut rings,
-            &all_known(),
-            &HashSet::new(),
-            &mut carry,
-            &rec,
-            true,
-        );
-        assert!(!rings.contains_key(&3));
+        let now = Instant::now();
+        decode_records(&mut carry, &rec, true, |app, us| {
+            tr.push_pipe_frame(app, us, now);
+        });
+        assert!(!tr.exact.contains_key(&3));
     }
 
     #[test]
@@ -1581,13 +1559,9 @@ mod tests {
 
         // 2) Chegam frames no pipe (100 FPS = 10 ms) -> assume Pipe como fonte.
         let t1 = t0 + Duration::from_secs(2);
-        {
-            let ring = tr.exact.entry(0).or_default();
-            ring.pid = Some(g.pid);
-            for i in 0..100 {
-                let at = t1 - Duration::from_millis(1000 - i * 10);
-                ring.push(at, if i == 90 { 35_000 } else { 10_000 });
-            }
+        for i in 0..100 {
+            let at = t1 - Duration::from_millis(1000 - i * 10);
+            tr.push_pipe_frame(0, if i == 90 { 35_000 } else { 10_000 }, at);
         }
         let (idx, _) = tr.sync_apps(&apps, Some(g.pid), t1);
         assert_eq!(idx, Some(0));

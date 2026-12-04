@@ -17,9 +17,10 @@ use super::theme::th;
 use super::widgets::{Meter, VerticalBar};
 use crate::fmt::{bytes, num};
 use crate::i18n::tr;
-use crate::model::{Cpu, CpuSensors, Disk, Game, Gpu, Memory, Metric, Missing, Nic, OwnUsage};
+use crate::model::{Cpu, CpuSensors, Disk, Gpu, Memory, Metric, Missing, Nic, OwnUsage};
 use crate::win::printable;
 
+mod controller;
 mod cpu;
 mod disks;
 mod game;
@@ -31,7 +32,8 @@ pub(super) mod sensors_tab;
 mod state;
 mod table;
 
-use cpu::{draw_cpu, mem_text};
+pub(super) use controller::Effect;
+use cpu::draw_cpu;
 use disks::{disk_notes, disk_order, draw_disks, pool_folded};
 use game::draw_game;
 pub(super) use gpu::vram_legend;
@@ -40,11 +42,11 @@ use net::draw_net;
 #[cfg(test)]
 pub use procs_tab::ProcSort;
 use state::MinMax;
-#[cfg(test)]
-pub use state::TOAST_FOR;
 pub use state::{
     Hits, ListHit, Modal, Prefs, RuntimeJob, RuntimeStatus, State, Tab, UpdateUi, Zoom,
 };
+#[cfg(test)]
+pub use state::{SensorScroll, TOAST_FOR, Toast};
 #[cfg(test)]
 pub use table::SortCol;
 // --- Texto ---
@@ -54,10 +56,12 @@ fn metric<T>(m: &Metric<T>, f: impl FnOnce(&T) -> String) -> Span<'static> {
     metric_styled(m, th().text, f)
 }
 
-/// Como `metric`, mas pinta o valor `Ok` na cor semântica pedida (`accent`, `ok`, `warn`...).
+/// Como `metric`, mas pinta o valor `Ok` na cor semântica pedida (`accent`, `ok`, `warn`...). O
+/// valor `Ok` não passa por `tr`: chamadores que formatam palavras de status ou sufixos
+/// traduzíveis aplicam `tr` explicitamente antes de devolver a string.
 fn metric_styled<T>(m: &Metric<T>, color: Color, f: impl FnOnce(&T) -> String) -> Span<'static> {
     match m {
-        Ok(v) => Span::styled(printable(&tr(&f(v))), Style::new().fg(color)),
+        Ok(v) => Span::styled(printable(&f(v)), Style::new().fg(color)),
         Err(Missing::Neutral(s)) => Span::styled(printable(&tr(s)), Style::new().fg(th().neutral)),
         Err(Missing::Fail(s)) => Span::styled(
             format!("! {}", printable(&tr(s))),
@@ -200,19 +204,10 @@ fn label(s: &str) -> Span<'static> {
     Span::styled(tr(s).into_owned(), Style::new().fg(th().label))
 }
 
-/// Valor, já no idioma da interface (nomes e números passam intactos).
+/// Valor literal já pronto para exibição (nunca traduzido por `tr`: nomes de processo,
+/// modelo de hardware, alias de rede, texto digitado). Textos da interface usam `label` ou `tr`
+/// explícito.
 fn text(s: impl Into<String>) -> Span<'static> {
-    let s: String = s.into();
-    let s = match tr(&s) {
-        std::borrow::Cow::Owned(t) => t,
-        std::borrow::Cow::Borrowed(_) => s,
-    };
-    Span::styled(s, Style::new().fg(th().text))
-}
-
-/// Texto literal do usuário ou de hardware (nunca traduzido por `tr`, ex.: alias de rede,
-/// nome de processo, modelo de placa/disco).
-fn raw_text(s: impl Into<String>) -> Span<'static> {
     Span::styled(s.into(), Style::new().fg(th().text))
 }
 
@@ -243,23 +238,25 @@ fn minmax(m: MinMax, f: impl Fn(f64) -> String) -> Span<'static> {
 
 /// Caixa com borda neutra, título à esquerda e contexto à direita, na própria borda.
 fn boxed(title: &str, right: &str) -> Block<'static> {
-    boxed_ready(title, &tr(right))
+    boxed_subject(title, None, &tr(right))
 }
 
-/// Como `boxed`, com o texto da direita já no idioma da interface: o que o usuário digitou (o
-/// filtro) não pode passar pela tradução ("free" viraria "livre").
-fn boxed_ready(title: &str, right: &str) -> Block<'static> {
+/// Como `boxed`, com `subject` literal (não traduzido por `tr`: modelo de hardware, título de
+/// jogo) após `" · "` quando presente, e `right` já no idioma da interface.
+fn boxed_subject(title: &str, subject: Option<&str>, right: &str) -> Block<'static> {
+    let title_style = Style::new().fg(th().title).add_modifier(Modifier::BOLD);
+    let mut spans = vec![
+        Span::raw(" "),
+        Span::styled(printable(&tr(title)), title_style),
+    ];
+    if let Some(sub) = subject.filter(|s| !s.is_empty()) {
+        spans.push(Span::styled(format!(" · {}", printable(sub)), title_style));
+    }
+    spans.push(Span::raw(" "));
     let mut b = Block::bordered()
         .border_type(BorderType::Rounded)
         .border_style(Style::new().fg(th().border))
-        .title(Line::from(vec![
-            Span::raw(" "),
-            Span::styled(
-                printable(&tr(title)),
-                Style::new().fg(th().title).add_modifier(Modifier::BOLD),
-            ),
-            Span::raw(" "),
-        ]));
+        .title(Line::from(spans));
     if !right.is_empty() {
         b = b.title(
             Line::from(Span::styled(
@@ -375,15 +372,15 @@ pub fn draw(frame: &mut Frame<'_>, st: &mut State) {
         )
     });
     // Resultado de uma ação (a expiração acontece fora do desenho, em `State::expire_toast`).
-    if let Some((msg, err, _)) = &st.toast {
-        let (mark, color) = if *err {
+    if let Some(toast) = &st.toast {
+        let (mark, color) = if toast.err {
             ("! ", th().fail)
         } else {
             ("", th().title)
         };
         notice.extend(wrap(
             vec![Span::styled(
-                format!("{mark}{}", printable(&tr(msg))),
+                format!("{mark}{}", printable(&tr(&toast.text))),
                 Style::new().fg(color),
             )],
             frame.area().width,
@@ -410,9 +407,9 @@ pub fn draw(frame: &mut Frame<'_>, st: &mut State) {
         Tab::Gpu => gpu_tab::draw_gpu_tab(frame, body, st),
         Tab::Sensors => sensors_tab::draw_sensors(frame, body, st),
     }
-    match &st.modal {
+    match &mut st.modal {
         Modal::None | Modal::Filter => {}
-        Modal::Help => draw_help(frame, body, st),
+        Modal::Help { offset, max } => draw_help(frame, body, offset, max),
         Modal::Update(u) => draw_update(frame, body, u),
         Modal::ConfirmEnd { pid, name, .. } => draw_confirm_end(frame, body, *pid, name),
     }
@@ -568,7 +565,7 @@ const HELP: &[(&str, &str)] = &[
     ),
 ];
 
-fn draw_help(frame: &mut Frame<'_>, area: Rect, st: &mut State) {
+fn draw_help(frame: &mut Frame<'_>, area: Rect, offset: &mut usize, max: &mut usize) {
     let keys: Vec<String> = HELP.iter().map(|(k, _)| tr(k).into_owned()).collect();
     let key_w = keys
         .iter()
@@ -616,8 +613,8 @@ fn draw_help(frame: &mut Frame<'_>, area: Rect, st: &mut State) {
     let h = (lines.len() as u16 + 2).min(area.height);
     let vis_h = usize::from(h.saturating_sub(2));
     let max_off = lines.len().saturating_sub(vis_h);
-    st.help_max = max_off;
-    st.help_offset = st.help_offset.min(max_off);
+    *max = max_off;
+    *offset = (*offset).min(max_off);
     let right_title = if max_off > 0 {
         "↑↓ scroll · any key closes"
     } else {
@@ -627,7 +624,7 @@ fn draw_help(frame: &mut Frame<'_>, area: Rect, st: &mut State) {
     frame.render_widget(ratatui::widgets::Clear, r);
     frame.render_widget(
         Paragraph::new(lines)
-            .scroll((st.help_offset as u16, 0))
+            .scroll((*offset as u16, 0))
             .block(boxed("help", right_title)),
         r,
     );
@@ -635,12 +632,12 @@ fn draw_help(frame: &mut Frame<'_>, area: Rect, st: &mut State) {
 
 fn draw_overview(frame: &mut Frame<'_>, body: Rect, st: &State) {
     // Uma caixa ampliada ocupa a aba inteira.
-    if let Some(z) = st.zoom
-        && !(st.hide_game && z == Zoom::Game)
+    if let Some(z) = st.zoom()
+        && !(st.hide_game() && z == Zoom::Game)
     {
         match z {
             Zoom::Cpu => {
-                draw_cpu(frame, body, st, mem_text(st, body.width));
+                draw_cpu(frame, body, st);
             }
             Zoom::Gpu => draw_gpu(frame, body, st, None, None),
             Zoom::Net => draw_net(frame, body, st),
@@ -654,66 +651,63 @@ fn draw_overview(frame: &mut Frame<'_>, body: Rect, st: &State) {
     // Em cima, pelo menos o que CPU + memória e GPU + VRAM precisam para mostrar todas as
     // linhas de detalhe (o conhost do atalho abre com 30 linhas); os gráficos é que encolhem.
     const TOP_MIN: u16 = 23;
+    let [cpu_col, gpu_col] =
+        Layout::horizontal([Constraint::Percentage(56), Constraint::Percentage(44)]).areas(body);
+    let [net_col, right_col] =
+        Layout::horizontal([Constraint::Percentage(34), Constraint::Percentage(66)]).areas(body);
     // Discos: cabeçalho + uma linha por disco visível, mais uma por causa de falha (inteira,
     // embaixo da tabela). Calculados uma vez e reaproveitados em `draw_disks`.
-    let right_inner_w = (body.width - body.width * 34 / 100).saturating_sub(2);
+    let right_inner_w = right_col.width.saturating_sub(2);
     let order = disk_order(st);
     let notes = disk_notes(st, right_inner_w);
     let disk_rows = (order.len() + notes.len()) as u16;
-    let gpu_w = body.width.saturating_sub(body.width * 56 / 100);
     // Pré-calcula detalhes e engines da GPU uma única vez para `snap_top_height` e `draw_gpu`.
-    let gpu_prep = prepare_gpu(st, gpu_w);
-    if st.hide_game {
+    let gpu_prep = prepare_gpu(st, gpu_col.width);
+    // A caixa do jogo tem sempre a mesma altura, com ou sem jogo (o layout não pula quando um
+    // jogo abre; pedido do usuário, 2026-11-22). Em terminais muito curtos (piso 80×24, body ≤ 23),
+    // cede 2 linhas para que ao menos 1 disco apareça na caixa de discos.
+    let game_min = if st.hide_game() {
+        0
+    } else if body.height <= 23 {
+        6
+    } else {
+        8
+    };
+    let (want_top, max_top) = if st.hide_game() {
         let bottom_min = (disk_rows.min(3) + 3).max(6).min(body.height / 2);
         let want_bottom = (body.height * 24 / 100)
             .max(disk_rows + 3)
             .max(bottom_min)
             .min(body.height / 2);
         let max_top = body.height.saturating_sub(bottom_min);
-        let top_h = body.height.saturating_sub(want_bottom).min(max_top);
-        let top_h = snap_top_height(gpu_prep.as_ref(), top_h, TOP_MIN.min(max_top), max_top);
-        let [top, bottom] =
-            Layout::vertical([Constraint::Length(top_h), Constraint::Min(0)]).areas(body);
-        let [cpu, gpu] =
-            Layout::horizontal([Constraint::Percentage(56), Constraint::Percentage(44)]).areas(top);
-        let [net, disks] =
-            Layout::horizontal([Constraint::Percentage(34), Constraint::Percentage(66)])
-                .areas(bottom);
-        let mem = mem_text(st, cpu.width);
-        let core_graph = draw_cpu(frame, cpu, st, mem);
-        draw_gpu(frame, gpu, st, core_graph, gpu_prep);
-        draw_net(frame, net, st);
-        draw_disks(frame, disks, st, &order, Some((right_inner_w, notes)));
-        return;
-    }
-    // A caixa do jogo tem sempre a mesma altura, com ou sem jogo (o layout não pula quando um
-    // jogo abre; pedido do usuário, 2026-11-22). Em terminais muito curtos (piso 80×24, body ≤ 23),
-    // cede 2 linhas para que ao menos 1 disco apareça na caixa de discos.
-    let game_min = if body.height <= 23 { 6 } else { 8 };
-    let top_h = (body.height * 58 / 100).max(TOP_MIN);
-    // Embaixo, sempre o mínimo útil: algumas linhas de discos e a faixa do jogo.
-    let bottom_min = ((disk_rows.min(3) + 3 + game_min).max(9)).min(body.height / 2);
-    let max_top = body.height.saturating_sub(bottom_min);
-    let top_h = top_h.min(max_top);
-    let top_h = snap_top_height(gpu_prep.as_ref(), top_h, TOP_MIN.min(max_top), max_top);
+        (
+            body.height.saturating_sub(want_bottom).min(max_top),
+            max_top,
+        )
+    } else {
+        let bottom_min = ((disk_rows.min(3) + 3 + game_min).max(9)).min(body.height / 2);
+        let max_top = body.height.saturating_sub(bottom_min);
+        ((body.height * 58 / 100).max(TOP_MIN).min(max_top), max_top)
+    };
+    let top_h = snap_top_height(gpu_prep.as_ref(), want_top, TOP_MIN.min(max_top), max_top);
     let [top, bottom] =
         Layout::vertical([Constraint::Length(top_h), Constraint::Min(0)]).areas(body);
-    let [cpu, gpu] =
-        Layout::horizontal([Constraint::Percentage(56), Constraint::Percentage(44)]).areas(top);
-    let [net, right] =
-        Layout::horizontal([Constraint::Percentage(34), Constraint::Percentage(66)]).areas(bottom);
-    // Linhas da memória calculadas uma vez e reutilizadas em `draw_cpu`.
-    let mem = mem_text(st, cpu.width);
-    let disks_h = (disk_rows + 3)
-        .min(right.height.saturating_sub(game_min))
-        .max(4);
-    let [disks, game] =
-        Layout::vertical([Constraint::Length(disks_h), Constraint::Min(4)]).areas(right);
-    let core_graph = draw_cpu(frame, cpu, st, mem);
-    draw_gpu(frame, gpu, st, core_graph, gpu_prep);
-    draw_net(frame, net, st);
-    draw_disks(frame, disks, st, &order, Some((right_inner_w, notes)));
-    draw_game(frame, game, st);
+    let at = |col: Rect, band: Rect| Rect::new(col.x, band.y, col.width, band.height);
+    let core_graph = draw_cpu(frame, at(cpu_col, top), st);
+    draw_gpu(frame, at(gpu_col, top), st, core_graph, gpu_prep);
+    draw_net(frame, at(net_col, bottom), st);
+    let right = at(right_col, bottom);
+    if st.hide_game() {
+        draw_disks(frame, right, st, &order, Some((right_inner_w, notes)));
+    } else {
+        let disks_h = (disk_rows + 3)
+            .min(right.height.saturating_sub(game_min))
+            .max(4);
+        let [disks, game] =
+            Layout::vertical([Constraint::Length(disks_h), Constraint::Min(4)]).areas(right);
+        draw_disks(frame, disks, st, &order, Some((right_inner_w, notes)));
+        draw_game(frame, game, st);
+    }
 }
 
 fn draw_tabs(frame: &mut Frame<'_>, area: Rect, st: &mut State) {
@@ -758,7 +752,7 @@ fn draw_tabs(frame: &mut Frame<'_>, area: Rect, st: &mut State) {
     };
     // O essencial primeiro (ampliação, pausa, intervalo); uptime e relógio só se couberem.
     let mut right = Vec::new();
-    if let Some(z) = st.zoom
+    if let Some(z) = st.zoom()
         && st.tab == Tab::Overview
     {
         right.push(key(&format!("zoom: {} ", z.name())));
@@ -804,7 +798,7 @@ fn draw_tabs(frame: &mut Frame<'_>, area: Rect, st: &mut State) {
         }
     }
     if !st.clock.is_empty() {
-        let extra = [bar_sep(), raw_text(st.clock.clone())];
+        let extra = [bar_sep(), text(st.clock.clone())];
         if width(&right) + width(&extra) <= room {
             right.extend(extra);
         }
@@ -835,7 +829,7 @@ fn draw_footer(frame: &mut Frame<'_>, area: Rect, st: &State) {
     } else {
         " fold pool  "
     };
-    let fps_lbl = if st.hide_game {
+    let fps_lbl = if st.hide_game() {
         " show fps  "
     } else {
         " hide fps  "
@@ -846,7 +840,7 @@ fn draw_footer(frame: &mut Frame<'_>, area: Rect, st: &State) {
         overview.push(("d", fold));
     }
     overview.push(("t", " theme  "));
-    let sensors: Vec<(&str, &str)> = if st.sensor_overflow || st.sensor_offset > 0 {
+    let sensors: Vec<(&str, &str)> = if st.sensors.overflow || st.sensors.offset > 0 {
         vec![("↑↓", " scroll  "), ("r", " reset min/max  ")]
     } else {
         vec![("r", " reset min/max  ")]
@@ -924,7 +918,9 @@ fn draw_footer(frame: &mut Frame<'_>, area: Rect, st: &State) {
                     if !narrow || o.commit.is_err() {
                         right.extend([
                             label(" ("),
-                            metric(&o.commit, |v| format!("{} commit", bytes(*v))),
+                            metric(&o.commit, |v| {
+                                tr(&format!("{} commit", bytes(*v))).into_owned()
+                            }),
                             label(")"),
                         ]);
                     }
@@ -1065,37 +1061,21 @@ pub(super) fn failing_sources(st: &State) -> usize {
     let mut slow_gpus_failed = false;
     if let Some(s) = &st.slow {
         slow_gpus_failed = s.gpus.is_err();
-        // GPU sem NVML: o PCIe repete a causa que a coleta rápida já conta (`no_nvml`).
-        let no_nvml = |i: u32| {
-            st.fast
-                .as_ref()
-                .and_then(|f| f.gpus.as_ref().ok())
-                .and_then(|l| l.iter().find(|g| g.index == i))
-                .is_some_and(|g| g.no_nvml.is_some())
-        };
-        // Na lista lenta, a GPU exibida é a da posição da rápida (`slow_gpu`).
         add(source_failed(&s.gpus, |l| {
-            // Na aba Sensores, só as GPUs que a lista rápida (a que a aba mostra) tem, pelo
-            // `index`: sem ela, nenhuma (a falha da rápida já conta).
-            let shown: Vec<&crate::model::GpuSlow> = if st.tab == Tab::Sensors {
-                let fast = st.fast.as_ref().and_then(|f| f.gpus.as_ref().ok());
-                l.iter()
-                    .filter(|s| fast.is_some_and(|f| f.iter().any(|g| g.index == s.index)))
-                    .collect()
-            } else {
-                st.slow_gpu(l).into_iter().collect()
-            };
-            shown.into_iter().any(|g| {
-                failed(&g.vram)
-                    || failed(&g.shared)
-                    || (!no_nvml(g.index) && (failed(&g.pcie_tx) || failed(&g.pcie_rx)))
-            })
+            match st.fast.as_ref().and_then(|f| f.gpus.as_ref().ok()) {
+                Some(fast) => shown_gpus(st, fast).any(|g| {
+                    st.slow_of(g)
+                        .is_some_and(|sg| sg.has_failure(g.no_nvml.is_some()))
+                }),
+                None if st.tab == Tab::Sensors => false,
+                None => st.slow_gpu(l).is_some_and(|sg| sg.has_failure(false)),
+            }
         }));
         // Só dos discos exibidos (um disco removido ou trocado no mesmo número não aparece em
         // aba nenhuma; a lista lenta o tira na coleta seguinte).
         add(source_failed(&s.disk_temps, |_| {
             st.disk_readings()
-                .any(|r| r.current && (failed(&r.temp.celsius) || failed(&r.temp.health)))
+                .any(|r| r.current && r.temp.has_failure())
         }));
     }
     // Fontes das abas Processos e GPU (só quando visíveis). A lista da GPU herda a falha da
@@ -1116,13 +1096,10 @@ pub(super) fn failing_sources(st: &State) -> usize {
             .runtimes
             .values()
             .any(|(_, r)| matches!(r, RuntimeStatus::Ready(m) if failed(m))));
-    if !st.hide_game
+    if !st.hide_game()
         && let Some(f) = &st.fps
     {
-        add(failed(&f.rtss));
-        add(failed(&f.pipe));
-        // O jogo sem valor herda a falha do RTSS (já contada): só as métricas dele contam.
-        add(f.game.as_ref().is_ok() && source_failed(&f.game, Game::has_failure));
+        n += f.failing_sources();
     }
     n
 }
@@ -1140,14 +1117,24 @@ fn waiting(frame: &mut Frame<'_>, area: Rect, block: Block<'static>) {
 
 /// Caixa sem dados: espera ou a falha do coletor.
 fn empty_box<T>(frame: &mut Frame<'_>, area: Rect, title: &str, m: Option<&Metric<T>>) {
+    empty_box_block(frame, area, boxed(title, ""), m);
+}
+
+/// Como `empty_box`, usando um `Block` já montado (ex.: com `boxed_subject`).
+fn empty_box_block<T>(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    block: Block<'static>,
+    m: Option<&Metric<T>>,
+) {
     match m {
         Some(Err(e)) => frame.render_widget(
             Paragraph::new(missing(e))
                 .wrap(ratatui::widgets::Wrap { trim: false })
-                .block(boxed(title, "")),
+                .block(block),
             area,
         ),
-        _ => waiting(frame, area, boxed(title, "")),
+        _ => waiting(frame, area, block),
     }
 }
 
@@ -1314,6 +1301,48 @@ fn text_room(w: u16, missing: bool, width: u16, label_w: u16) -> u16 {
     }
 }
 
+/// Desenha uma linha com rótulo à esquerda, widget de barra customizado e valor alinhado.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "linha de barra parametrizada: área, posição, título, métrica e desenho da barra"
+)]
+pub(super) fn draw_bar_row(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    row_y: u16,
+    name: &str,
+    label_w: Option<u16>,
+    m: &Metric<(u64, u64)>,
+    min_text_w: u16,
+    draw_bar: impl FnOnce(&mut Frame<'_>, Rect),
+) {
+    if row_y >= area.height {
+        return;
+    }
+    let y = area.y + row_y;
+    let (val_line, raw_w) = bar_value(m);
+    let label_span = label(name);
+    let lw = label_w
+        .unwrap_or_else(|| label_span.width() as u16 + 1)
+        .min(area.width);
+    let target_w = if m.is_err() {
+        raw_w
+    } else {
+        raw_w.max(min_text_w)
+    };
+    let text_w = text_room(target_w, m.is_err(), area.width, lw);
+    line(frame, vec![label_span], area.x, y, lw, area);
+    let bar_w = area.width.saturating_sub(lw + text_w);
+    let bar = Rect::new(area.x + lw, y, bar_w, 1).intersection(area);
+    draw_bar(frame, bar);
+    let p = if m.is_err() {
+        Paragraph::new(val_line)
+    } else {
+        Paragraph::new(val_line).right_aligned()
+    };
+    put(frame, p, Rect::new(area.x + lw + bar_w, y, text_w, 1), area);
+}
+
 /// Linha "rótulo ⣿⣿ usado/total" dentro de `area`, na linha `row`, com largura mínima de texto
 /// opcional (`min_text_w`) para alinhar várias barras do mesmo bloco.
 fn bar_line(
@@ -1324,37 +1353,10 @@ fn bar_line(
     m: &Metric<(u64, u64)>,
     min_text_w: u16,
 ) {
-    if row >= area.height {
-        return;
-    }
-    let y = area.y + row;
-    let (val_line, raw_w) = bar_value(m);
-    let label_span = label(name);
-    let label_w = (label_span.width() as u16 + 1).min(area.width);
-    let target_w = if m.is_err() {
-        raw_w
-    } else {
-        raw_w.max(min_text_w)
-    };
-    let text_w = text_room(target_w, m.is_err(), area.width, label_w);
-    line(frame, vec![label_span], area.x, y, label_w, area);
-    let bar_w = area.width.saturating_sub(label_w + text_w);
-    if let Ok((u, t)) = m {
-        let v = if *t > 0 { *u as f64 / *t as f64 } else { 0.0 };
-        frame.render_widget(
-            Meter { value: v },
-            Rect::new(area.x + label_w, y, bar_w, 1).intersection(area),
-        );
-    }
-    let p = if m.is_err() {
-        Paragraph::new(val_line)
-    } else {
-        Paragraph::new(val_line).right_aligned()
-    };
-    put(
-        frame,
-        p,
-        Rect::new(area.x + label_w + bar_w, y, text_w, 1),
-        area,
-    );
+    draw_bar_row(frame, area, row, name, None, m, min_text_w, |frame, bar| {
+        if let Ok((u, t)) = m {
+            let v = if *t > 0 { *u as f64 / *t as f64 } else { 0.0 };
+            frame.render_widget(Meter { value: v }, bar);
+        }
+    });
 }

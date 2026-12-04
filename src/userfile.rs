@@ -34,17 +34,86 @@ use windows::Win32::Storage::FileSystem::{
 };
 use windows::core::PCWSTR;
 
-use crate::win::wide;
-
 /// Handle aberto sem seguir reparse points, conferido.
 struct Checked {
     handle: OwnedHandle,
+    final_path: String,
 }
 
 impl Checked {
     fn raw(&self) -> HANDLE {
         HANDLE(self.handle.as_raw_handle())
     }
+}
+
+/// Lê no máximo `max` bytes de um handle já conferido.
+fn read_bounded(handle: OwnedHandle, path: &Path, max: u64) -> Result<Vec<u8>, String> {
+    let mut buf = Vec::new();
+    let n = File::from(handle)
+        .take(max.saturating_add(1))
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    if n as u64 > max {
+        if max >= 1 << 20 {
+            return Err(format!(
+                "{} is larger than {} MB",
+                path.display(),
+                max >> 20
+            ));
+        }
+        return Err(format!(
+            "{} is larger than {} KB",
+            path.display(),
+            max >> 10
+        ));
+    }
+    Ok(buf)
+}
+
+/// Arquivo aberto para leitura segura (sem seguir links/junctions, sem hardlink, sem
+/// compartilhamento de escrita ou remoção e com o caminho final conferido).
+pub struct CheckedFile {
+    handle: OwnedHandle,
+    path: PathBuf,
+    final_path: String,
+}
+
+impl CheckedFile {
+    /// Expande nomes curtos 8.3 e abre `path` somente para leitura (`FILE_SHARE_READ`), recusando
+    /// links, pastas, hardlinks, pipes/UNC e junctions intermediárias.
+    pub fn open_read(path: &Path) -> Result<Self, String> {
+        let path = crate::win::long_path(path);
+        let c = open(
+            &path,
+            GENERIC_READ.0,
+            FILE_SHARE_READ,
+            OPEN_EXISTING,
+            false,
+            true,
+        )
+        .map_err(String::from)?;
+        Ok(Self {
+            handle: c.handle,
+            path,
+            final_path: c.final_path,
+        })
+    }
+
+    /// Confere se o handle travado corresponde a `expected` (útil após revalidar o caminho).
+    pub fn matches(&self, expected: &Path) -> bool {
+        let exp = crate::win::long_path(expected);
+        self.final_path == norm(&exp.to_string_lossy())
+    }
+
+    /// Lê todo o conteúdo do arquivo até `max` bytes.
+    pub fn read_all(self, max: u64) -> Result<Vec<u8>, String> {
+        read_bounded(self.handle, &self.path, max)
+    }
+}
+
+/// Lê um arquivo local com todas as conferências de [`CheckedFile`] (no máximo `max` bytes).
+pub fn read_file(path: &Path, max: u64) -> Result<Vec<u8>, String> {
+    CheckedFile::open_read(path)?.read_all(max)
 }
 
 /// Caminho final do handle, sem o prefixo `\\?\`, em minúsculas (para comparar).
@@ -100,7 +169,7 @@ fn open(
             path.display()
         )));
     }
-    let w = wide(&path.to_string_lossy());
+    let w = crate::win::wide_os(path.as_os_str());
     let mut flags: FILE_FLAGS_AND_ATTRIBUTES = FILE_FLAG_OPEN_REPARSE_POINT
         | FILE_ATTRIBUTE_NORMAL
         | SECURITY_SQOS_PRESENT
@@ -131,14 +200,14 @@ fn open(
     })?;
     // SAFETY: CreateFileW teve sucesso; handle válido e sem outro dono.
     let handle = unsafe { crate::win::own(h) };
-    let c = Checked { handle };
-    match verify(&c, path, dir, single_name) {
-        Ok(()) => Ok(c),
+    let raw = HANDLE(handle.as_raw_handle());
+    match verify(raw, path, dir, single_name) {
+        Ok(final_path) => Ok(Checked { handle, final_path }),
         Err(e) => {
             // Criado agora e recusado (ex.: uma junction trocada no caminho depois da checagem
             // da pasta): não fica para trás onde o processo elevado não deveria ter escrito.
             if disposition == CREATE_NEW && access & DELETE.0 != 0 {
-                let _ = delete_on_close(c.raw());
+                let _ = delete_on_close(raw);
             }
             Err(e)
         }
@@ -146,13 +215,13 @@ fn open(
 }
 
 /// Conferências de `open` sobre o handle já aberto.
-fn verify(c: &Checked, path: &Path, dir: bool, single_name: bool) -> Result<(), OpenError> {
+fn verify(raw: HANDLE, path: &Path, dir: bool, single_name: bool) -> Result<String, OpenError> {
     use windows::Win32::Storage::FileSystem::{
         FILE_ATTRIBUTE_DIRECTORY, FILE_TYPE_DISK, GetFileType,
     };
     let refuse = |m: String| OpenError::Refused(m);
     // SAFETY: handle válido.
-    if unsafe { GetFileType(c.raw()) } != FILE_TYPE_DISK {
+    if unsafe { GetFileType(raw) } != FILE_TYPE_DISK {
         return Err(refuse(format!(
             "{} is not a disk file (refused)",
             path.display()
@@ -160,7 +229,7 @@ fn verify(c: &Checked, path: &Path, dir: bool, single_name: bool) -> Result<(), 
     }
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
     // SAFETY: handle válido; estrutura local.
-    unsafe { GetFileInformationByHandle(c.raw(), &raw mut info) }
+    unsafe { GetFileInformationByHandle(raw, &raw mut info) }
         .map_err(|e| refuse(format!("{}: {e}", path.display())))?;
     if info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
         return Err(refuse(format!("{} is a link (refused)", path.display())));
@@ -181,14 +250,14 @@ fn verify(c: &Checked, path: &Path, dir: bool, single_name: bool) -> Result<(), 
             path.display()
         )));
     }
-    let got = final_path(c.raw()).map_err(refuse)?;
+    let got = final_path(raw).map_err(refuse)?;
     if got != norm(&path.to_string_lossy()) {
         return Err(refuse(format!(
             "{} resolves elsewhere ({got}): refused",
             path.display()
         )));
     }
-    Ok(())
+    Ok(got)
 }
 
 /// Confere que `name` é um único nome de arquivo ou pasta (sem separadores, letra de unidade,
@@ -263,7 +332,7 @@ fn trusted_owner(own: &str, user: &str, base: &str, profile: Option<&str>) -> bo
 fn profile_final() -> Option<String> {
     use windows::Win32::Storage::FileSystem::{FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE};
     let p = crate::win::profile_dir()?;
-    let w = wide(&p.to_string_lossy());
+    let w = crate::win::wide_os(p.as_os_str());
     // SAFETY: caminho terminado em zero; o handle passa a ter dono logo abaixo.
     let h = unsafe {
         CreateFileW(
@@ -371,7 +440,7 @@ impl UserDir {
         let base_pin = pin_file(base)?;
         let path = base.join(name);
         if create {
-            let w = wide(&path.to_string_lossy());
+            let w = crate::win::wide_os(path.as_os_str());
             // SAFETY: caminho terminado em zero; pasta já existente não é erro aqui (o que
             // existir no lugar é conferido na abertura abaixo).
             let _ = unsafe { CreateDirectoryW(PCWSTR(w.as_ptr()), None) };
@@ -425,16 +494,7 @@ impl UserDir {
             Err(OpenError::NotFound) => return Ok(None),
             Err(e) => return Err(e.into()),
         };
-        let f = File::from(c.handle);
-        let mut buf = Vec::new();
-        let n = f
-            .take(max.saturating_add(1))
-            .read_to_end(&mut buf)
-            .map_err(|e| format!("{}: {e}", p.display()))?;
-        if n as u64 > max {
-            return Err(format!("{} is larger than {} KB", p.display(), max >> 10));
-        }
-        Ok(Some(buf))
+        read_bounded(c.handle, &p, max).map(Some)
     }
 
     /// Lê `name` como UTF-8 (no máximo `max` bytes); `Ok(None)` se não existe.
@@ -519,9 +579,7 @@ impl UserDir {
             return Err(format!("{} changed after it was written", p.display()));
         }
         Ok(Held {
-            _file: Checked {
-                handle: OwnedHandle::from(f),
-            },
+            _file: OwnedHandle::from(f),
         })
     }
 
@@ -609,7 +667,7 @@ impl UserDir {
 
 /// Arquivo aberto por `UserDir::hold`: travado contra escrita, troca e exclusão até o drop.
 pub struct Held {
-    _file: Checked,
+    _file: OwnedHandle,
 }
 
 /// Troca o arquivo de `h` pelo destino `to` (substituindo), pelo handle.
@@ -822,7 +880,7 @@ mod tests {
         buf.extend(((sub.len() * 2 + 2) as u16).to_le_bytes()); // PrintNameOffset
         buf.extend(0u16.to_le_bytes()); // PrintNameLength
         buf.extend(path.iter().flat_map(|c| c.to_le_bytes()));
-        let w = wide(&dir.to_string_lossy());
+        let w = crate::win::wide_os(dir.as_os_str());
         // SAFETY: caminho terminado em zero; o handle passa a ter dono logo abaixo.
         let h = unsafe {
             CreateFileW(
@@ -987,5 +1045,37 @@ mod tests {
                 .as_deref(),
             Some("linha 1\nlinha 2\n")
         );
+    }
+
+    #[test]
+    fn checked_file_le_normal_e_recusa_junction_hardlink_pasta_e_limite() {
+        let b = roaming();
+        let n = name("checked_file");
+        let root = b.join(&n);
+        let _clean = Cleanup(root.clone());
+        let real_dir = root.join("real");
+        let link_dir = root.join("link");
+        std::fs::create_dir_all(&real_dir).expect("real");
+        std::fs::create_dir_all(&link_dir).expect("link");
+        let target_file = real_dir.join("mod.bin");
+        std::fs::write(&target_file, b"payload").expect("write");
+
+        // Leitura normal funciona e confere caminho.
+        let cf = CheckedFile::open_read(&target_file).expect("open");
+        assert!(cf.matches(&target_file));
+        assert_eq!(cf.read_all(64).expect("read"), b"payload");
+        // Limite de tamanho recusado.
+        assert!(read_file(&target_file, 4).is_err());
+        // Pasta recusada.
+        assert!(read_file(&real_dir, 64).is_err());
+        // Hardlink recusado.
+        let hl = real_dir.join("hardlink.bin");
+        std::fs::hard_link(&target_file, &hl).expect("hardlink");
+        assert!(read_file(&target_file, 64).is_err());
+        let _ = std::fs::remove_file(&hl);
+        assert_eq!(read_file(&target_file, 64).expect("restored"), b"payload");
+        // Junction intermediária na pasta pai é recusada por GetFinalPathNameByHandleW.
+        make_junction(&link_dir, &real_dir).expect("junction");
+        assert!(read_file(&link_dir.join("mod.bin"), 64).is_err());
     }
 }

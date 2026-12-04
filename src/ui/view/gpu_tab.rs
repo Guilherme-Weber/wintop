@@ -10,11 +10,11 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
 use super::table::{
-    Col, SortCol, col, col_ranges, dim, filter_header, fit, flex, game_pid, header, note, pct_cell,
-    plain, row,
+    Col, SortCol, cmp_name_ascii, col, dim, filter_header, flex, game_pid, matches_filter, note,
+    pct_cell, plain, render_table,
 };
 use super::{
-    RuntimeStatus, State, bar_sep, boxed_ready, empty_box, label, metric, missing, put, raw_text,
+    RuntimeStatus, State, bar_sep, boxed_subject, empty_box_block, label, metric, missing, put,
     text, vram_bar,
 };
 use crate::collect::{is_decode, is_encode};
@@ -73,20 +73,6 @@ pub enum GpuSort {
 }
 
 impl GpuSort {
-    const ALL: [Self; 11] = [
-        Self::Pid,
-        Self::Name,
-        Self::Gpu,
-        Self::ThreeD,
-        Self::Copy,
-        Self::Encode,
-        Self::Decode,
-        Self::Compute,
-        Self::Vram,
-        Self::Shared,
-        Self::Paged,
-    ];
-
     /// Valor numérico da coluna (engine sem taxa = 0).
     fn key(self, p: &GpuProc) -> f64 {
         let e = |pred: fn(&str) -> bool| engine(p, pred).unwrap_or(0.0);
@@ -106,21 +92,19 @@ impl GpuSort {
 }
 
 impl SortCol for GpuSort {
-    fn from_index(i: usize) -> Option<Self> {
-        Self::ALL.get(i).copied()
-    }
-
-    fn index(self) -> usize {
-        Self::ALL.iter().position(|s| *s == self).unwrap_or(0)
-    }
-
-    fn next(self) -> Self {
-        Self::ALL[(self.index() + 1) % Self::ALL.len()]
-    }
-
-    fn prev(self) -> Self {
-        Self::ALL[(self.index() + Self::ALL.len() - 1) % Self::ALL.len()]
-    }
+    const ALL: &'static [Self] = &[
+        Self::Pid,
+        Self::Name,
+        Self::Gpu,
+        Self::ThreeD,
+        Self::Copy,
+        Self::Encode,
+        Self::Decode,
+        Self::Compute,
+        Self::Vram,
+        Self::Shared,
+        Self::Paged,
+    ];
 
     fn natural_desc(self) -> bool {
         !matches!(self, Self::Pid | Self::Name)
@@ -138,17 +122,13 @@ pub(in crate::ui) fn sorted_gpu<'a>(
     let f = filter.to_lowercase();
     let mut v: Vec<&GpuProc> = list
         .iter()
-        .filter(|p| f.is_empty() || p.name.to_lowercase().contains(&f) || p.pid.to_string() == f)
+        .filter(|p| matches_filter(&p.name, p.pid, &f))
         .collect();
     let desc = sort.natural_desc() != reverse;
     v.sort_by(|a, b| {
         let o = match sort {
             GpuSort::Pid => a.pid.cmp(&b.pid),
-            GpuSort::Name => a
-                .name
-                .bytes()
-                .map(|c| c.to_ascii_lowercase())
-                .cmp(b.name.bytes().map(|c| c.to_ascii_lowercase())),
+            GpuSort::Name => cmp_name_ascii(&a.name, &b.name),
             s => s.key(a).total_cmp(&s.key(b)),
         };
         let o = if desc { o.reverse() } else { o };
@@ -171,21 +151,23 @@ pub(super) fn draw_gpu_tab(frame: &mut Frame<'_>, area: Rect, st: &mut State) {
     } else {
         "gpu processes".to_string()
     };
-    let title = gpu
-        .and_then(|g| g.name.as_ref().ok())
-        .map_or_else(|| head.clone(), |name| format!("{head} · {name}"));
+    let gpu_name = gpu.and_then(|g| g.name.as_ref().ok()).map(String::as_str);
     let Some(Ok(list)) = &st.gpu_procs else {
-        empty_box(frame, area, &title, st.gpu_procs.as_ref());
+        empty_box_block(
+            frame,
+            area,
+            boxed_subject(&head, gpu_name, ""),
+            st.gpu_procs.as_ref(),
+        );
         return;
     };
     let rows = sorted_gpu(list, st.gpu_table.sort, st.gpu_table.reverse, &st.filter);
-    let desc = st.gpu_table.desc();
     let right = if !st.filter.is_empty() || st.is_filtering() {
         filter_header(rows.len(), list.len(), &st.filter, st.is_filtering())
     } else {
         tr(&format!("{} processes", list.len())).into_owned()
     };
-    let block = boxed_ready(&title, &right);
+    let block = boxed_subject(&head, gpu_name, &right);
     let inner = block.inner(area);
     frame.render_widget(block, area);
     // VRAM, adapter, folga, cabeçalho, 1 linha, divisória e 2 de detalhe.
@@ -204,7 +186,7 @@ pub(super) fn draw_gpu_tab(frame: &mut Frame<'_>, area: Rect, st: &mut State) {
     let r0 = Rect::new(inner.x, inner.y, inner.width, 1);
     let fast_gpu_err = st.fast.as_ref().and_then(|f| f.gpus.as_ref().err());
     match (vram, gpu, fast_gpu_err) {
-        (Some(Ok(b)), Some(g), _) => vram_bar(frame, r0, 0, "VRAM  ", b, game, &g.dedicated, 0),
+        (Some(Ok(b)), Some(g), _) => vram_bar(frame, r0, "VRAM  ", (b, game), &g.dedicated, 0),
         (Some(Err(e)), _, _) | (_, _, Some(e)) => {
             note(frame, r0, label("VRAM "));
             note(
@@ -243,7 +225,7 @@ pub(super) fn draw_gpu_tab(frame: &mut Frame<'_>, area: Rect, st: &mut State) {
             bar_sep(),
             label("other engine "),
             metric(&g.other_engine, |(t, v)| {
-                format!("{} {v}%", super::engine_label(t))
+                format!("{} {v}%", tr(&super::engine_label(t)))
             }),
         ]);
         head_lines.extend(super::wrap(spans, inner.width, 0, 9));
@@ -276,51 +258,36 @@ pub(super) fn draw_gpu_tab(frame: &mut Frame<'_>, area: Rect, st: &mut State) {
     let head_h = 1 + head_count;
     let detail_h = (detail.len() as u16).clamp(2, inner.height.saturating_sub(head_h + 3).max(2));
     let table_h = inner.height.saturating_sub(head_h + 1 + detail_h);
-    let widths = fit(&GPU_COLS, inner.width);
-    put(
-        frame,
-        Paragraph::new(header(
-            &GPU_COLS,
-            &widths,
-            Some((st.gpu_table.sort.index(), desc)),
-        )),
-        Rect::new(inner.x, table_y, inner.width, 1),
-        inner,
-    );
-    let body_h = usize::from(table_h.saturating_sub(1));
-    let (sel, offset) = st.gpu_table.cursor.resolve(&pids, body_h);
-    st.hits.list = Some(super::ListHit {
-        header_y: table_y,
-        cols: col_ranges(inner.x, &widths),
-        body: Rect::new(inner.x, table_y + 1, inner.width, body_h as u16),
-        offset,
-        len: rows.len(),
-    });
     let procs: HashMap<u32, &Proc> = match &st.procs {
         Some(Ok(l)) => l.iter().map(|p| (p.pid, p)).collect(),
         _ => HashMap::new(),
     };
     let e = |v: Option<f64>| v.map_or_else(|| dim("-".into()), pct_cell);
-    for (i, p) in rows.iter().enumerate().skip(offset).take(body_h) {
-        let name_style = if Some(p.pid) == game {
-            Style::new().fg(th().game).add_modifier(Modifier::BOLD)
+    let b = |v: u64| {
+        if v == 0 {
+            dim("0".into())
         } else {
-            Style::new().fg(th().text)
-        };
-        let cpu_ram = procs.get(&p.pid).map_or_else(
-            || dim("-".into()),
-            |r| plain(format!("{}% · {}", num(r.cpu, 1), bytes(r.mem))),
-        );
-        let b = |v: u64| {
-            if v == 0 {
-                dim("0".into())
+            plain(bytes(v))
+        }
+    };
+    render_table(
+        frame,
+        Rect::new(inner.x, table_y, inner.width, table_h),
+        &mut st.gpu_table,
+        &mut st.hits.list,
+        &GPU_COLS,
+        &rows,
+        |p| p.pid,
+        |p| {
+            let name_style = if Some(p.pid) == game {
+                Style::new().fg(th().game).add_modifier(Modifier::BOLD)
             } else {
-                plain(bytes(v))
-            }
-        };
-        let mut line = row(
-            &GPU_COLS,
-            &widths,
+                Style::new().fg(th().text)
+            };
+            let cpu_ram = procs.get(&p.pid).map_or_else(
+                || dim("-".into()),
+                |r| plain(format!("{}% · {}", num(r.cpu, 1), bytes(r.mem))),
+            );
             vec![
                 dim(p.pid.to_string()),
                 (printable(&p.name), name_style),
@@ -336,24 +303,9 @@ pub(super) fn draw_gpu_tab(frame: &mut Frame<'_>, area: Rect, st: &mut State) {
                 b(p.non_local),
                 b(p.paged()),
                 cpu_ram,
-            ],
-        );
-        if Some(i) == sel {
-            // Fundo e negrito; em NO_COLOR/mono usa REVERSED para não colidir com o negrito do jogo.
-            let mut style = Style::new().bg(th().selected).add_modifier(Modifier::BOLD);
-            if crate::ui::theme::no_color() || th().name == "mono" {
-                style = style.add_modifier(Modifier::REVERSED);
-            }
-            line = line.style(style);
-        }
-        let y = table_y + 1 + (i - offset) as u16;
-        put(
-            frame,
-            Paragraph::new(line),
-            Rect::new(inner.x, y, inner.width, 1),
-            inner,
-        );
-    }
+            ]
+        },
+    );
     let detail_y = inner.y + inner.height - detail_h;
     for (k, l) in detail.into_iter().take(usize::from(detail_h)).enumerate() {
         put(
@@ -380,15 +332,14 @@ pub(super) fn draw_gpu_tab(frame: &mut Frame<'_>, area: Rect, st: &mut State) {
 fn gpu_detail(st: &State, sel: Option<&GpuProc>, width: u16) -> Vec<Line<'static>> {
     let mut out = Vec::new();
     if let Some(p) = sel {
-        let mut l1 = vec![
-            raw_text(format!("{} ({})", printable(&p.name), p.pid)).add_modifier(Modifier::BOLD),
-        ];
+        let mut l1 =
+            vec![text(format!("{} ({})", printable(&p.name), p.pid)).add_modifier(Modifier::BOLD)];
         l1.push(label("  engines"));
         match &p.engines {
             Ok(list) if list.iter().any(|(_, v)| *v >= 0.05) => {
                 for (i, (k, v)) in list.iter().filter(|(_, v)| *v >= 0.05).enumerate() {
                     let sepr = if i == 0 { " " } else { " · " };
-                    l1.push(raw_text(format!("{sepr}{} {}%", printable(k), num(*v, 1))));
+                    l1.push(text(format!("{sepr}{} {}%", printable(k), num(*v, 1))));
                 }
             }
             Ok(_) => l1.push(label(" idle")),

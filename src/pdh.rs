@@ -125,10 +125,7 @@ unsafe fn decode_pcwstr_into(p: PWSTR, out: &mut String) {
     }
 }
 
-/// Consulta PDH com os seus contadores. Os handles dos contadores ficam só aqui dentro (o
-/// `PdhCloseQuery` do `Drop` os libera), então nenhum sobrevive à consulta. Não é `Sync`
-/// (`RefCell`): cada thread de coleta tem as suas.
-pub struct Query {
+struct OpenQuery {
     /// Identidade única (um `Counter` de outra consulta é recusado, não lido no lugar errado).
     id: u64,
     handle: PDH_HQUERY,
@@ -142,7 +139,17 @@ pub struct Query {
 
 // SAFETY: os handles do PDH podem ser usados de outra thread, desde que não simultaneamente; a
 // consulta não é `Sync`, então só uma thread a usa por vez.
-unsafe impl Send for Query {}
+unsafe impl Send for OpenQuery {}
+
+/// Consulta PDH com os seus contadores. Os handles dos contadores ficam só aqui dentro (o
+/// `PdhCloseQuery` do `Drop` os libera), então nenhum sobrevive à consulta. Não é `Sync`
+/// (`RefCell`): cada thread de coleta tem as suas.
+///
+/// Absorve a eventual falha de abertura (`PdhOpenQueryW`) para que os chamadores armazenem
+/// `Query` diretamente e recebam o erro ao adicionar contadores, coletar ou ler.
+pub struct Query {
+    inner: Result<OpenQuery, PdhError>,
+}
 
 /// Contador: identidade da `Query` e índice dentro dela.
 #[derive(Clone, Copy, Debug)]
@@ -150,22 +157,8 @@ pub struct Counter(u64, usize);
 
 static NEXT_QUERY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
-impl Query {
-    pub fn open() -> Result<Self, PdhError> {
-        let mut h = PDH_HQUERY::default();
-        // SAFETY: fonte nula = dados ao vivo; `h` recebe o handle.
-        check(unsafe { PdhOpenQueryW(PCWSTR::null(), 0, &raw mut h) })?;
-        Ok(Self {
-            id: NEXT_QUERY.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
-            handle: h,
-            counters: RefCell::new(Vec::new()),
-            buf: RefCell::new(Vec::new()),
-            name_buf: RefCell::new(String::new()),
-        })
-    }
-
-    /// Adiciona um contador pelo caminho em inglês (ex.: `\Processor Information(*)\% Processor Time`).
-    pub fn add(&self, path: &str) -> Result<Counter, PdhError> {
+impl OpenQuery {
+    fn add(&self, path: &str) -> Result<Counter, PdhError> {
         let w = wide(path);
         let mut c = PDH_HCOUNTER::default();
         // SAFETY: consulta aberta; caminho terminado em zero; `c` recebe o handle.
@@ -187,13 +180,13 @@ impl Query {
             .ok_or_else(|| PdhError::other("PDH counter index out of range"))
     }
 
-    pub fn collect(&self) -> Result<(), PdhError> {
+    fn collect(&self) -> Result<(), PdhError> {
         // SAFETY: consulta aberta.
         check(unsafe { PdhCollectQueryData(self.handle) })
     }
 }
 
-impl Drop for Query {
+impl Drop for OpenQuery {
     fn drop(&mut self) {
         // SAFETY: handle aberto em `open`; fecha também os contadores.
         unsafe { PdhCloseQuery(self.handle) };
@@ -201,10 +194,37 @@ impl Drop for Query {
 }
 
 impl Query {
+    pub fn open() -> Self {
+        let mut h = PDH_HQUERY::default();
+        // SAFETY: fonte nula = dados ao vivo; `h` recebe o handle.
+        let inner =
+            check(unsafe { PdhOpenQueryW(PCWSTR::null(), 0, &raw mut h) }).map(|()| OpenQuery {
+                id: NEXT_QUERY.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+                handle: h,
+                counters: RefCell::new(Vec::new()),
+                buf: RefCell::new(Vec::new()),
+                name_buf: RefCell::new(String::new()),
+            });
+        Self { inner }
+    }
+
+    fn open_ref(&self) -> Result<&OpenQuery, PdhError> {
+        self.inner.as_ref().map_err(Clone::clone)
+    }
+
+    /// Adiciona um contador pelo caminho em inglês (ex.: `\Processor Information(*)\% Processor Time`).
+    pub fn add(&self, path: &str) -> Slot {
+        self.open_ref()?.add(path)
+    }
+
+    pub fn collect(&self) -> Result<(), PdhError> {
+        self.open_ref()?.collect()
+    }
+
     /// Valor de um contador de instância única.
     #[cfg(test)]
-    pub fn value(&self, c: Counter) -> Result<f64, PdhError> {
-        let h = self.counter(c)?;
+    pub fn value(&self, slot: &Slot) -> Result<f64, PdhError> {
+        let h = self.open_ref()?.counter(slot.clone()?)?;
         let mut v = PDH_FMT_COUNTERVALUE::default();
         // SAFETY: contador de uma consulta aberta; `v` local.
         check(unsafe { PdhGetFormattedCounterValue(h, FMT, None, &raw mut v) })?;
@@ -214,24 +234,31 @@ impl Query {
     /// Valores de um contador com curinga (`(*)`): `(instância, valor)`, na ordem do PDH.
     /// Instâncias sem dado válido nesta coleta ficam de fora.
     #[cfg(test)]
-    pub fn array(&self, c: Counter) -> Result<Vec<(String, f64)>, PdhError> {
+    pub fn array(&self, slot: &Slot) -> Result<Vec<(String, f64)>, PdhError> {
         let mut out = Vec::new();
-        self.for_each_array(c, |name, v| out.push((name.to_string(), v)))?;
+        self.for_each_array(slot, |name, v| out.push((name.to_string(), v)))?;
         Ok(out)
     }
 
     /// Percorre as instâncias válidas de um contador com curinga (`(*)`) sem alocar `String`
     /// por item (reaproveita um buffer UTF-8 interno).
-    pub fn for_each_array(&self, c: Counter, f: impl FnMut(&str, f64)) -> Result<(), PdhError> {
-        self.for_each_array_with(c, false, f)
+    pub fn for_each_array(&self, slot: &Slot, f: impl FnMut(&str, f64)) -> Result<(), PdhError> {
+        self.open_ref()?
+            .for_each_array_with(slot.clone()?, false, f)
     }
 
     /// Como `for_each_array`, mas instâncias sem dado válido nesta coleta chegam com `f64::NAN`
     /// (preserva o alinhamento posicional de todas as instâncias).
-    pub fn for_each_array_all(&self, c: Counter, f: impl FnMut(&str, f64)) -> Result<(), PdhError> {
-        self.for_each_array_with(c, true, f)
+    pub fn for_each_array_all(
+        &self,
+        slot: &Slot,
+        f: impl FnMut(&str, f64),
+    ) -> Result<(), PdhError> {
+        self.open_ref()?.for_each_array_with(slot.clone()?, true, f)
     }
+}
 
+impl OpenQuery {
     fn for_each_array_with(
         &self,
         c: Counter,
@@ -307,46 +334,8 @@ fn valid(v: &PDH_FMT_COUNTERVALUE) -> Result<f64, PdhError> {
     }
 }
 
-/// Contador opcional: guarda o erro de `add` para mostrar como causa.
+/// Contador opcional: guarda o erro de abertura/adição para mostrar como causa.
 pub type Slot = Result<Counter, PdhError>;
-
-/// Lê um contador simples guardado em `Slot`.
-#[cfg(test)]
-pub fn read(q: &Result<Query, PdhError>, slot: &Slot) -> Result<f64, PdhError> {
-    q.as_ref().map_err(Clone::clone)?.value(slot.clone()?)
-}
-
-/// Lê um contador com curinga guardado em `Slot`.
-#[cfg(test)]
-pub fn read_array(
-    q: &Result<Query, PdhError>,
-    slot: &Slot,
-) -> Result<Vec<(String, f64)>, PdhError> {
-    q.as_ref().map_err(Clone::clone)?.array(slot.clone()?)
-}
-
-/// Percorre as instâncias válidas de um contador com curinga guardado em `Slot` sem alocar
-/// `String` por item.
-pub fn for_each_array(
-    q: &Result<Query, PdhError>,
-    slot: &Slot,
-    f: impl FnMut(&str, f64),
-) -> Result<(), PdhError> {
-    q.as_ref()
-        .map_err(Clone::clone)?
-        .for_each_array(slot.clone()?, f)
-}
-
-/// Como `for_each_array`, entregando `f64::NAN` para instâncias sem dado válido.
-pub fn for_each_array_all(
-    q: &Result<Query, PdhError>,
-    slot: &Slot,
-    f: impl FnMut(&str, f64),
-) -> Result<(), PdhError> {
-    q.as_ref()
-        .map_err(Clone::clone)?
-        .for_each_array_all(slot.clone()?, f)
-}
 
 #[cfg(test)]
 mod tests {
@@ -355,23 +344,22 @@ mod tests {
     #[test]
     fn contador_ingles_e_curinga() {
         let q = Query::open();
-        let qq = q.as_ref().expect("abrir consulta");
-        let total = qq.add(r"\Processor Information(_Total)\% Processor Time");
-        let per = qq.add(r"\Processor Information(*)\% Processor Time");
-        let bad = qq.add(r"\Objeto Inexistente\Contador");
+        let total = q.add(r"\Processor Information(_Total)\% Processor Time");
+        let per = q.add(r"\Processor Information(*)\% Processor Time");
+        let bad = q.add(r"\Objeto Inexistente\Contador");
         assert!(bad.is_err());
-        qq.collect().expect("1ª coleta");
+        q.collect().expect("1ª coleta");
         std::thread::sleep(std::time::Duration::from_millis(200));
-        qq.collect().expect("2ª coleta");
-        let v = read(&q, &total).expect("valor total");
+        q.collect().expect("2ª coleta");
+        let v = q.value(&total).expect("valor total");
         assert!(v >= 0.0, "{v}");
         // Contador de outra consulta: erro, nunca um handle inválido.
-        let other = Query::open().expect("outra consulta");
-        assert!(other.value(total.expect("contador")).is_err());
-        let a = read_array(&q, &per).expect("valores por processador");
+        let other = Query::open();
+        assert!(other.value(&total).is_err());
+        let a = q.array(&per).expect("valores por processador");
         assert!(a.iter().any(|(n, _)| n == "_Total"), "{a:?}");
         let mut saw_total = false;
-        for_each_array(&q, &per, |name, _| {
+        q.for_each_array(&per, |name, _| {
             if name == "_Total" {
                 saw_total = true;
             }

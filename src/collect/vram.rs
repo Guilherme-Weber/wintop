@@ -17,8 +17,9 @@ use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
 
-use crate::model::{Metric, VramBreakdown, VramKind, VramProc, fail};
-use crate::pdh::{self, PdhError, Query, Slot};
+use super::gpu_engine::Engines;
+use crate::model::{GpuProc, Metric, Missing, VramBreakdown, VramKind, VramProc, fail};
+use crate::pdh::{Query, Slot};
 use crate::win::{from_wide, own, starts_with_ignore_ascii_case};
 
 const BROWSERS: &[&str] = &[
@@ -148,13 +149,60 @@ pub(super) fn breakdown(
 }
 
 /// VRAM de um processo em bytes: local, não local (spill para a RAM) e confirmada.
-pub(super) type ProcMem = (u64, u64, u64);
+type ProcMem = (u64, u64, u64);
+
+/// Resultado completo da memória de um adaptador (dedicada, compartilhada e processos da aba GPU).
+pub(super) struct AdapterMemory {
+    pub dedicated: Metric<VramBreakdown>,
+    pub shared: Metric<VramBreakdown>,
+    pub procs: Option<Metric<Vec<GpuProc>>>,
+    pub lost_adapter: bool,
+}
+
+/// Junta a VRAM por processo e as engines: um processo entra se tem VRAM ou engine em uso.
+fn gpu_procs(
+    mem: &HashMap<u32, ProcMem>,
+    engines: Result<&Engines, &Missing>,
+    names: &HashMap<u32, String>,
+) -> Vec<GpuProc> {
+    let mut pids: Vec<u32> = mem.keys().copied().collect();
+    if let Ok(e) = engines {
+        pids.extend(e.keys().copied());
+    }
+    pids.sort_unstable();
+    pids.dedup();
+    pids.into_iter()
+        .map(|pid| {
+            let (local, non_local, committed) = mem.get(&pid).copied().unwrap_or_default();
+            GpuProc {
+                pid,
+                name: names
+                    .get(&pid)
+                    .cloned()
+                    .unwrap_or_else(|| format!("pid {pid}")),
+                local,
+                non_local,
+                committed,
+                engines: match engines {
+                    Ok(e) => Ok(e.get(&pid).cloned().unwrap_or_default()),
+                    Err(err) => Err(err.clone()),
+                },
+            }
+        })
+        .filter(|p| {
+            p.local + p.non_local + p.committed > 0
+                || p.engines
+                    .as_ref()
+                    .is_ok_and(|e| e.iter().any(|(_, v)| *v > 0.0))
+        })
+        .collect()
+}
 
 /// Coletor (thread lenta): uma consulta PDH com o uso dedicado e compartilhado por processo e do
 /// adaptador. A não local e a confirmada só são lidas com a aba GPU visível (mesmo objeto PDH da
 /// local: a coleta custa o mesmo).
 pub(super) struct VramCollector {
-    query: Result<Query, PdhError>,
+    query: Query,
     local: Slot,
     shared: Slot,
     non_local: Slot,
@@ -162,28 +210,24 @@ pub(super) struct VramCollector {
     adapter: Slot,
     adapter_shared: Slot,
     /// PID → nome, relido pelo Toolhelp só quando aparece um PID desconhecido com VRAM.
-    pub(super) names: HashMap<u32, String>,
+    names: HashMap<u32, String>,
     /// PIDs que o último snapshot não achou (processo que já saiu, instância do PDH atrasada):
     /// não disparam um snapshot novo a cada ciclo.
     unnamed: std::collections::HashSet<u32>,
-    /// PIDs pedidos neste ciclo (todas as GPUs): o resto sai do cache no próximo `collect`, e
-    /// um PID que some e volta (possivelmente outro processo) é relido.
+    /// PIDs pedidos neste ciclo (todas as GPUs): o resto sai do cache no próximo `begin_cycle`,
+    /// e um PID que some e volta (possivelmente outro processo) é relido.
     seen: std::collections::HashSet<u32>,
 }
 
 impl VramCollector {
     pub(super) fn new() -> Self {
         let query = Query::open();
-        let add = |p: &str| match &query {
-            Ok(q) => q.add(p),
-            Err(e) => Err(e.clone()),
-        };
-        let local = add(r"\GPU Process Memory(*)\Local Usage");
-        let shared = add(r"\GPU Process Memory(*)\Shared Usage");
-        let non_local = add(r"\GPU Process Memory(*)\Non Local Usage");
-        let committed = add(r"\GPU Process Memory(*)\Total Committed");
-        let adapter = add(r"\GPU Adapter Memory(*)\Dedicated Usage");
-        let adapter_shared = add(r"\GPU Adapter Memory(*)\Shared Usage");
+        let local = query.add(r"\GPU Process Memory(*)\Local Usage");
+        let shared = query.add(r"\GPU Process Memory(*)\Shared Usage");
+        let non_local = query.add(r"\GPU Process Memory(*)\Non Local Usage");
+        let committed = query.add(r"\GPU Process Memory(*)\Total Committed");
+        let adapter = query.add(r"\GPU Adapter Memory(*)\Dedicated Usage");
+        let adapter_shared = query.add(r"\GPU Adapter Memory(*)\Shared Usage");
         Self {
             query,
             local,
@@ -201,22 +245,23 @@ impl VramCollector {
     /// Soma por PID de um contador de processo, só das instâncias do adaptador.
     fn per_process(&self, slot: &Slot, luid: &str) -> Result<HashMap<u32, u64>, String> {
         let mut out: HashMap<u32, u64> = HashMap::new();
-        pdh::for_each_array(&self.query, slot, |name, v| {
-            if let Some((pid, rest)) = parse_instance(name)
-                && starts_with_ignore_ascii_case(rest, luid)
-            {
-                // `as` satura (NaN = 0); a soma também, com valores corrompidos do PDH.
-                let e = out.entry(pid).or_default();
-                *e = e.saturating_add(v as u64);
-            }
-        })
-        .map_err(String::from)?;
+        self.query
+            .for_each_array(slot, |name, v| {
+                if let Some((pid, rest)) = parse_instance(name)
+                    && starts_with_ignore_ascii_case(rest, luid)
+                {
+                    // `as` satura (NaN = 0); a soma também, com valores corrompidos do PDH.
+                    let e = out.entry(pid).or_default();
+                    *e = e.saturating_add(v as u64);
+                }
+            })
+            .map_err(String::from)?;
         Ok(out)
     }
 
     /// Cache de nomes para os PIDs dados: relê o Toolhelp se algum é novo, e guarda só esses
     /// (um PID que sai do conjunto e volta, possivelmente outro processo, é relido).
-    pub(super) fn refresh_names(&mut self, pids: impl Iterator<Item = u32>) {
+    fn refresh_names(&mut self, pids: impl Iterator<Item = u32>) {
         let pids: Vec<u32> = pids.collect();
         self.seen.extend(&pids);
         let new: Vec<u32> = pids
@@ -239,9 +284,9 @@ impl VramCollector {
         }
     }
 
-    /// VRAM local, não local e confirmada por PID (aba GPU), da coleta feita pelo `read`.
+    /// VRAM local, não local e confirmada por PID (aba GPU), da coleta feita pelo `begin_cycle`.
     /// Quando `local` já foi lido no `breakdown`, reaproveita sem reler o contador PDH.
-    pub(super) fn per_process_detail(
+    fn per_process_detail(
         &self,
         luid: &str,
         local: Option<&[VramProc]>,
@@ -267,37 +312,63 @@ impl VramCollector {
 
     /// Coleta a consulta (uma vez por ciclo, antes das leituras de cada GPU) e esquece os nomes
     /// de PIDs que não apareceram no ciclo anterior.
-    pub(super) fn collect(&mut self) -> Result<(), String> {
+    pub(super) fn begin_cycle(&mut self) -> Result<(), String> {
         let seen = std::mem::take(&mut self.seen);
         self.names.retain(|p, _| seen.contains(p));
         self.unnamed.retain(|p| seen.contains(p));
-        match &self.query {
-            Ok(q) => q.collect().map_err(String::from),
-            Err(e) => Err(e.to_string()),
+        self.query.collect().map_err(String::from)
+    }
+
+    /// Lê VRAM dedicada, compartilhada e (com a aba GPU visível) a lista de processos de um
+    /// adaptador, informando explicitamente se a instância PDH do LUID sumiu.
+    pub(super) fn read_adapter(
+        &mut self,
+        adapter: &Metric<(String, u64)>,
+        total: Metric<u64>,
+        collected: &Result<(), String>,
+        engines: Option<Result<&Engines, &Missing>>,
+        external_names: Option<&HashMap<u32, String>>,
+    ) -> AdapterMemory {
+        let (dedicated, lost_ded) = match (adapter, total, collected) {
+            (Ok((l, _)), Ok(t), Ok(())) => self.read_kind(false, l, t, external_names),
+            (Err(e), _, _) => (Err(e.clone()), false),
+            (_, Err(e), _) => (Err(e), false),
+            (_, _, Err(e)) => (fail(e.clone()), false),
+        };
+        let (shared, lost_shr) = match (adapter, collected) {
+            (Ok((l, shared_total)), Ok(())) => {
+                self.read_kind(true, l, *shared_total, external_names)
+            }
+            (Err(e), _) => (Err(e.clone()), false),
+            (_, Err(e)) => (fail(e.clone()), false),
+        };
+        let procs = engines.map(|eng| {
+            let (l, _) = adapter.clone()?;
+            // LUID trocado (reset): a lista vazia esconderia a causa.
+            if lost_ded {
+                return fail(super::gpu::NO_PDH_INSTANCE);
+            }
+            collected.clone().or_else(fail)?;
+            let local = dedicated.as_ref().ok().map(|b| b.processes.as_slice());
+            let mem = self.per_process_detail(&l, local).or_else(fail)?;
+            if external_names.is_none() {
+                // Sem a lista de processos: o cache cobre os PIDs desta lista.
+                let engine_pids: Vec<u32> = eng.map_or_default(|e| e.keys().copied().collect());
+                self.refresh_names(mem.keys().copied().chain(engine_pids));
+            }
+            let list = gpu_procs(&mem, eng, external_names.unwrap_or(&self.names));
+            // Engines em falha e nenhum processo com VRAM: a lista vazia esconderia a causa.
+            match eng {
+                Err(e) if list.is_empty() => Err(e.clone()),
+                _ => Ok(list),
+            }
+        });
+        AdapterMemory {
+            dedicated,
+            shared,
+            procs,
+            lost_adapter: lost_ded || lost_shr,
         }
-    }
-
-    /// `luid`: prefixo `luid_0x..._0x..._phys_` do adaptador; `total`: VRAM total (NVML/DXGI);
-    /// `names`: PID → nome da lista de processos, quando a aba a coletou (senão, o cache).
-    /// Chamar depois de `collect`.
-    pub(super) fn read(
-        &mut self,
-        luid: &str,
-        total: u64,
-        names: Option<&HashMap<u32, String>>,
-    ) -> Metric<VramBreakdown> {
-        self.read_kind(false, luid, total, names)
-    }
-
-    /// Memória compartilhada da GPU por categoria (`Shared Usage` por processo e por adaptador).
-    /// Chamar depois de `collect`.
-    pub(super) fn read_shared(
-        &mut self,
-        luid: &str,
-        total: u64,
-        names: Option<&HashMap<u32, String>>,
-    ) -> Metric<VramBreakdown> {
-        self.read_kind(true, luid, total, names)
     }
 
     fn read_kind(
@@ -306,9 +377,12 @@ impl VramCollector {
         luid: &str,
         total: u64,
         names: Option<&HashMap<u32, String>>,
-    ) -> Metric<VramBreakdown> {
+    ) -> (Metric<VramBreakdown>, bool) {
         let proc_slot = if is_shared { &self.shared } else { &self.local };
-        let per_process = self.per_process(proc_slot, luid).or_else(fail)?;
+        let per_process = match self.per_process(proc_slot, luid) {
+            Ok(p) => p,
+            Err(e) => return (fail(e), false),
+        };
         if names.is_none() {
             // Só os PIDs que de fato usam memória (os de 0 bytes nem aparecem na barra).
             let using: Vec<u32> = per_process
@@ -326,18 +400,19 @@ impl VramCollector {
         };
         let mut hit = false;
         let mut adapter_used = 0u64;
-        pdh::for_each_array(&self.query, adapter_slot, |name, v| {
+        if let Err(e) = self.query.for_each_array(adapter_slot, |name, v| {
             if starts_with_ignore_ascii_case(name, luid) {
                 hit = true;
                 adapter_used = adapter_used.saturating_add(v as u64);
             }
-        })
-        .or_else(fail)?;
+        }) {
+            return (fail(e), false);
+        }
         if !hit {
-            return fail(super::gpu::NO_PDH_INSTANCE);
+            return (fail(super::gpu::NO_PDH_INSTANCE), true);
         }
         let list: Vec<(u32, u64)> = per_process.into_iter().collect();
-        Ok(breakdown(&list, adapter_used, total, names))
+        (Ok(breakdown(&list, adapter_used, total, names)), false)
     }
 }
 
@@ -422,5 +497,33 @@ mod tests {
         assert_eq!(get(VramKind::Free), Some(9000));
         assert_eq!(b.processes.first().map(|p| p.pid), Some(103));
         assert_eq!(b.processes.len(), 3); // o de 0 bytes fica de fora
+    }
+
+    #[test]
+    fn juncoes_de_processos_na_gpu() {
+        let mem = HashMap::from([
+            (10, (500, 100, 700)),
+            (20, (0, 0, 0)), // ocioso sem VRAM nem engine
+        ]);
+        let eng = Engines::from([
+            (10, vec![("3D".to_string(), 40.0)]),
+            (30, vec![("Copy".to_string(), 5.0)]), // só engine, sem VRAM
+            (40, vec![("3D".to_string(), 0.0)]),   // ocioso, fica de fora
+        ]);
+        let names = HashMap::from([(10, "game.exe".to_string())]);
+        let list = gpu_procs(&mem, Ok(&eng), &names);
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].pid, 10);
+        assert_eq!(list[0].name, "game.exe");
+        assert_eq!(list[0].paged(), 100);
+        assert_eq!(list[1].pid, 30);
+        assert_eq!(list[1].name, "pid 30");
+        assert_eq!(list[1].engines, Ok(vec![("Copy".to_string(), 5.0)]));
+
+        // Engines em falha preservam quem tem VRAM (não esconde a memória).
+        let err = crate::model::neutral::<()>("waiting").unwrap_err();
+        let partial = gpu_procs(&mem, Err(&err), &names);
+        assert_eq!(partial.len(), 1);
+        assert_eq!(partial[0].engines, Err(err));
     }
 }

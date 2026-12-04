@@ -15,7 +15,7 @@ use windows::Win32::System::Threading::{
 };
 
 use crate::model::{Counts, Cpu, Metric, Topology, fail};
-use crate::pdh::{self, PdhError, Query, Slot};
+use crate::pdh::{PdhError, Query, Slot};
 use crate::win::filetime;
 
 /// Quantas coletas seguidas toleram um erro transitório de cálculo do PDH (`0x800007D6..D8`,
@@ -23,41 +23,151 @@ use crate::win::filetime;
 /// válida antes de exibir falha real.
 const TRANSIENT_LIMIT: u8 = 3;
 
+/// Um lógico para prender a thread (`SetThreadGroupAffinity`): grupo e máscara de um bit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Pin {
+    pub group: u16,
+    pub mask: u64,
+}
+
+/// Topologia da CPU e lógicos representativos por núcleo e por pacote.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct CpuTopologyInfo {
+    pub topology: Topology,
+    pub core_pins: Vec<Pin>,
+    pub package_pins: Vec<Pin>,
+}
+
+/// Contador `\Processor Information(*)` com estado de suavização para NaN e erros transitórios.
+struct CpuCounter {
+    name: &'static str,
+    slot: Slot,
+    max: f64,
+    last_per: Vec<f64>,
+    last_total: Option<f64>,
+    streak: u8,
+}
+
+impl CpuCounter {
+    fn new(name: &'static str, slot: Slot, max: f64) -> Self {
+        Self {
+            name,
+            slot,
+            max,
+            last_per: Vec::new(),
+            last_total: None,
+            streak: 0,
+        }
+    }
+
+    fn read(
+        &mut self,
+        query: &Query,
+        sampled: &Result<(), PdhError>,
+    ) -> (Metric<f64>, Metric<Vec<f64>>) {
+        let raw = match sampled {
+            Err(e) => Err(e.clone()),
+            Ok(()) => read_cpu_array(query, &self.slot),
+        };
+        self.resolve(raw)
+    }
+
+    /// Extrai `(_Total, por_lógico)` de uma leitura de contador por processador do PDH.
+    ///
+    /// Em erros transitórios de cálculo diferencial do PDH (`0x800007D6..D8`, ex.: ajuste de
+    /// relógio ou delta negativo numa amostra isolada), repete a última leitura válida por até
+    /// `TRANSIENT_LIMIT` coletas seguidas (registrando em `debug.log`) antes de expor a falha. Se
+    /// só `_Total` vier `NaN` numa coleta com lógicos válidos, calcula a média dos lógicos.
+    fn resolve(&mut self, raw: Result<CpuArray, PdhError>) -> (Metric<f64>, Metric<Vec<f64>>) {
+        match raw {
+            Ok((total_raw, logical)) => {
+                self.streak = 0;
+                let per = per_logical_parsed(logical, self.max, &mut self.last_per)
+                    .map_or_else(|| fail("no instances"), Ok);
+                let total = match total_raw {
+                    Some(v) if v.is_finite() => {
+                        let clamped = v.clamp(0.0, self.max);
+                        self.last_total = Some(clamped);
+                        Ok(clamped)
+                    }
+                    // `_Total` veio com NaN mas os lógicos são válidos: usa a média (ou último).
+                    Some(_) => {
+                        let fallback = per
+                            .as_ref()
+                            .ok()
+                            .filter(|v| !v.is_empty())
+                            .map(|v| (v.iter().sum::<f64>() / v.len() as f64).clamp(0.0, self.max))
+                            .or(self.last_total);
+                        if let Some(v) = fallback {
+                            crate::debug::log(
+                                "cpu",
+                                &format!("PDH returned NaN for {} _Total; using {v:.1}", self.name),
+                            );
+                            self.last_total = Some(v);
+                            Ok(v)
+                        } else {
+                            fail("no _Total instance")
+                        }
+                    }
+                    None => fail("no _Total instance"),
+                };
+                (total, per)
+            }
+            Err(e) => {
+                if e.is_transient_calc()
+                    && !self.last_per.is_empty()
+                    && self.streak < TRANSIENT_LIMIT
+                {
+                    self.streak += 1;
+                    crate::debug::log(
+                        "cpu",
+                        &format!(
+                            "PDH transient error ({e}) on {}; kept last sample ({}/{TRANSIENT_LIMIT})",
+                            self.name, self.streak
+                        ),
+                    );
+                    let total = self.last_total.map_or_else(|| fail(e.message.clone()), Ok);
+                    return (total, Ok(self.last_per.clone()));
+                }
+                (fail(e.message.clone()), fail(e.message))
+            }
+        }
+    }
+}
+
 pub struct CpuCollector {
-    query: Result<Query, PdhError>,
-    per: Slot,
-    per_kernel: Slot,
-    perf: Slot,
+    query: Query,
+    per: CpuCounter,
+    per_kernel: CpuCounter,
+    perf: CpuCounter,
     name: Metric<String>,
     topology: Metric<Topology>,
     base_mhz: Metric<u32>,
     virtualization: Metric<bool>,
     /// Último (idle, kernel, user) de `GetSystemTimes`.
     times: Option<(u64, u64, u64)>,
-    /// Últimos valores válidos por lógico (uso, kernel, desempenho): um lógico sem dado válido
-    /// numa coleta repete o anterior, sem sumir da lista (sumir desalinharia as três listas e
-    /// recriaria a grade de gráficos).
-    last: [Vec<f64>; 3],
-    /// Últimos valores válidos de `_Total` (uso e desempenho) para absorver falhas transitórias
-    /// de cálculo do PDH (`0x800007D6..D8`) por até `TRANSIENT_LIMIT` coletas seguidas.
-    last_total: [Option<f64>; 2],
-    /// Coletas seguidas com erro transitório de cálculo do PDH em cada contador (`per`,
-    /// `per_kernel`, `perf`).
-    transient_streak: [u8; 3],
 }
 
 impl CpuCollector {
     pub fn new() -> Self {
         let query = Query::open();
-        let add = |p: &str| match &query {
-            Ok(q) => q.add(p),
-            Err(e) => Err(e.clone()),
-        };
-        let per = add(r"\Processor Information(*)\% Processor Time");
-        let per_kernel = add(r"\Processor Information(*)\% Privileged Time");
+        let per = CpuCounter::new(
+            "usage",
+            query.add(r"\Processor Information(*)\% Processor Time"),
+            100.0,
+        );
+        let per_kernel = CpuCounter::new(
+            "kernel",
+            query.add(r"\Processor Information(*)\% Privileged Time"),
+            100.0,
+        );
         // Todas as instâncias: o `_Total` dá a média e cada lógico o próprio clock.
-        let perf = add(r"\Processor Information(*)\% Processor Performance");
-        let topology = topology();
+        let perf = CpuCounter::new(
+            "perf",
+            query.add(r"\Processor Information(*)\% Processor Performance"),
+            PERF_MAX,
+        );
+        let topology = read_topology_info().map(|info| info.topology).or_else(fail);
         // Sem topologia, o número de lógicos vem do sistema (com 1, o buffer do
         // CallNtPowerInformation seria pequeno demais e a frequência cairia junto).
         let logical = topology.as_ref().map_or_else(
@@ -77,66 +187,26 @@ impl CpuCollector {
             base_mhz,
             virtualization: Ok(virt),
             times: None,
-            last: Default::default(),
-            last_total: [None, None],
-            transient_streak: [0; 3],
         }
     }
 
     /// `PdhCollectQueryData` desta consulta (chamado antes de `read`).
     pub fn sample(&mut self) -> Result<(), PdhError> {
-        match &self.query {
-            Ok(q) => q.collect(),
-            Err(e) => Err(e.clone()),
-        }
+        self.query.collect()
     }
 
     pub fn read(&mut self, perf_info: Result<&PERFORMANCE_INFORMATION, &String>) -> Cpu {
         let sampled = self.sample();
         // Um contador só: a instância `_Total` vem junto com as dos lógicos.
-        let array = match &sampled {
-            Err(e) => Err(e.clone()),
-            Ok(()) => read_cpu_array(&self.query, &self.per),
-        };
-        let (usage, per_logical) = resolve_cpu_parsed(
-            "usage",
-            array,
-            100.0,
-            &mut self.last[0],
-            &mut self.last_total[0],
-            &mut self.transient_streak[0],
-        );
-        // Antes de `per_logical` já está resolvido; agora o kernel por lógico.
-        let kernel_array = match &sampled {
-            Err(e) => Err(e.clone()),
-            Ok(()) => read_cpu_array(&self.query, &self.per_kernel),
-        };
-        let (_, kernel_per_logical) = resolve_cpu_parsed(
-            "kernel",
-            kernel_array,
-            100.0,
-            &mut self.last[1],
-            &mut None,
-            &mut self.transient_streak[1],
-        );
+        let (usage, per_logical) = self.per.read(&self.query, &sampled);
+        let (_, kernel_per_logical) = self.per_kernel.read(&self.query, &sampled);
         let kernel_per_logical = match (&per_logical, kernel_per_logical) {
             (Ok(u), Ok(k)) if u.len() != k.len() => fail("kernel instances differ from usage"),
             (_, k) => k,
         };
         // Clock efetivo = % Processor Performance × base (como o Task Manager); passa de 100%
         // com o turbo.
-        let perf_array = match &sampled {
-            Err(e) => Err(e.clone()),
-            Ok(()) => read_cpu_array(&self.query, &self.perf),
-        };
-        let (perf_total, perf_per_logical) = resolve_cpu_parsed(
-            "perf",
-            perf_array,
-            PERF_MAX,
-            &mut self.last[2],
-            &mut self.last_total[1],
-            &mut self.transient_streak[2],
-        );
+        let (perf_total, perf_per_logical) = self.perf.read(&self.query, &sampled);
         let to_mhz = |p: f64| -> Metric<f64> {
             self.base_mhz
                 .as_ref()
@@ -214,118 +284,27 @@ fn parse_logical(name: &str) -> Option<(u32, u32)> {
     Some((g.parse().ok()?, n.parse().ok()?))
 }
 
-/// Lê um contador `\Processor Information(*)` sem alocar `String` por instância.
-fn read_cpu_array(q: &Result<Query, PdhError>, slot: &Slot) -> Result<CpuArray, PdhError> {
-    let mut total = None;
-    let mut logical = Vec::new();
-    pdh::for_each_array_all(q, slot, |name, val| {
-        if name == "_Total" {
-            total.get_or_insert(val);
-        } else if let Some(key) = parse_logical(name) {
-            logical.push((key, val));
-        }
-    })?;
-    Ok((total, logical))
-}
-
-/// Extrai `(_Total, por_lógico)` de uma leitura de contador por processador do PDH.
-///
-/// Em erros transitórios de cálculo diferencial do PDH (`0x800007D6..D8`, ex.: ajuste de relógio
-/// ou delta negativo numa amostra isolada), repete a última leitura válida por até
-/// `TRANSIENT_LIMIT` coletas seguidas (registrando em `debug.log`) antes de expor a falha. Se só
-/// `_Total` vier `NaN` numa coleta com lógicos válidos, calcula a média dos lógicos.
-fn resolve_cpu_parsed(
+fn push_cpu_item(
     name: &str,
-    raw: Result<CpuArray, PdhError>,
-    max: f64,
-    last_per: &mut Vec<f64>,
-    last_total: &mut Option<f64>,
-    streak: &mut u8,
-) -> (Metric<f64>, Metric<Vec<f64>>) {
-    match raw {
-        Ok((total_raw, logical)) => {
-            *streak = 0;
-            let per =
-                per_logical_parsed(logical, max, last_per).map_or_else(|| fail("no instances"), Ok);
-            let total = match total_raw {
-                Some(v) if v.is_finite() => {
-                    let clamped = v.clamp(0.0, max);
-                    *last_total = Some(clamped);
-                    Ok(clamped)
-                }
-                // `_Total` veio com NaN mas os lógicos são válidos: usa a média deles (ou último).
-                Some(_) => {
-                    let fallback = per
-                        .as_ref()
-                        .ok()
-                        .filter(|v| !v.is_empty())
-                        .map(|v| (v.iter().sum::<f64>() / v.len() as f64).clamp(0.0, max))
-                        .or(*last_total);
-                    if let Some(v) = fallback {
-                        crate::debug::log(
-                            "cpu",
-                            &format!("PDH returned NaN for {name} _Total; using {v:.1}"),
-                        );
-                        *last_total = Some(v);
-                        Ok(v)
-                    } else {
-                        fail("no _Total instance")
-                    }
-                }
-                None => fail("no _Total instance"),
-            };
-            (total, per)
-        }
-        Err(e) => {
-            if e.is_transient_calc() && !last_per.is_empty() && *streak < TRANSIENT_LIMIT {
-                *streak += 1;
-                crate::debug::log(
-                    "cpu",
-                    &format!(
-                        "PDH transient error ({e}) on {name}; kept last sample ({}/{TRANSIENT_LIMIT})",
-                        *streak
-                    ),
-                );
-                let total = last_total.map_or_else(|| fail(e.message.clone()), Ok);
-                return (total, Ok(last_per.clone()));
-            }
-            (fail(e.message.clone()), fail(e.message))
-        }
+    val: f64,
+    total: &mut Option<f64>,
+    logical: &mut Vec<((u32, u32), f64)>,
+) {
+    if name == "_Total" {
+        total.get_or_insert(val);
+    } else if let Some(key) = parse_logical(name) {
+        logical.push((key, val));
     }
 }
 
-#[cfg(test)]
-fn resolve_cpu_array(
-    name: &str,
-    raw: Result<Vec<(String, f64)>, PdhError>,
-    max: f64,
-    last_per: &mut Vec<f64>,
-    last_total: &mut Option<f64>,
-    streak: &mut u8,
-) -> (Metric<f64>, Metric<Vec<f64>>) {
-    let parsed = raw.map(|items| {
-        let mut total = None;
-        let mut logical = Vec::new();
-        for (n, v) in items {
-            if n == "_Total" {
-                total.get_or_insert(v);
-            } else if let Some(key) = parse_logical(&n) {
-                logical.push((key, v));
-            }
-        }
-        (total, logical)
-    });
-    resolve_cpu_parsed(name, parsed, max, last_per, last_total, streak)
-}
-
-/// Uso por processador lógico, ordenado por (grupo, número); ignora as instâncias `_Total`.
-#[cfg(test)]
-fn per_logical(items: &[(String, f64)], last: &mut Vec<f64>) -> Option<Vec<f64>> {
-    let logical: Vec<((u32, u32), f64)> = items
-        .iter()
-        .filter_map(|(n, v)| Some((parse_logical(n)?, *v)))
-        .collect();
-    per_logical_parsed(logical, 100.0, last)
+/// Lê um contador `\Processor Information(*)` sem alocar `String` por instância.
+fn read_cpu_array(q: &Query, slot: &Slot) -> Result<CpuArray, PdhError> {
+    let mut total = None;
+    let mut logical = Vec::new();
+    q.for_each_array_all(slot, |name, val| {
+        push_cpu_item(name, val, &mut total, &mut logical);
+    })?;
+    Ok((total, logical))
 }
 
 /// Teto do `% Processor Performance` (turbo passa de 100%; acima disto é contador corrompido).
@@ -411,41 +390,56 @@ fn base_mhz(logical: u32) -> Metric<u32> {
         .map_or_else(|| fail("CallNtPowerInformation returned no MaxMhz"), Ok)
 }
 
-fn topology() -> Metric<Topology> {
+pub(super) fn read_topology_info() -> Result<CpuTopologyInfo, String> {
     let mut len = 0u32;
     // SAFETY: primeira chamada só mede o buffer (falha com ERROR_INSUFFICIENT_BUFFER).
     let _ = unsafe { GetLogicalProcessorInformationEx(RelationAll, None, &raw mut len) };
     if len == 0 {
-        return fail("GetLogicalProcessorInformationEx returned no data");
+        return Err("GetLogicalProcessorInformationEx returned no data".into());
     }
     let mut buf = vec![0u64; (len as usize).div_ceil(8)];
     // SAFETY: buffer alinhado de `len` bytes.
-    if let Err(e) = unsafe {
+    unsafe {
         GetLogicalProcessorInformationEx(RelationAll, Some(buf.as_mut_ptr().cast()), &raw mut len)
-    } {
-        return fail(format!("GetLogicalProcessorInformationEx: {e}"));
     }
+    .map_err(|e| format!("GetLogicalProcessorInformationEx: {e}"))?;
     let bytes = crate::win::u64_bytes(&buf, len as usize);
-    parse_topology(bytes).map_or_else(|| fail("topology has no cores"), Ok)
+    parse_topology_info(bytes).ok_or_else(|| "topology has no cores".into())
 }
 
 /// Percorre os registros `SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX` (cabeçalho: relação u32,
-/// tamanho u32; união no byte 8). Núcleo: `GroupCount` u16 em +30, `GroupMask[]` em +32
-/// (`GROUP_AFFINITY` de 16 bytes, máscara u64). Cache: nível u8 em +8, tamanho u32 em +12.
-pub(crate) fn parse_topology(b: &[u8]) -> Option<Topology> {
+/// tamanho u32; união no byte 8). Núcleo/pacote: `GroupCount` u16 em +30, `GroupMask[]` em +32
+/// (`GROUP_AFFINITY` de 16 bytes: máscara u64, grupo u16). Cache: nível u8 em +8, tamanho u32 em +12.
+pub(super) fn parse_topology_info(b: &[u8]) -> Option<CpuTopologyInfo> {
     const CORE: u32 = 0;
     const CACHE: u32 = 2;
     const PACKAGE: u32 = 3;
-    let u32_at = |o: usize| Some(u32::from_le_bytes(b.get(o..o + 4)?.try_into().ok()?));
-    let mut t = Topology::default();
-    let mut off = 0usize;
-    while off + 8 <= b.len() {
-        let rel = u32_at(off)?;
-        let size = u32_at(off + 4)? as usize;
-        if size < 8 || off.checked_add(size).is_none_or(|end| end > b.len()) {
-            break;
+    let u32_at = |o: usize| -> Option<u32> {
+        Some(u32::from_le_bytes(
+            b.get(o..o.checked_add(4)?)?.try_into().ok()?,
+        ))
+    };
+    let first_pin = |rec: &[u8]| -> Option<Pin> {
+        let groups = u16::from_le_bytes(rec.get(30..32)?.try_into().ok()?);
+        if groups == 0 {
+            return None;
         }
-        let rec = &b[off..off + size];
+        let mask = u64::from_le_bytes(rec.get(32..40)?.try_into().ok()?);
+        let group = u16::from_le_bytes(rec.get(40..42)?.try_into().ok()?);
+        (mask != 0).then(|| Pin {
+            group,
+            mask: 1 << mask.trailing_zeros(),
+        })
+    };
+    let mut t = Topology::default();
+    let (mut core_pins, mut package_pins) = (Vec::new(), Vec::new());
+    let mut off = 0usize;
+    while let (Some(rel), Some(size)) = (u32_at(off), u32_at(off.saturating_add(4))) {
+        let size = size as usize;
+        let Some(end) = off.checked_add(size).filter(|&e| size >= 8 && e <= b.len()) else {
+            break;
+        };
+        let rec = &b[off..end];
         match rel {
             CORE => {
                 t.cores += 1;
@@ -455,8 +449,16 @@ pub(crate) fn parse_topology(b: &[u8]) -> Option<Topology> {
                     let mask = u64::from_le_bytes(rec.get(m..m + 8)?.try_into().ok()?);
                     t.logical += mask.count_ones();
                 }
+                if let Some(p) = first_pin(rec) {
+                    core_pins.push(p);
+                }
             }
-            PACKAGE => t.sockets += 1,
+            PACKAGE => {
+                t.sockets += 1;
+                if let Some(p) = first_pin(rec) {
+                    package_pins.push(p);
+                }
+            }
             CACHE => {
                 let level = *rec.get(8)?;
                 let bytes = u64::from(u32::from_le_bytes(rec.get(12..16)?.try_into().ok()?));
@@ -469,9 +471,13 @@ pub(crate) fn parse_topology(b: &[u8]) -> Option<Topology> {
             }
             _ => {}
         }
-        off += size;
+        off = end;
     }
-    (t.cores > 0).then_some(t)
+    (t.cores > 0).then_some(CpuTopologyInfo {
+        topology: t,
+        core_pins,
+        package_pins,
+    })
 }
 
 #[cfg(test)]
@@ -523,18 +529,30 @@ mod tests {
         assert!(total >= 100.0 * K as f64 / n * 0.9, "{total}");
     }
 
+    fn parse_items(items: &[(&str, f64)]) -> CpuArray {
+        let mut total = None;
+        let mut logical = Vec::new();
+        for &(n, v) in items {
+            push_cpu_item(n, v, &mut total, &mut logical);
+        }
+        (total, logical)
+    }
+
     #[test]
     fn ordem_por_grupo_e_numero() {
-        let items = vec![
-            ("0,10".to_string(), 5.0),
-            ("_Total".to_string(), 50.0),
-            ("0,2".to_string(), 120.0),
-            ("1,0".to_string(), 7.0),
-            ("0,_Total".to_string(), 3.0),
+        let items = [
+            ("0,10", 5.0),
+            ("_Total", 50.0),
+            ("0,2", 120.0),
+            ("1,0", 7.0),
+            ("0,_Total", 3.0),
         ];
-        let mut last = Vec::new();
-        assert_eq!(per_logical(&items, &mut last), Some(vec![100.0, 5.0, 7.0]));
-        assert_eq!(per_logical(&[], &mut last), None);
+        let mut c = CpuCounter::new("usage", Err(PdhError::other("unused")), 100.0);
+        assert_eq!(
+            c.resolve(Ok(parse_items(&items))).1,
+            Ok(vec![100.0, 5.0, 7.0])
+        );
+        assert!(c.resolve(Ok(parse_items(&[]))).1.is_err());
     }
 
     /// Um lógico sem dado válido numa coleta (o PDH devolve NaN para ele) continua na lista, na
@@ -542,122 +560,74 @@ mod tests {
     /// clock e recriava a grade de gráficos).
     #[test]
     fn logico_sem_dado_mantem_a_posicao() {
-        let items = |v: [f64; 3]| -> Vec<(String, f64)> {
-            ["0,0", "0,1", "0,2"]
-                .iter()
-                .zip(v)
-                .map(|(n, x)| (n.to_string(), x))
-                .collect()
+        let make = |v: [f64; 3]| -> CpuArray {
+            parse_items(&[("0,0", v[0]), ("0,1", v[1]), ("0,2", v[2])])
         };
-        let mut last = Vec::new();
+        let mut c = CpuCounter::new("usage", Err(PdhError::other("unused")), 100.0);
         assert_eq!(
-            per_logical(&items([10.0, 20.0, 30.0]), &mut last),
-            Some(vec![10.0, 20.0, 30.0])
+            c.resolve(Ok(make([10.0, 20.0, 30.0]))).1,
+            Ok(vec![10.0, 20.0, 30.0])
         );
         assert_eq!(
-            per_logical(&items([11.0, f64::NAN, 31.0]), &mut last),
-            Some(vec![11.0, 20.0, 31.0])
+            c.resolve(Ok(make([11.0, f64::NAN, 31.0]))).1,
+            Ok(vec![11.0, 20.0, 31.0])
         );
         assert_eq!(
-            per_logical(&items([12.0, 22.0, 32.0]), &mut last),
-            Some(vec![12.0, 22.0, 32.0])
+            c.resolve(Ok(make([12.0, 22.0, 32.0]))).1,
+            Ok(vec![12.0, 22.0, 32.0])
         );
         // Sem valor anterior (1ª coleta): 0.
-        let mut fresh = Vec::new();
+        let mut fresh = CpuCounter::new("usage", Err(PdhError::other("unused")), 100.0);
         assert_eq!(
-            per_logical(&items([f64::NAN, 5.0, 6.0]), &mut fresh),
-            Some(vec![0.0, 5.0, 6.0])
+            fresh.resolve(Ok(make([f64::NAN, 5.0, 6.0]))).1,
+            Ok(vec![0.0, 5.0, 6.0])
         );
     }
 
     #[test]
     fn erro_transitorio_do_pdh_mantem_ultima_leitura_ate_o_limite() {
-        let mut last_per = Vec::new();
-        let mut last_total = None;
-        let mut streak = 0u8;
+        let mut c = CpuCounter::new("usage", Err(PdhError::other("unused")), 100.0);
         let ok_items = || {
-            Ok(vec![
-                ("_Total".to_string(), 25.0),
-                ("0,0".to_string(), 20.0),
-                ("0,1".to_string(), 30.0),
-            ])
+            Ok(parse_items(&[
+                ("_Total", 25.0),
+                ("0,0", 20.0),
+                ("0,1", 30.0),
+            ]))
         };
-        let (u, p) = resolve_cpu_array(
-            "usage",
-            ok_items(),
-            100.0,
-            &mut last_per,
-            &mut last_total,
-            &mut streak,
-        );
+        let (u, p) = c.resolve(ok_items());
         assert_eq!(u, Ok(25.0));
         assert_eq!(p, Ok(vec![20.0, 30.0]));
-        assert_eq!(streak, 0);
+        assert_eq!(c.streak, 0);
 
         // Até TRANSIENT_LIMIT falhas transitórias seguidas (0x800007D6..D8) repetem a última leitura.
         let transient =
             PdhError::from_code(windows::Win32::System::Performance::PDH_CALC_NEGATIVE_DENOMINATOR);
         for expected in 1..=TRANSIENT_LIMIT {
-            let (u, p) = resolve_cpu_array(
-                "usage",
-                Err(transient.clone()),
-                100.0,
-                &mut last_per,
-                &mut last_total,
-                &mut streak,
-            );
+            let (u, p) = c.resolve(Err(transient.clone()));
             assert_eq!(u, Ok(25.0));
             assert_eq!(p, Ok(vec![20.0, 30.0]));
-            assert_eq!(streak, expected);
+            assert_eq!(c.streak, expected);
         }
         // Acima do limite, a falha aparece normalmente.
-        let (u, p) = resolve_cpu_array(
-            "usage",
-            Err(transient),
-            100.0,
-            &mut last_per,
-            &mut last_total,
-            &mut streak,
-        );
+        let (u, p) = c.resolve(Err(transient));
         assert!(u.is_err());
         assert!(p.is_err());
 
         // Leitura boa zera a contagem; erro não-transitório aparece imediatamente.
-        let _ = resolve_cpu_array(
-            "usage",
-            ok_items(),
-            100.0,
-            &mut last_per,
-            &mut last_total,
-            &mut streak,
-        );
-        assert_eq!(streak, 0);
-        let (u, p) = resolve_cpu_array(
-            "usage",
-            Err(PdhError::from_code(
-                windows::Win32::System::Performance::PDH_CSTATUS_NO_OBJECT,
-            )),
-            100.0,
-            &mut last_per,
-            &mut last_total,
-            &mut streak,
-        );
+        let _ = c.resolve(ok_items());
+        assert_eq!(c.streak, 0);
+        let (u, p) = c.resolve(Err(PdhError::from_code(
+            windows::Win32::System::Performance::PDH_CSTATUS_NO_OBJECT,
+        )));
         assert!(u.is_err());
         assert!(p.is_err());
 
         // Só `_Total` em NaN usa a média dos lógicos válidos.
-        let (u, p) = resolve_cpu_array(
-            "usage",
-            Ok(vec![
-                ("_Total".to_string(), f64::NAN),
-                ("0,0".to_string(), 10.0),
-                ("0,1".to_string(), 50.0),
-            ]),
-            100.0,
-            &mut last_per,
-            &mut last_total,
-            &mut streak,
-        );
+        let (u, p) = c.resolve(Ok(parse_items(&[
+            ("_Total", f64::NAN),
+            ("0,0", 10.0),
+            ("0,1", 50.0),
+        ])));
         assert_eq!(u, Ok(30.0));
         assert_eq!(p, Ok(vec![10.0, 50.0]));
     }
@@ -694,9 +664,12 @@ mod tests {
             }
         });
         crate::fuzz::run_text("uso_por_logico", &["0,15", "1,63", "_Total"], 64, |name| {
+            let mut c = CpuCounter::new("usage", Err(PdhError::other("unused")), 100.0);
             for v in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -1.0, 42.0] {
-                let items = [(name.to_string(), v), ("0,0".to_string(), v)];
-                let u = per_logical(&items, &mut Vec::new()).expect("0,0 é válido");
+                let u = c
+                    .resolve(Ok(parse_items(&[(name, v), ("0,0", v)])))
+                    .1
+                    .expect("0,0 é válido");
                 assert!(u.iter().all(|x| (0.0..=100.0).contains(x)));
             }
         });
@@ -711,9 +684,15 @@ mod tests {
         }));
         b.extend(record(2, 48, |r| r[8] = 2));
         crate::fuzz::run("topologia", &[b], 4096, |_, b| {
-            if let Some(t) = parse_topology(b) {
+            if let Some(info) = parse_topology_info(b) {
                 // Cada núcleo ocupa pelo menos um registro de 8 bytes.
-                assert!(t.cores > 0 && t.cores as usize <= b.len() / 8);
+                assert!(info.topology.cores > 0 && info.topology.cores as usize <= b.len() / 8);
+                assert!(
+                    info.core_pins
+                        .iter()
+                        .chain(&info.package_pins)
+                        .all(|p| p.mask.count_ones() == 1)
+                );
             }
         });
     }
@@ -721,37 +700,63 @@ mod tests {
     #[test]
     fn topologia_sintetica() {
         let mut b = Vec::new();
-        b.extend(record(3, 48, |_| {}));
-        for _ in 0..2 {
+        b.extend(record(3, 48, |r| {
+            r[30..32].copy_from_slice(&1u16.to_le_bytes());
+            r[32..40].copy_from_slice(&0xFFu64.to_le_bytes());
+            r[40..42].copy_from_slice(&0u16.to_le_bytes());
+        }));
+        for (mask, group) in [(0b1100u64, 0u16), (1u64 << 40, 1u16)] {
             b.extend(record(0, 48, |r| {
                 r[30..32].copy_from_slice(&1u16.to_le_bytes());
-                r[32..40].copy_from_slice(&0b11u64.to_le_bytes());
+                r[32..40].copy_from_slice(&mask.to_le_bytes());
+                r[40..42].copy_from_slice(&group.to_le_bytes());
             }));
         }
         b.extend(record(2, 48, |r| {
             r[8] = 3;
             r[12..16].copy_from_slice(&(32u32 << 20).to_le_bytes());
         }));
-        let t = parse_topology(&b).expect("topologia");
+        let info = parse_topology_info(&b).expect("topologia");
         assert_eq!(
-            t,
+            info.topology,
             Topology {
                 sockets: 1,
                 cores: 2,
-                logical: 4,
+                logical: 3,
                 l1: 0,
                 l2: 0,
                 l3: 32 << 20
             }
         );
+        assert_eq!(
+            info.core_pins,
+            vec![
+                Pin {
+                    group: 0,
+                    mask: 0b100
+                },
+                Pin {
+                    group: 1,
+                    mask: 1 << 40
+                }
+            ]
+        );
+        assert_eq!(info.package_pins, vec![Pin { group: 0, mask: 1 }]);
+        // Registro truncado ou tamanho zero não trava nem lê fora.
+        assert!(parse_topology_info(&b[..50]).is_none());
+        let mut zero = record(0, 48, |_| {});
+        zero[4..8].copy_from_slice(&0u32.to_le_bytes());
+        assert!(parse_topology_info(&zero).is_none());
     }
 
     #[test]
     fn topologia_real() {
-        let t = topology().expect("topologia desta máquina");
+        let info = read_topology_info().expect("topologia desta máquina");
+        let t = info.topology;
         assert!(
             t.cores >= 1 && t.logical >= t.cores && t.sockets >= 1,
             "{t:?}"
         );
+        assert!(!info.core_pins.is_empty() && !info.package_pins.is_empty());
     }
 }

@@ -30,10 +30,18 @@ mod exe;
 mod task;
 mod uninstall;
 
-pub use acl::*;
-pub use exe::*;
-pub use task::*;
-pub use uninstall::*;
+use acl::{check_tree, is_link, secure, secure_owner_tree, unsafe_acl};
+use exe::{installed_version, read_modules, read_own_exe, replace_exe, write_protected_modules};
+use task::{TASK, create_shortcut, register_task};
+use uninstall::register_uninstall;
+
+pub use acl::trusted_file;
+pub use exe::{
+    MODULE_FILES, Mode, PendingRestart, apply_update, mode, remove_stale_old,
+    validate_required_modules,
+};
+pub use task::run_task;
+pub use uninstall::uninstall;
 
 /// `<Program Files>\wintop`.
 pub fn install_dir() -> Result<PathBuf, String> {
@@ -56,7 +64,7 @@ fn programs() -> Result<(PathBuf, String), String> {
 const LNK: &str = "wintop.lnk";
 
 /// Caminho para comparar: sem diferenciar maiúsculas e com links resolvidos (como o Windows).
-pub fn canon(p: &Path) -> String {
+fn canon(p: &Path) -> String {
     std::fs::canonicalize(p).map_or_else(
         |_| p.to_string_lossy().to_lowercase(),
         |c| c.to_string_lossy().to_lowercase(),
@@ -157,6 +165,11 @@ fn same_file(a: &Path, b: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use super::acl::unsafe_acl;
+    use super::exe::{apply_portable, is_old_exe, replace_exe, swap_exe};
+    use super::task::{task_xml, with_task_folder};
+    use super::uninstall::other_instances;
+    use super::*;
 
     /// Outro processo rodando o exe da pasta (uma cópia do ping.exe como wintop.exe) aparece
     /// em `other_instances`; o próprio processo e outro caminho, não.
@@ -181,8 +194,6 @@ mod tests {
         assert_eq!(found, vec![child.id()]);
         assert!(other.is_empty());
     }
-
-    use super::*;
 
     /// Troca do exe: o novo assume o nome e não sobram `.new` nem `.old`.
     #[test]
@@ -382,5 +393,110 @@ mod tests {
             Ok(())
         })
         .expect("ITaskService conectado");
+    }
+
+    /// Troca portátil com o exe em execução (uma cópia do ping.exe rodando como wintop.exe), na
+    /// pasta criada por este processo (elevado na CI: dono Administradores, aceito na pasta do
+    /// exe): o atual vira `.old`, o novo assume o nome travado contra troca até o reinício, os
+    /// módulos são gravados; uma segunda troca com o `.old` ainda em uso o põe de lado com nome
+    /// único, e a limpeza da partida apaga as sobras.
+    #[test]
+    fn troca_portatil_com_exe_aberto() {
+        let tmp = std::env::temp_dir().join(format!("wintop-upd-{}", std::process::id()));
+        let dir = tmp.join("wintop-port");
+        std::fs::create_dir_all(&dir).unwrap();
+        let ping = crate::win::system_dir().unwrap().join("PING.EXE");
+        std::fs::copy(&ping, dir.join("wintop.exe")).unwrap();
+        let mut child = std::process::Command::new(dir.join("wintop.exe"))
+            .args(["-n", "30", "127.0.0.1"])
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let modules = vec![("AMDFamily17.bin".into(), b"mod".to_vec())];
+        let r = apply_portable(&dir, b"MZnew", &modules);
+        if r.is_err() {
+            let _ = child.kill();
+        }
+        let pending = r.unwrap();
+        assert_eq!(pending.exe(), dir.join("wintop.exe"));
+        assert_eq!(std::fs::read(dir.join("wintop.exe")).unwrap(), b"MZnew");
+        assert!(dir.join("wintop.exe.old").is_file());
+        assert_eq!(
+            std::fs::read(dir.join("modules").join("AMDFamily17.bin")).unwrap(),
+            b"mod"
+        );
+        // Travado até o reinício: nem gravar nem renomear o exe novo.
+        assert!(
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(dir.join("wintop.exe"))
+                .is_err()
+        );
+        assert!(std::fs::rename(dir.join("wintop.exe"), dir.join("x.exe")).is_err());
+        drop(pending);
+        // Segunda troca com o .old ainda em execução.
+        let r = apply_portable(&dir, b"MZnew2", &[]);
+        let _ = child.kill();
+        let _ = child.wait();
+        drop(r.unwrap());
+        assert_eq!(std::fs::read(dir.join("wintop.exe")).unwrap(), b"MZnew2");
+        let names = || -> Vec<String> {
+            std::fs::read_dir(&dir)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+                .collect()
+        };
+        let n = names();
+        assert!(
+            n.iter().any(|x| x != "wintop.exe.old" && is_old_exe(x)),
+            "{n:?}"
+        );
+        assert!(
+            !n.iter()
+                .any(|x| x.ends_with(".tmp") || x.ends_with(".new") || x.ends_with(".pin")),
+            "{n:?}"
+        );
+        // Partida seguinte: sobras apagadas.
+        remove_stale_old(&Mode::Portable(dir.clone()));
+        let n = names();
+        assert!(!n.iter().any(|x| is_old_exe(x)), "{n:?}");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// O exe travado pelo `hold` (sem compartilhar escrita nem exclusão) ainda abre como processo:
+    /// o `relaunch` cria o filho com a trava posta.
+    #[test]
+    fn exe_travado_ainda_executa() {
+        let dir = std::env::temp_dir().join(format!("wintop-hold-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ping = crate::win::system_dir().unwrap().join("PING.EXE");
+        let bytes = std::fs::read(&ping).unwrap();
+        std::fs::write(dir.join("wintop.exe"), &bytes).unwrap();
+        let d = crate::userfile::UserDir::open_exe_dir(&dir).unwrap();
+        assert!(
+            d.hold("wintop.exe", b"outro").is_err(),
+            "conteúdo diferente aceito"
+        );
+        let held = d.hold("wintop.exe", &bytes).unwrap();
+        let st = std::process::Command::new(dir.join("wintop.exe"))
+            .args(["-n", "1", "127.0.0.1"])
+            .stdout(std::process::Stdio::null())
+            .status();
+        drop(held);
+        drop(d);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(st.unwrap().success());
+    }
+
+    #[test]
+    fn nomes_das_sobras_old() {
+        assert!(is_old_exe("wintop.exe.old"));
+        assert!(is_old_exe("WINTOP.EXE.12.345.old"));
+        assert!(!is_old_exe("wintop.exe"));
+        assert!(!is_old_exe("wintop.exe.new"));
+        assert!(!is_old_exe("config.old"));
+        assert!(!is_old_exe("wintop.exe.1.old"));
+        assert!(!is_old_exe("wintop.exe.a.b.old"));
+        assert!(!is_old_exe("wintop.exe..1.old"));
     }
 }

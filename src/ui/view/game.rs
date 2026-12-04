@@ -9,8 +9,8 @@ use ratatui::widgets::Paragraph;
 
 use super::state::State;
 use super::{
-    bar_sep, boxed, failed_span, label, line, metric, metric_styled, minmax, missing, put, sep,
-    v_divider, waiting, wrap,
+    bar_sep, boxed, boxed_subject, failed_span, label, line, metric, metric_styled, minmax,
+    missing, put, sep, v_divider, waiting, wrap,
 };
 use crate::fmt::num;
 use crate::model::{FrameSource, Missing};
@@ -59,31 +59,25 @@ pub(super) fn draw_game(frame: &mut Frame<'_>, area: Rect, st: &State) {
     let vis_samples = usize::from(area.width.saturating_sub(2) / 2) * 2;
     let has_history =
         st.game_fps.has_finite_in(vis_samples) || st.game_ft.has_finite_in(vis_samples);
-    let (title, source) = match g {
+    let block = match g {
         Some(g) => {
             // Sem resolução: a causa vai para as linhas de baixo, com a cor do estado.
             let res = g
                 .resolution
                 .as_ref()
                 .map_or(String::new(), |(x, y)| format!(" · {x}x{y}"));
-            let title = format!(
-                "game · {} ({} · PID {}{res})",
-                printable(&g.name),
-                g.api,
-                g.pid
-            );
+            let subject = format!("{} ({} · PID {}{res})", printable(&g.name), g.api, g.pid);
             let source = match (g.source, pipe_failed) {
                 (FrameSource::Etw, _) => "ETW: exact",
                 (FrameSource::Pipe, _) => "pipe: exact",
                 (FrameSource::Approx, false) => "approx. (game opened before wintop)",
                 (FrameSource::Approx, true) => "approx. (frametime pipe failed)",
             };
-            (title, source)
+            boxed_subject("game", Some(&subject), &crate::i18n::tr(source))
         }
-        None if rtss_failed => ("game · RTSS unavailable".to_string(), ""),
-        None => ("game · idle".to_string(), ""),
+        None if rtss_failed => boxed("game · RTSS unavailable", ""),
+        None => boxed("game · idle", ""),
     };
-    let block = boxed(&title, source);
     let inner = block.inner(area);
     frame.render_widget(block, area);
     let mut lines = match (g, &fps.game) {
@@ -91,7 +85,7 @@ pub(super) fn draw_game(frame: &mut Frame<'_>, area: Rect, st: &State) {
         (None, Err(_)) if rtss_failed => {
             let mut v = vec![Line::from(vec![
                 label("RTSS "),
-                metric(&fps.rtss, Clone::clone),
+                metric(&fps.rtss, |s| crate::i18n::tr(s).into_owned()),
             ])];
             if has_history {
                 v.push(Line::from(label("graphs scroll while idle · r resets")));
@@ -102,7 +96,7 @@ pub(super) fn draw_game(frame: &mut Frame<'_>, area: Rect, st: &State) {
             Line::from(vec![missing(e)]),
             Line::from(vec![
                 label("RTSS "),
-                metric(&fps.rtss, Clone::clone),
+                metric(&fps.rtss, |s| crate::i18n::tr(s).into_owned()),
                 if has_history {
                     bar_sep()
                 } else {
@@ -343,7 +337,7 @@ fn game_lines(g: &crate::model::Game, interval_ms: u64) -> Vec<Line<'static>> {
             ]),
             Line::from(vec![
                 label("limited by "),
-                metric_styled(&g.bound, bound_color, ToString::to_string),
+                metric_styled(&g.bound, bound_color, |b| crate::i18n::tr(b).into_owned()),
                 bar_sep(),
                 label("lows over 60 s"),
                 bar_sep(),

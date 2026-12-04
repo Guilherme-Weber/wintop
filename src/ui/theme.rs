@@ -280,6 +280,13 @@ pub fn no_color() -> bool {
     std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty())
 }
 
+impl Theme {
+    /// Paleta monocromática (`mono` direto ou imposto por `NO_COLOR` na partida).
+    pub fn is_mono(self) -> bool {
+        self.name == "mono"
+    }
+}
+
 /// Tema pelo nome (padrão se não existir), com as cores avulsas do config aplicadas.
 pub fn build(name: &str, overrides: &[(String, String)]) -> Theme {
     let mut t = ALL

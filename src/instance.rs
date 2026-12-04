@@ -6,18 +6,15 @@
 //! permitia). O nome do mutex leva a sessão do Windows (uma instância por sessão). O mutex e o
 //! namespace ficam com o processo até ele terminar (inclusive com erro: o Windows libera).
 
-use std::ffi::c_void;
 use std::os::windows::io::{FromRawHandle, OwnedHandle};
 
 use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HANDLE};
 use windows::Win32::Security::{
-    CreateWellKnownSid, GetTokenInformation, PSID, SECURITY_ATTRIBUTES, TOKEN_QUERY,
-    TokenSessionId, WinBuiltinAdministratorsSid,
+    CreateWellKnownSid, PSID, SECURITY_ATTRIBUTES, WinBuiltinAdministratorsSid,
 };
 use windows::Win32::System::Threading::{
     AddSIDToBoundaryDescriptor, ClosePrivateNamespace, CreateBoundaryDescriptorW, CreateMutexW,
-    CreatePrivateNamespaceW, DeleteBoundaryDescriptor, GetCurrentProcess, OpenPrivateNamespaceW,
-    OpenProcessToken,
+    CreatePrivateNamespaceW, DeleteBoundaryDescriptor, OpenPrivateNamespaceW,
 };
 use windows::core::{PCWSTR, w};
 
@@ -48,7 +45,7 @@ pub struct Guard {
 const ALIAS: PCWSTR = w!("wintop");
 
 pub fn acquire() -> Result<Guard, Error> {
-    let sid = session_id()?;
+    let sid = crate::win::session_id().map_err(Error::Os)?;
     acquire_named(&format!("wintop\\instance_s{sid}"))
 }
 
@@ -121,30 +118,6 @@ fn open_namespace() -> Result<PrivateNamespace, Error> {
     // SAFETY: descritor criado acima, apagado uma vez.
     unsafe { DeleteBoundaryDescriptor(boundary) };
     r
-}
-
-/// Sessão do Windows do processo atual (pelo token).
-pub(crate) fn session_id() -> Result<u32, Error> {
-    let mut token = HANDLE::default();
-    // SAFETY: o token passa a ter dono logo abaixo.
-    unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &raw mut token) }
-        .map_err(Error::Os)?;
-    // SAFETY: OpenProcessToken teve sucesso; handle válido e sem outro dono.
-    let _token = unsafe { crate::win::own(token) };
-    let mut id = 0u32;
-    let mut len = 0u32;
-    // SAFETY: buffer de 4 bytes (DWORD) com o tamanho informado.
-    unsafe {
-        GetTokenInformation(
-            token,
-            TokenSessionId,
-            Some((&raw mut id).cast::<c_void>()),
-            size_of::<u32>() as u32,
-            &raw mut len,
-        )
-    }
-    .map_err(Error::Os)?;
-    Ok(id)
 }
 
 #[cfg(test)]

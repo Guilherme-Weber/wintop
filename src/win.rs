@@ -10,7 +10,7 @@ use windows::Win32::Security::Authorization::{
 };
 use windows::Win32::Security::{
     GetTokenInformation, PSECURITY_DESCRIPTOR, PSID, TOKEN_ELEVATION, TOKEN_QUERY, TOKEN_USER,
-    TokenElevation, TokenUser,
+    TokenElevation, TokenSessionId, TokenUser,
 };
 use windows::Win32::System::LibraryLoader::{
     LOAD_LIBRARY_SEARCH_SYSTEM32, SetDefaultDllDirectories,
@@ -277,12 +277,34 @@ pub fn is_local_absolute(p: &std::path::Path) -> bool {
 }
 
 /// Token do processo atual aberto para leitura (`TOKEN_QUERY`).
-fn current_token() -> Option<OwnedHandle> {
+fn open_current_token() -> windows::core::Result<OwnedHandle> {
     let mut token = HANDLE::default();
     // SAFETY: `token` recebe um handle válido em caso de sucesso e passa a ter dono logo abaixo.
-    unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &raw mut token) }.ok()?;
+    unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &raw mut token) }?;
     // SAFETY: OpenProcessToken teve sucesso; handle válido e sem outro dono.
-    Some(unsafe { own(token) })
+    Ok(unsafe { own(token) })
+}
+
+fn current_token() -> Option<OwnedHandle> {
+    open_current_token().ok()
+}
+
+/// Sessão do Windows do processo atual (pelo token).
+pub fn session_id() -> windows::core::Result<u32> {
+    let token = open_current_token()?;
+    let mut id = 0u32;
+    let mut len = 0u32;
+    // SAFETY: token válido; buffer de 4 bytes (DWORD) com o tamanho informado.
+    unsafe {
+        GetTokenInformation(
+            HANDLE(token.as_raw_handle()),
+            TokenSessionId,
+            Some((&raw mut id).cast::<c_void>()),
+            size_of::<u32>() as u32,
+            &raw mut len,
+        )
+    }?;
+    Ok(id)
 }
 
 /// `true` quando o processo atual roda elevado.

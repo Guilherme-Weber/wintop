@@ -202,11 +202,16 @@ pub fn hooked_now() -> Result<Vec<u32>, String> {
     Ok(apps.iter().map(|a| a.pid).collect())
 }
 
+/// Caminho do `RTSS.exe` no registro (visão de 32 bits), validado como caminho local absoluto.
+pub(crate) fn exe_path() -> Option<std::path::PathBuf> {
+    let path = std::path::PathBuf::from(win::reg_sz_32(RTSS_KEY, "InstallPath")?);
+    win::is_local_absolute(&path).then_some(path)
+}
+
 /// Inicia o RTSS pelo caminho do registro (visão de 32 bits; o RTSS é um programa de 32 bits).
 pub(super) fn start_rtss() -> Result<(), String> {
-    let path = win::reg_sz_32(RTSS_KEY, "InstallPath").ok_or("RTSS not installed")?;
-    let path = std::path::PathBuf::from(path);
-    if !win::is_local_absolute(&path) || !path.is_file() {
+    let path = exe_path().ok_or("RTSS not installed")?;
+    if !path.is_file() {
         return Err(format!("invalid RTSS InstallPath {}", path.display()));
     }
     let dir = path.parent().ok_or("RTSS InstallPath has no folder")?;

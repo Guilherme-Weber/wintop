@@ -9,18 +9,12 @@
 
 use std::collections::HashMap;
 
-use crate::pdh::{self, PdhError, Query, Slot};
-#[cfg(test)]
+use crate::model::{Metric, fail, neutral};
+use crate::pdh::{PdhError, Query, Slot};
 use crate::win::starts_with_ignore_ascii_case;
 
-/// `pid_1234_luid_..._phys_0_eng_3_engtype_VideoDecode` → (1234, "luid_..._phys_0", "VideoDecode").
-#[cfg(test)]
-fn parse(name: &str) -> Option<(u32, &str, &str)> {
-    parse_engine(name).map(|(pid, adapter, _, engtype)| (pid, adapter, engtype))
-}
-
 /// Como `parse`, com o número da engine ("3").
-pub(super) fn parse_engine(name: &str) -> Option<(u32, &str, &str, &str)> {
+fn parse_engine(name: &str) -> Option<(u32, &str, &str, &str)> {
     let rest = name.strip_prefix("pid_")?;
     let (pid, rest) = rest.split_once('_')?;
     let (adapter, engine) = rest.split_once("_eng_")?;
@@ -43,17 +37,17 @@ pub(super) struct AdapterUse {
 /// Acumulador em streaming de `AdapterUse`: guarda uma entrada por engine física (~10 por GPU)
 /// sem alocar `String` por instância PDH (~540/s).
 #[derive(Default)]
-pub(super) struct AdapterUseAcc {
+struct AdapterUseAcc {
     /// `(phys, eng, engtype, soma)`.
     per: Vec<(String, String, String, f64)>,
 }
 
 impl AdapterUseAcc {
-    pub(super) fn new() -> Self {
+    fn new() -> Self {
         Self::default()
     }
 
-    pub(super) fn push_parsed(&mut self, phys: &str, eng: &str, engtype: &str, v: f64) {
+    fn push_parsed(&mut self, phys: &str, eng: &str, engtype: &str, v: f64) {
         let v = if v.is_finite() {
             v.clamp(0.0, 100.0)
         } else {
@@ -67,7 +61,7 @@ impl AdapterUseAcc {
         }
     }
 
-    pub(super) fn finish(self) -> AdapterUse {
+    fn finish(self) -> AdapterUse {
         let mut out = AdapterUse::default();
         let max = |slot: &mut Option<f64>, v: f64| *slot = Some(slot.unwrap_or(0.0).max(v));
         for (_, _, engtype, sum) in self.per {
@@ -94,19 +88,25 @@ impl AdapterUseAcc {
     }
 }
 
-#[cfg(test)]
-pub(super) fn adapter_use(rows: &[(String, f64)], luid: &str) -> AdapterUse {
-    let mut acc = AdapterUseAcc::new();
-    for (name, v) in rows {
+/// Agrega o uso do adaptador (thread rápida) para vários prefixos de LUID numa única passagem.
+pub(super) fn aggregate_adapter_use(
+    prefixes: &[Option<&str>],
+    rows: impl FnOnce(&mut dyn FnMut(&str, f64)) -> Result<(), PdhError>,
+) -> Result<Vec<AdapterUse>, PdhError> {
+    let mut accs: Vec<AdapterUseAcc> = (0..prefixes.len()).map(|_| AdapterUseAcc::new()).collect();
+    rows(&mut |name, v| {
         let Some((_, adapter, eng, engtype)) = parse_engine(name) else {
-            continue;
+            return;
         };
-        if !starts_with_ignore_ascii_case(adapter, luid) {
-            continue;
+        for (acc, pref) in accs.iter_mut().zip(prefixes) {
+            if let Some(p) = pref
+                && starts_with_ignore_ascii_case(adapter, p)
+            {
+                acc.push_parsed(&adapter[p.len()..], eng, engtype, v);
+            }
         }
-        acc.push_parsed(&adapter[luid.len()..], eng, engtype, *v);
-    }
-    acc.finish()
+    })?;
+    Ok(accs.into_iter().map(AdapterUseAcc::finish).collect())
 }
 
 /// Engine de codificação de vídeo. A AMD expõe encode e decode numa engine só
@@ -125,16 +125,16 @@ pub(super) type Engines = HashMap<u32, Vec<(String, f64)>>;
 
 /// Acumulador em streaming de `Engines` (aba GPU): evita materializar `Vec<(String, f64)>`.
 #[derive(Default)]
-pub(super) struct EnginesAcc {
+struct EnginesAcc {
     by_pid: Engines,
 }
 
 impl EnginesAcc {
-    pub(super) fn new() -> Self {
+    fn new() -> Self {
         Self::default()
     }
 
-    pub(super) fn push_parsed(&mut self, pid: u32, engtype: &str, v: f64) {
+    fn push_parsed(&mut self, pid: u32, engtype: &str, v: f64) {
         let v = if v.is_finite() {
             v.clamp(0.0, 100.0)
         } else {
@@ -148,7 +148,7 @@ impl EnginesAcc {
         }
     }
 
-    pub(super) fn finish(mut self) -> Engines {
+    fn finish(mut self) -> Engines {
         for v in self.by_pid.values_mut() {
             v.sort_by(|a, b| a.0.cmp(&b.0));
         }
@@ -156,26 +156,35 @@ impl EnginesAcc {
     }
 }
 
-#[cfg(test)]
-pub(super) fn group(rows: &[(String, f64)], luid: &str) -> Engines {
-    let mut acc = EnginesAcc::new();
-    for (name, v) in rows {
-        let Some((pid, adapter, engtype)) = parse(name) else {
-            continue;
+/// Agrega uso por PID e tipo de engine para cada adaptador da lista numa única passagem.
+pub(super) fn aggregate_per_gpu(
+    prefixes: &[Option<&str>],
+    rows: impl FnOnce(&mut dyn FnMut(&str, f64)) -> Result<(), PdhError>,
+) -> Result<Vec<Engines>, PdhError> {
+    let mut accs: Vec<EnginesAcc> = (0..prefixes.len()).map(|_| EnginesAcc::new()).collect();
+    rows(&mut |name, v| {
+        let Some((pid, adapter, _, engtype)) = parse_engine(name) else {
+            return;
         };
-        if !starts_with_ignore_ascii_case(adapter, luid) {
-            continue;
+        for (acc, pref) in accs.iter_mut().zip(prefixes) {
+            if let Some(p) = pref
+                && starts_with_ignore_ascii_case(adapter, p)
+            {
+                acc.push_parsed(pid, engtype, v);
+            }
         }
-        acc.push_parsed(pid, engtype, *v);
-    }
-    acc.finish()
+    })?;
+    Ok(accs.into_iter().map(EnginesAcc::finish).collect())
 }
 
-/// Consulta aberta só enquanto a aba GPU está visível.
+/// Consulta aberta só enquanto a aba GPU está visível (com tolerância de 2 ciclos fora de vista
+/// antes de fechar, evitando reaquecimento ao alternar rapidamente).
 pub(super) struct EngineCollector {
-    open: Option<(Result<Query, PdhError>, Slot)>,
+    open: Option<(Query, Slot)>,
     /// Coletas desde a abertura (taxa só existe a partir da 2ª).
     samples: u32,
+    /// Ciclos seguidos com a aba GPU fora de vista.
+    hidden: u32,
 }
 
 impl EngineCollector {
@@ -183,55 +192,104 @@ impl EngineCollector {
         Self {
             open: None,
             samples: 0,
+            hidden: 0,
         }
     }
 
-    /// Fecha a consulta (aba fora de vista).
-    pub(super) fn close(&mut self) {
+    fn close(&mut self) {
         self.open = None;
         self.samples = 0;
+        self.hidden = 0;
+    }
+
+    fn prepare_with(
+        &mut self,
+        visible: bool,
+        is_open: bool,
+        mut close: impl FnMut(&mut Self),
+        mut warmup: impl FnMut(&mut Self) -> bool,
+    ) -> bool {
+        if visible {
+            self.hidden = 0;
+            if self.samples == 0 {
+                return warmup(self);
+            }
+            return false;
+        }
+        if is_open {
+            self.hidden += 1;
+            if self.hidden >= 2 {
+                close(self);
+            }
+        }
+        false
+    }
+
+    /// Prepara o ciclo conforme a visibilidade da aba GPU: abre e aquece se entrou em vista;
+    /// fecha após 2 ciclos ocultos. Devolve `true` somente quando um aquecimento rodou e teve êxito.
+    pub(super) fn prepare(&mut self, visible: bool) -> bool {
+        let is_open = self.open.is_some();
+        self.prepare_with(visible, is_open, Self::close, |this| this.collect().is_ok())
     }
 
     /// Coleta (abrindo a consulta se preciso). Devolve se já há taxa (2ª coleta em diante).
-    pub(super) fn collect(&mut self) -> Result<bool, String> {
+    fn collect(&mut self) -> Result<bool, String> {
         let (q, slot) = self.open.get_or_insert_with(|| {
             let q = Query::open();
-            let slot = match &q {
-                Ok(q) => q.add(r"\GPU Engine(*)\Utilization Percentage"),
-                Err(e) => Err(e.clone()),
-            };
+            let slot = q.add(r"\GPU Engine(*)\Utilization Percentage");
             (q, slot)
         });
         // Contador recusado: a causa real (ex.: objeto PDH ausente), não "sem dados".
         slot.as_ref().map_err(ToString::to_string)?;
-        q.as_ref()
-            .map_err(ToString::to_string)?
-            .collect()
-            .map_err(String::from)?;
+        q.collect().map_err(String::from)?;
         self.samples = self.samples.saturating_add(1);
         Ok(self.samples >= 2)
     }
 
-    /// Percorre as linhas da última coleta sem alocar `String` por instância.
-    pub(super) fn for_each_row(&self, f: impl FnMut(&str, f64)) -> Result<(), String> {
-        match &self.open {
-            Some((q, slot)) => pdh::for_each_array(q, slot, f).map_err(String::from),
-            None => Err("GPU engine query is closed".into()),
+    /// Coleta e agrega o uso das engines por processo para cada adaptador.
+    pub(super) fn read_per_gpu(&mut self, prefixes: &[Option<&str>]) -> Metric<Vec<Engines>> {
+        match self.collect() {
+            Ok(true) => {
+                let Some((q, slot)) = &self.open else {
+                    return fail("GPU engine query is closed");
+                };
+                aggregate_per_gpu(prefixes, |emit| q.for_each_array(slot, emit))
+                    .map_err(|e| crate::model::Missing::Fail(e.into()))
+            }
+            // 1ª coleta depois de abrir: a taxa ainda não existe (não é "0%").
+            Ok(false) => neutral("waiting for a second sample"),
+            Err(e) => fail(e),
         }
-    }
-
-    /// Linhas da última coleta.
-    #[cfg(test)]
-    pub(super) fn rows(&self) -> Result<Vec<(String, f64)>, String> {
-        let mut out = Vec::new();
-        self.for_each_row(|name, v| out.push((name.to_string(), v)))?;
-        Ok(out)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn adapter_use(rows: &[(&str, f64)], luid: &str) -> AdapterUse {
+        aggregate_adapter_use(&[Some(luid)], |emit| {
+            for &(n, v) in rows {
+                emit(n, v);
+            }
+            Ok(())
+        })
+        .expect("ok")
+        .pop()
+        .expect("um adaptador")
+    }
+
+    fn group(rows: &[(&str, f64)], luid: &str) -> Engines {
+        aggregate_per_gpu(&[Some(luid)], |emit| {
+            for &(n, v) in rows {
+                emit(n, v);
+            }
+            Ok(())
+        })
+        .expect("ok")
+        .pop()
+        .expect("um adaptador")
+    }
 
     /// Nomes de instância e valores quaisquer do PDH (NaN, infinitos, negativos): uso sempre
     /// em 0..=100.
@@ -250,7 +308,7 @@ mod tests {
                 1e300,
             ];
             for v in edges {
-                let rows = [(name.to_string(), v), (other.to_string(), v)];
+                let rows = [(name, v), (other, v)];
                 for luid in ["luid_0x00000000_0x0000d1e1", ""] {
                     let u = adapter_use(&rows, luid);
                     for x in [Some(u.usage), u.encode, u.decode, u.other.map(|o| o.1)]
@@ -278,7 +336,7 @@ mod tests {
                 v,
             )
         };
-        let rows = vec![
+        let owned = [
             row(10, "D1E1", 0, "3D", 30.0),
             row(11, "D1E1", 0, "3D", 25.0),
             row(10, "D1E1", 1, "Copy", 70.0),
@@ -287,43 +345,64 @@ mod tests {
             row(13, "AAAA", 0, "3D", 99.0),
             row(14, "D1E1", 2, "3D", f64::NAN),
         ];
+        let rows: Vec<(&str, f64)> = owned.iter().map(|(s, v)| (s.as_str(), *v)).collect();
         let u = adapter_use(&rows, l);
         assert_eq!(u.usage, 100.0); // 80 + 50 na mesma engine de decode, teto 100
         assert_eq!(u.decode, Some(100.0));
         assert_eq!(u.encode, None);
         let only3d = adapter_use(&rows[..3], l);
         assert_eq!(only3d.usage, 70.0);
-        let codec = adapter_use(&[row(1, "D1E1", 5, "VideoCodec", 12.0)], l);
-        assert_eq!((codec.encode, codec.decode), (Some(12.0), Some(12.0)));
+        let codec = row(1, "D1E1", 5, "VideoCodec", 12.0);
+        let codec_u = adapter_use(&[(codec.0.as_str(), codec.1)], l);
+        assert_eq!((codec_u.encode, codec_u.decode), (Some(12.0), Some(12.0)));
         assert_eq!(adapter_use(&rows, "luid_0x1_"), AdapterUse::default());
         // Fora o 3D e o vídeo: a Copy (a engine 3D do outro adaptador não entra).
         assert_eq!(u.other, Some(("Copy".into(), 70.0)));
         assert_eq!(adapter_use(&rows[..2], l).other, None);
         // Empate: o tipo de nome menor (resultado estável entre coletas).
+        let tie_a = row(1, "D1E1", 6, "Compute_0", 5.0);
+        let tie_b = row(1, "D1E1", 1, "Copy", 5.0);
         let tie = adapter_use(
-            &[
-                row(1, "D1E1", 6, "Compute_0", 5.0),
-                row(1, "D1E1", 1, "Copy", 5.0),
-            ],
+            &[(tie_a.0.as_str(), tie_a.1), (tie_b.0.as_str(), tie_b.1)],
             l,
         );
         assert_eq!(tie.other, Some(("Compute_0".into(), 5.0)));
+
+        // Roteamento para múltiplos adaptadores (incluindo um sem prefixo PDH).
+        let multi = aggregate_adapter_use(
+            &[Some(l), None, Some("luid_0x00000000_0x0000AAAA_phys_")],
+            |emit| {
+                for &(n, v) in &rows {
+                    emit(n, v);
+                }
+                Ok(())
+            },
+        )
+        .expect("multi");
+        assert_eq!(multi[0].usage, 100.0);
+        assert_eq!(multi[1], AdapterUse::default());
+        assert_eq!(multi[2].usage, 99.0);
     }
 
     #[test]
     fn instancia_de_engine() {
         assert_eq!(
-            parse("pid_1234_luid_0x00000000_0x0000D1E1_phys_0_eng_3_engtype_VideoDecode"),
-            Some((1234, "luid_0x00000000_0x0000D1E1_phys_0", "VideoDecode"))
+            parse_engine("pid_1234_luid_0x00000000_0x0000D1E1_phys_0_eng_3_engtype_VideoDecode"),
+            Some((
+                1234,
+                "luid_0x00000000_0x0000D1E1_phys_0",
+                "3",
+                "VideoDecode"
+            ))
         );
-        assert_eq!(parse("luid_0x0_phys_0_eng_0_engtype_3D"), None);
-        assert_eq!(parse("pid_x_luid_0_eng_0_engtype_3D"), None);
+        assert_eq!(parse_engine("luid_0x0_phys_0_eng_0_engtype_3D"), None);
+        assert_eq!(parse_engine("pid_x_luid_0_eng_0_engtype_3D"), None);
     }
 
     #[test]
     fn maior_por_tipo_e_filtro_do_adaptador() {
         let l = "luid_0x00000000_0x0000d1e1_phys_";
-        let rows: Vec<(String, f64)> = [
+        let rows = [
             (
                 "pid_10_luid_0x00000000_0x0000D1E1_phys_0_eng_0_engtype_3D",
                 40.0,
@@ -344,16 +423,73 @@ mod tests {
                 "pid_11_luid_0x00000000_0x0000D1E1_phys_0_eng_0_engtype_3D",
                 150.0,
             ),
-        ]
-        .into_iter()
-        .map(|(n, v)| (n.to_string(), v))
-        .collect();
+        ];
         let g = group(&rows, l);
         assert_eq!(
             g[&10],
             vec![("3D".to_string(), 40.0), ("Copy".to_string(), 9.0)]
         );
         assert_eq!(g[&11], vec![("3D".to_string(), 100.0)]);
+        let multi = aggregate_per_gpu(
+            &[Some(l), Some("luid_0x00000000_0x0000AAAA_phys_")],
+            |emit| {
+                for &(n, v) in &rows {
+                    emit(n, v);
+                }
+                Ok(())
+            },
+        )
+        .expect("multi");
+        assert_eq!(multi[1][&10], vec![("3D".to_string(), 99.0)]);
+    }
+
+    #[test]
+    fn ciclo_de_vida_e_tolerancia_ao_ocultar() {
+        let mut c = EngineCollector::new();
+        let open = std::cell::Cell::new(false);
+        let warm = |this: &mut EngineCollector, ok: bool| {
+            this.prepare_with(
+                true,
+                open.get(),
+                |t| {
+                    open.set(false);
+                    t.close();
+                },
+                |t| {
+                    if ok {
+                        open.set(true);
+                        t.samples = 1;
+                    }
+                    ok
+                },
+            )
+        };
+        // Se o aquecimento falhar, não dorme nem marca como aberto.
+        assert!(!warm(&mut c, false));
+        assert!(!open.get() && c.samples == 0);
+        // Sucesso no aquecimento -> retorna true e abre.
+        assert!(warm(&mut c, true));
+        assert!(open.get() && c.samples == 1);
+        // Já aquecido -> não repete aquecimento.
+        assert!(!warm(&mut c, true));
+        // 1º ciclo oculto mantém aberto; voltar à aba não reaquece.
+        assert!(!c.prepare_with(false, open.get(), |_| unreachable!(), |_| unreachable!()));
+        assert!(open.get() && c.hidden == 1);
+        assert!(!warm(&mut c, true));
+        assert_eq!(c.hidden, 0);
+        // 2 ciclos ocultos seguidos fecham a consulta.
+        assert!(!c.prepare_with(false, open.get(), |_| unreachable!(), |_| unreachable!()));
+        assert!(open.get() && c.hidden == 1);
+        assert!(!c.prepare_with(
+            false,
+            open.get(),
+            |t| {
+                open.set(false);
+                t.close();
+            },
+            |_| unreachable!()
+        ));
+        assert!(!open.get() && c.samples == 0 && c.hidden == 0);
     }
 
     /// Abre a consulta real: a 1ª coleta não tem taxa; a 2ª tem linhas de algum processo.
@@ -365,7 +501,8 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(300));
         let t = std::time::Instant::now();
         assert_eq!(c.collect(), Ok(true));
-        let rows = c.rows().expect("linhas");
+        let (q, slot) = c.open.as_ref().expect("aberta");
+        let rows = q.array(slot).expect("linhas");
         println!("{} instâncias em {:?}", rows.len(), t.elapsed());
         assert!(!rows.is_empty());
     }

@@ -335,7 +335,7 @@ pub(super) fn draw_disks(
                 .is_ok_and(|b| matches!(b, crate::model::Bus::Spaces))
             && members > 0
         {
-            name = tr(&format!("{letters} {model} ({members} members)")).into_owned();
+            name = format!("{letters} {model} ({members}{}", tr(" members)"));
         }
         // Pela largura no terminal (nome do PnP com caracteres largos não empurra as colunas).
         let name_cell = table::cell(&name, name_w.saturating_sub(1), false);

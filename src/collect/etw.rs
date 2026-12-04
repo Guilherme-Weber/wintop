@@ -371,10 +371,7 @@ impl Session {
     /// Inicia a sessão `wintop-fps-s<sessão do Windows>` (uma instância do wintop por sessão:
     /// uma sessão ETW que sobrou de uma execução interrompida é parada antes).
     pub fn start() -> Result<Self, String> {
-        let sid = crate::instance::session_id().map_err(|e| match e {
-            crate::instance::Error::Os(e) => format!("session id: {}", e.message()),
-            crate::instance::Error::AlreadyRunning => "session id".to_string(),
-        })?;
+        let sid = crate::win::session_id().map_err(|e| format!("session id: {}", e.message()))?;
         Self::start_named(&format!("wintop-fps-s{sid}"))
     }
 

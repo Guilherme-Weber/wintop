@@ -30,6 +30,7 @@ use windows::Win32::System::Threading::{
 };
 use windows::core::{HRESULT, PCSTR, PCWSTR, w};
 
+use super::cpu::{Pin, read_topology_info};
 use crate::model::{CpuSensors, Metric, fail, neutral};
 use crate::win::{SecurityDescriptor, own, wide};
 
@@ -124,84 +125,6 @@ fn intel_thermal_features() -> (bool, bool) {
     }
     let eax = __cpuid(6).eax;
     (eax & 1 != 0, eax & (1 << 6) != 0)
-}
-
-/// Um lógico para prender a thread: grupo e máscara de um único bit.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Pin {
-    group: u16,
-    mask: u64,
-}
-
-/// Núcleos e pacotes físicos (um lógico de cada) pelos registros
-/// `SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX`: `GroupCount` u16 em +30 e `GROUP_AFFINITY` (máscara
-/// u64, grupo u16) de 16 bytes a partir de +32. O primeiro bit da primeira máscara representa o
-/// núcleo (os irmãos SMT leem o mesmo sensor).
-fn parse_pins(b: &[u8]) -> (Vec<Pin>, Vec<Pin>) {
-    const CORE: u32 = 0;
-    const PACKAGE: u32 = 3;
-    let (mut cores, mut packages) = (Vec::new(), Vec::new());
-    let u32_at = |o: usize| -> Option<u32> {
-        Some(u32::from_le_bytes(
-            b.get(o..o.checked_add(4)?)?.try_into().ok()?,
-        ))
-    };
-    let mut off = 0usize;
-    while let (Some(rel), Some(size)) = (u32_at(off), u32_at(off.saturating_add(4))) {
-        let size = size as usize;
-        let Some(end) = off.checked_add(size).filter(|&e| size >= 8 && e <= b.len()) else {
-            break;
-        };
-        let rec = &b[off..end];
-        if rel == CORE || rel == PACKAGE {
-            let first = || -> Option<Pin> {
-                let groups = u16::from_le_bytes(rec.get(30..32)?.try_into().ok()?);
-                if groups == 0 {
-                    return None;
-                }
-                let mask = u64::from_le_bytes(rec.get(32..40)?.try_into().ok()?);
-                let group = u16::from_le_bytes(rec.get(40..42)?.try_into().ok()?);
-                (mask != 0).then(|| Pin {
-                    group,
-                    mask: 1 << mask.trailing_zeros(),
-                })
-            };
-            if let Some(p) = first() {
-                if rel == CORE {
-                    cores.push(p);
-                } else {
-                    packages.push(p);
-                }
-            }
-        }
-        off = end;
-    }
-    (cores, packages)
-}
-
-/// Núcleos e pacotes pela topologia do Windows (buffer alinhado em 8).
-fn processor_pins() -> Result<(Vec<Pin>, Vec<Pin>), String> {
-    use windows::Win32::System::SystemInformation::{
-        GetLogicalProcessorInformationEx, RelationAll,
-    };
-    let mut len = 0u32;
-    // SAFETY: primeira chamada só mede o buffer.
-    let _ = unsafe { GetLogicalProcessorInformationEx(RelationAll, None, &raw mut len) };
-    if len == 0 {
-        return Err("GetLogicalProcessorInformationEx returned no data".into());
-    }
-    let mut buf = vec![0u64; (len as usize).div_ceil(8)];
-    // SAFETY: buffer alinhado de pelo menos `len` bytes.
-    unsafe {
-        GetLogicalProcessorInformationEx(RelationAll, Some(buf.as_mut_ptr().cast()), &raw mut len)
-    }
-    .map_err(|e| format!("GetLogicalProcessorInformationEx: {e}"))?;
-    let bytes = crate::win::u64_bytes(&buf, len as usize);
-    let (cores, packages) = parse_pins(bytes);
-    if cores.is_empty() || packages.is_empty() {
-        return Err("processor topology has no cores".into());
-    }
-    Ok((cores, packages))
 }
 
 /// Afinidade da thread trocada para um lógico; a original volta no Drop. O MSR é lido no
@@ -521,69 +444,10 @@ fn module_path(module: &str) -> Result<PathBuf, String> {
 /// Teto para os módulos (os reais têm ~10 KB).
 const MAX_MODULE_BYTES: u64 = 16 << 20;
 
-/// Lê um módulo do PawnIO pelo handle sem seguir reparse points, hardlinks, pipes ou UNC, com
-/// teto de tamanho (seguro mesmo em pasta portátil gravável pelo usuário).
+/// Lê um módulo do PawnIO pelo `userfile` (sem seguir links, junctions intermediárias ou
+/// hardlinks, com teto de tamanho — seguro mesmo em pasta portátil gravável pelo usuário).
 fn read_module_safe(path: &std::path::Path) -> Result<Vec<u8>, String> {
-    use std::io::Read;
-    use std::os::windows::io::AsRawHandle;
-    use windows::Win32::Foundation::GENERIC_READ;
-    use windows::Win32::Storage::FileSystem::{
-        BY_HANDLE_FILE_INFORMATION, CreateFileW, FILE_ATTRIBUTE_DIRECTORY,
-        FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
-        FILE_TYPE_DISK, GetFileInformationByHandle, GetFileType, OPEN_EXISTING, SECURITY_ANONYMOUS,
-        SECURITY_SQOS_PRESENT,
-    };
-
-    if !crate::win::is_local_absolute(path) {
-        return Err(format!("{} is not a local path (refused)", path.display()));
-    }
-    let w = crate::win::wide_os(path.as_os_str());
-    // SAFETY: caminho terminado em zero; flags impedem seguir reparse points ou impersonação.
-    let h = unsafe {
-        CreateFileW(
-            PCWSTR(w.as_ptr()),
-            GENERIC_READ.0,
-            FILE_SHARE_READ,
-            None,
-            OPEN_EXISTING,
-            FILE_FLAG_OPEN_REPARSE_POINT | SECURITY_SQOS_PRESENT | SECURITY_ANONYMOUS,
-            None,
-        )
-    }
-    .map_err(|e| format!("{}: {e}", path.display()))?;
-    // SAFETY: CreateFileW teve sucesso; handle válido e sem outro dono.
-    let owned = unsafe { own(h) };
-    let raw = HANDLE(owned.as_raw_handle());
-    // SAFETY: handle válido.
-    if unsafe { GetFileType(raw) } != FILE_TYPE_DISK {
-        return Err(format!("{} is not a disk file (refused)", path.display()));
-    }
-    let mut info = BY_HANDLE_FILE_INFORMATION::default();
-    // SAFETY: handle válido; estrutura local.
-    unsafe { GetFileInformationByHandle(raw, &raw mut info) }
-        .map_err(|e| format!("{}: {e}", path.display()))?;
-    if info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
-        return Err(format!("{} is a link (refused)", path.display()));
-    }
-    if info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0 {
-        return Err(format!("{} is a directory (refused)", path.display()));
-    }
-    if info.nNumberOfLinks > 1 {
-        return Err(format!("{} is a hardlink (refused)", path.display()));
-    }
-    let mut buf = Vec::new();
-    let n = std::fs::File::from(owned)
-        .take(MAX_MODULE_BYTES.saturating_add(1))
-        .read_to_end(&mut buf)
-        .map_err(|e| format!("{}: {e}", path.display()))?;
-    if n as u64 > MAX_MODULE_BYTES {
-        return Err(format!(
-            "{} is larger than {} MB",
-            path.display(),
-            MAX_MODULE_BYTES >> 20
-        ));
-    }
-    Ok(buf)
+    crate::userfile::read_file(path, MAX_MODULE_BYTES)
 }
 
 /// Núcleos e pacotes da Intel, com o TjMax de cada um (lido na abertura).
@@ -653,7 +517,10 @@ impl PawnIoCollector {
     }
 
     fn open_intel(package_sensor: bool) -> Result<State, String> {
-        let (cores, packages) = processor_pins()?;
+        let info = read_topology_info()?;
+        if info.core_pins.is_empty() || info.package_pins.is_empty() {
+            return Err("processor topology has no cores".into());
+        }
         let module = read_module_safe(&module_path(INTEL_MODULE)?)?;
         let pio = PawnIo::open(&module, "IntelMSR", false)?;
         // TjMax de cada núcleo e pacote, com a thread nele (pode variar entre soquetes).
@@ -664,11 +531,13 @@ impl PawnIoCollector {
                 .map_or(TJMAX_DEFAULT, tjmax_from_raw);
             Ok((p, t))
         };
-        let cores = cores
+        let cores = info
+            .core_pins
             .into_iter()
             .map(tjmax)
             .collect::<Result<Vec<_>, _>>()?;
-        let packages = packages
+        let packages = info
+            .package_pins
             .into_iter()
             .map(tjmax)
             .collect::<Result<Vec<_>, _>>()?;
@@ -699,56 +568,101 @@ impl PawnIoCollector {
                 kind: Kind::Amd(support),
                 joules_per_count,
                 last_energy,
-            } => Ok(read_amd(pio, support, joules_per_count, last_energy)),
+            } => Ok(read_amd(
+                &pio.as_ref(),
+                support,
+                joules_per_count,
+                last_energy,
+            )),
             State::Ready {
                 pio,
                 kind: Kind::Intel(topo),
                 joules_per_count,
                 last_energy,
-            } => Ok(read_intel(pio, topo, joules_per_count, last_energy)),
+            } => Ok(read_intel(
+                &pio.as_ref(),
+                topo,
+                joules_per_count,
+                last_energy,
+            )),
         }
     }
 }
 
+trait AmdIo {
+    fn with_pci_lock<T>(&self, f: impl FnOnce(&dyn Fn(u32) -> Result<u32, String>) -> T) -> T;
+    fn msr(&self, msr: u64) -> Result<u64, String>;
+}
+
+impl AmdIo for &PawnIo {
+    fn with_pci_lock<T>(&self, f: impl FnOnce(&dyn Fn(u32) -> Result<u32, String>) -> T) -> T {
+        // Um `Access_PCI` para todas as leituras SMN da coleta: menos disputa com outros
+        // monitores, e Tctl e CCDs ficam coerentes (ou todos lidos, ou a mesma causa).
+        let lock = self.lock();
+        f(&|addr| {
+            lock.as_ref().map_err(Clone::clone)?;
+            self.smn_locked(addr)
+        })
+    }
+
+    fn msr(&self, msr: u64) -> Result<u64, String> {
+        (*self).msr(msr)
+    }
+}
+
+trait IntelIo {
+    fn with_pin<T>(
+        &self,
+        pin: Pin,
+        f: impl FnOnce(&dyn Fn(u64) -> Result<u64, String>) -> T,
+    ) -> Result<T, String>;
+}
+
+impl IntelIo for &PawnIo {
+    fn with_pin<T>(
+        &self,
+        pin: Pin,
+        f: impl FnOnce(&dyn Fn(u64) -> Result<u64, String>) -> T,
+    ) -> Result<T, String> {
+        let _pin = Pinned::to(pin)?;
+        Ok(f(&|msr| (*self).msr(msr)))
+    }
+}
+
 fn read_amd(
-    pio: &PawnIo,
+    io: &impl AmdIo,
     support: &CpuSupport,
     jpc: &Result<f64, String>,
     last_energy: &mut [Option<(Instant, u32)>],
 ) -> CpuSensors {
-    // Um `Access_PCI` para todas as leituras SMN da coleta: menos disputa com outros
-    // monitores, e Tctl e CCDs ficam coerentes (ou todos lidos, ou a mesma causa).
-    let lock = pio.lock();
-    let smn = |addr: u32| -> Result<u32, String> {
-        lock.as_ref().map_err(Clone::clone)?;
-        pio.smn_locked(addr)
-    };
-    let tctl = smn(SMN_THM_TCON_CUR_TMP).map(tctl_from_raw).or_else(fail);
-    let ccds = match support.ccd_base {
-        None => neutral("not validated on this CPU family"),
-        Some(base) => {
-            let mut list = Vec::new();
-            let mut err = None;
-            for c in 0..support.ccds {
-                match smn(base + c * 4) {
-                    Ok(raw) => {
-                        if let Some(t) = ccd_from_raw(raw) {
-                            list.push((format!("CCD{}", c + 1), t));
+    let (tctl, ccds) = io.with_pci_lock(|smn| {
+        let tctl = smn(SMN_THM_TCON_CUR_TMP).map(tctl_from_raw).or_else(fail);
+        let ccds = match support.ccd_base {
+            None => neutral("not validated on this CPU family"),
+            Some(base) => {
+                let mut list = Vec::new();
+                let mut err = None;
+                for c in 0..support.ccds {
+                    match smn(base + c * 4) {
+                        Ok(raw) => {
+                            if let Some(t) = ccd_from_raw(raw) {
+                                list.push((format!("CCD{}", c + 1), t));
+                            }
                         }
+                        Err(e) => err = Some(format!("CCD{}: {e}", c + 1)),
                     }
-                    Err(e) => err = Some(format!("CCD{}: {e}", c + 1)),
+                }
+                // Um CCD que falhou não some calado: a causa aparece no lugar da lista.
+                match (list.is_empty(), err) {
+                    (_, Some(e)) => fail(e),
+                    (false, None) => Ok(list),
+                    (true, None) => fail("no valid CCD sensor"),
                 }
             }
-            // Um CCD que falhou não some calado: a causa aparece no lugar da lista.
-            match (list.is_empty(), err) {
-                (_, Some(e)) => fail(e),
-                (false, None) => Ok(list),
-                (true, None) => fail("no valid CCD sensor"),
-            }
-        }
-    };
-    drop(lock);
-    let energy = pio.msr(MSR_PKG_ENERGY_STAT);
+        };
+        (tctl, ccds)
+    });
+    let energy = io.msr(MSR_PKG_ENERGY_STAT);
     let package_power = match last_energy.first_mut() {
         Some(last) => power(jpc, last, energy),
         None => fail("no energy counter"),
@@ -757,7 +671,7 @@ fn read_amd(
 }
 
 fn read_intel(
-    pio: &PawnIo,
+    io: &impl IntelIo,
     topo: &IntelTopo,
     jpc: &Result<f64, String>,
     last_energy: &mut [Option<(Instant, u32)>],
@@ -765,7 +679,9 @@ fn read_intel(
     let mut zones = Vec::with_capacity(topo.cores.len() + topo.packages.len());
     let mut err = None;
     for (i, &(pin, tjmax)) in topo.cores.iter().enumerate() {
-        let raw = Pinned::to(pin).and_then(|_pin| pio.msr(IA32_THERM_STATUS));
+        let raw = io
+            .with_pin(pin, |msr| msr(IA32_THERM_STATUS))
+            .and_then(|r| r);
         match raw {
             Ok(raw) => {
                 if let Some(t) = intel_temp(raw, tjmax, true) {
@@ -780,13 +696,17 @@ fn read_intel(
     let mut pkg_err = None;
     let mut watts_sum: Metric<f64> = Ok(0.0);
     for (p, (&(pin, tjmax), last)) in topo.packages.iter().zip(last_energy).enumerate() {
-        let pinned = Pinned::to(pin);
-        let read = |msr: u64| -> Result<u64, String> {
-            pinned.as_ref().map_err(Clone::clone)?;
-            pio.msr(msr)
+        let pkg_read = io.with_pin(pin, |msr| {
+            let therm = topo.package_sensor.then(|| msr(IA32_PACKAGE_THERM_STATUS));
+            let energy = msr(MSR_PKG_ENERGY_STATUS);
+            (therm, energy)
+        });
+        let (therm, energy) = match pkg_read {
+            Ok(pair) => pair,
+            Err(e) => (topo.package_sensor.then(|| Err(e.clone())), Err(e)),
         };
-        if topo.package_sensor {
-            match read(IA32_PACKAGE_THERM_STATUS) {
+        if let Some(therm) = therm {
+            match therm {
                 Ok(raw) => {
                     let t = intel_temp(raw, tjmax, false).unwrap_or(tjmax);
                     hottest_pkg = Some(hottest_pkg.map_or(t, |h| h.max(t)));
@@ -797,8 +717,7 @@ fn read_intel(
                 Err(e) => pkg_err = Some(format!("package {p}: {e}")),
             }
         }
-        let w = power(jpc, last, read(MSR_PKG_ENERGY_STATUS));
-        drop(pinned);
+        let w = power(jpc, last, energy);
         watts_sum = match (watts_sum, w) {
             (Ok(a), Ok(b)) => Ok(a + b),
             (Err(e), _) | (_, Err(e)) => Err(e),
@@ -901,55 +820,6 @@ mod tests {
     }
 
     /// Registro `SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX` de núcleo/pacote com uma máscara.
-    fn pin_record(rel: u32, mask: u64, group: u16) -> Vec<u8> {
-        let mut r = vec![0u8; 48];
-        r[..4].copy_from_slice(&rel.to_le_bytes());
-        r[4..8].copy_from_slice(&48u32.to_le_bytes());
-        r[30..32].copy_from_slice(&1u16.to_le_bytes());
-        r[32..40].copy_from_slice(&mask.to_le_bytes());
-        r[40..42].copy_from_slice(&group.to_le_bytes());
-        r
-    }
-
-    #[test]
-    fn nucleos_e_pacotes_da_topologia() {
-        let mut b = pin_record(3, 0xFF, 0);
-        b.extend(pin_record(0, 0b1100, 0));
-        b.extend(pin_record(2, 0, 0)); // cache: ignorado
-        b.extend(pin_record(0, 1 << 40, 1));
-        let (cores, packages) = parse_pins(&b);
-        assert_eq!(
-            cores,
-            vec![
-                Pin {
-                    group: 0,
-                    mask: 0b100
-                },
-                Pin {
-                    group: 1,
-                    mask: 1 << 40
-                }
-            ]
-        );
-        assert_eq!(packages, vec![Pin { group: 0, mask: 1 }]);
-        // Registro truncado ou com tamanho zero não trava nem lê fora.
-        let (c, p) = parse_pins(&b[..50]);
-        assert_eq!((c.len(), p.len()), (0, 1));
-        let mut zero = pin_record(0, 1, 0);
-        zero[4..8].copy_from_slice(&0u32.to_le_bytes());
-        assert_eq!(parse_pins(&zero), (vec![], vec![]));
-    }
-
-    #[test]
-    fn fuzz_topologia_intel() {
-        let mut seed = pin_record(3, 0xFF, 0);
-        seed.extend(pin_record(0, 0b11, 0));
-        crate::fuzz::run("intel_pins", &[seed], 256, |_, b| {
-            let (c, p) = parse_pins(b);
-            assert!(c.iter().chain(&p).all(|x| x.mask.count_ones() == 1));
-        });
-    }
-
     /// O MSR por núcleo (Intel) é lido no processador onde a thread roda: com a afinidade
     /// trocada, a thread está mesmo no núcleo pedido, e a afinidade original volta no Drop.
     #[test]
@@ -957,8 +827,8 @@ mod tests {
         use windows::Win32::System::Threading::{
             GetCurrentProcessorNumber, GetThreadGroupAffinity,
         };
-        let (cores, packages) = processor_pins().expect("topologia");
-        assert!(!packages.is_empty());
+        let info = read_topology_info().expect("topologia");
+        assert!(!info.package_pins.is_empty());
         let affinity = || {
             let mut ga = GROUP_AFFINITY::default();
             // SAFETY: pseudo-handle da própria thread; estrutura local.
@@ -968,7 +838,7 @@ mod tests {
             (ga.Group, ga.Mask)
         };
         let before = affinity();
-        for p in cores {
+        for p in info.core_pins {
             let _pin = Pinned::to(p).expect("trocar afinidade");
             // Número do lógico dentro do grupo da thread (o grupo é o da afinidade).
             // SAFETY: sem pré-condições.
@@ -976,6 +846,154 @@ mod tests {
             assert_eq!((affinity().0, 1u64 << n), (p.group, p.mask));
         }
         assert_eq!(affinity(), before);
+    }
+
+    #[test]
+    fn agregacao_amd_e_intel() {
+        use std::collections::HashMap;
+        struct FakeAmd {
+            smn: Result<HashMap<u32, u32>, String>,
+            energy: Result<u64, String>,
+        }
+        impl AmdIo for FakeAmd {
+            fn with_pci_lock<T>(
+                &self,
+                f: impl FnOnce(&dyn Fn(u32) -> Result<u32, String>) -> T,
+            ) -> T {
+                f(&|addr| match &self.smn {
+                    Ok(m) => m
+                        .get(&addr)
+                        .copied()
+                        .ok_or_else(|| format!("missing smn {addr:#x}")),
+                    Err(e) => Err(e.clone()),
+                })
+            }
+            fn msr(&self, _msr: u64) -> Result<u64, String> {
+                self.energy.clone()
+            }
+        }
+
+        let sup = cpu_support(0x19, 0x21).expect("Zen 3");
+        let t0 = Instant::now();
+        let mut last = vec![Some((t0 - Duration::from_secs(1), 100))];
+        let amd_ok = FakeAmd {
+            smn: Ok(HashMap::from([
+                (SMN_THM_TCON_CUR_TMP, 500u32 << 21), // 62.5 C
+                (0x0005_9954, (1 << 11) | 872),       // (872*0.125 - 49) = 60.0 C
+                (0x0005_9958, (1 << 11) | 888),       // 62.0 C
+            ])),
+            energy: Ok(150),
+        };
+        let s = read_amd(&amd_ok, &sup, &Ok(0.5), &mut last);
+        assert_eq!(s.tctl, Ok(62.5));
+        assert_eq!(
+            s.ccds,
+            Ok(vec![("CCD1".into(), 60.0), ("CCD2".into(), 62.0)])
+        );
+        assert!(matches!(s.package_power, Ok(w) if (w - 25.0).abs() < 2.0));
+
+        // Família sem CCD validado -> neutral; erro no lock Access_PCI propaga para Tctl e CCDs.
+        let sup_zen4 = cpu_support(0x19, 0x61).expect("Zen 4");
+        let s_zen4 = read_amd(&amd_ok, &sup_zen4, &Ok(0.5), &mut last);
+        assert_eq!(s_zen4.ccds, neutral("not validated on this CPU family"));
+
+        let amd_lock_err = FakeAmd {
+            smn: Err("Access_PCI denied".into()),
+            energy: Ok(160),
+        };
+        let s_lock = read_amd(&amd_lock_err, &sup, &Ok(0.5), &mut last);
+        assert_eq!(s_lock.tctl, fail("Access_PCI denied"));
+        assert_eq!(s_lock.ccds, fail("CCD2: Access_PCI denied"));
+
+        // CCD parcial falho não some calado: envenena `ccds`.
+        let amd_ccd_err = FakeAmd {
+            smn: Ok(HashMap::from([
+                (SMN_THM_TCON_CUR_TMP, 500u32 << 21),
+                (0x0005_9954, (1 << 11) | 872),
+            ])),
+            energy: Ok(170),
+        };
+        assert!(
+            read_amd(&amd_ccd_err, &sup, &Ok(0.5), &mut last)
+                .ccds
+                .is_err()
+        );
+
+        // Intel: pacote único, fallback sem sensor de pacote, multi-soquete e erro parcial.
+        struct FakeIntel {
+            regs: HashMap<(u16, u64, u64), Result<u64, String>>,
+        }
+        impl IntelIo for FakeIntel {
+            fn with_pin<T>(
+                &self,
+                pin: Pin,
+                f: impl FnOnce(&dyn Fn(u64) -> Result<u64, String>) -> T,
+            ) -> Result<T, String> {
+                Ok(f(&|msr| {
+                    self.regs
+                        .get(&(pin.group, pin.mask, msr))
+                        .cloned()
+                        .unwrap_or_else(|| Err(format!("missing msr {msr:#x}")))
+                }))
+            }
+        }
+        let therm_valid = |tjmax: u64, below: u64| (1u64 << 31) | ((tjmax - below) << 16);
+        let c0 = Pin { group: 0, mask: 1 };
+        let c1 = Pin { group: 0, mask: 2 };
+        let p0 = Pin { group: 0, mask: 1 };
+        let p1 = Pin { group: 1, mask: 1 };
+        // Multi-soquete com package_sensor = true: Package 0 e Package 1 nas zonas, tctl = mais
+        // quente, potência somada entre soquetes e limit = maior TjMax.
+        let intel = FakeIntel {
+            regs: HashMap::from([
+                ((0, 1, IA32_THERM_STATUS), Ok(therm_valid(100, 60))),
+                ((0, 2, IA32_THERM_STATUS), Ok(therm_valid(105, 72))),
+                ((0, 1, IA32_PACKAGE_THERM_STATUS), Ok((100 - 65) << 16)),
+                ((1, 1, IA32_PACKAGE_THERM_STATUS), Ok((105 - 70) << 16)),
+                ((0, 1, MSR_PKG_ENERGY_STATUS), Ok(200)),
+                ((1, 1, MSR_PKG_ENERGY_STATUS), Ok(300)),
+            ]),
+        };
+        let topo = IntelTopo {
+            cores: vec![(c0, 100.0), (c1, 105.0)],
+            packages: vec![(p0, 100.0), (p1, 105.0)],
+            package_sensor: true,
+        };
+        let mut intel_last = vec![
+            Some((t0 - Duration::from_secs(1), 150)),
+            Some((t0 - Duration::from_secs(1), 250)),
+        ];
+        let si = read_intel(&intel, &topo, &Ok(0.5), &mut intel_last);
+        assert_eq!(si.tctl, Ok(70.0));
+        assert_eq!(si.limit, 105.0);
+        assert_eq!(
+            si.ccds,
+            Ok(vec![
+                ("Core 0".into(), 60.0),
+                ("Core 1".into(), 72.0),
+                ("Package 0".into(), 65.0),
+                ("Package 1".into(), 70.0),
+            ])
+        );
+        assert!(matches!(si.package_power, Ok(w) if (w - 50.0).abs() < 4.0));
+
+        // Sem sensor de pacote: fallback para o núcleo mais quente.
+        let topo_no_pkg = IntelTopo {
+            cores: vec![(c0, 100.0), (c1, 105.0)],
+            packages: vec![(p0, 100.0)],
+            package_sensor: false,
+        };
+        let mut last1 = vec![Some((t0 - Duration::from_secs(1), 150))];
+        let si_no_pkg = read_intel(&intel, &topo_no_pkg, &Ok(0.5), &mut last1);
+        assert_eq!(si_no_pkg.tctl, Ok(72.0));
+
+        // Falha parcial de núcleo envenena `zones`.
+        let mut intel_err = FakeIntel { regs: intel.regs };
+        intel_err
+            .regs
+            .insert((0, 2, IA32_THERM_STATUS), Err("msr fault".into()));
+        let si_err = read_intel(&intel_err, &topo_no_pkg, &Ok(0.5), &mut last1);
+        assert_eq!(si_err.ccds, fail("Core 1: msr fault"));
     }
 
     #[test]

@@ -399,7 +399,7 @@ fn empty_track_glyph() -> &'static str {
     if glyphs::get() != Glyphs::Braille {
         // Em blocos: sombra leve (WGL4), que se distingue do cheio mesmo sem cor.
         "░"
-    } else if crate::ui::theme::no_color() || crate::ui::theme::th().name == "mono" {
+    } else if crate::ui::theme::th().is_mono() {
         "⣀"
     } else {
         "⣿"

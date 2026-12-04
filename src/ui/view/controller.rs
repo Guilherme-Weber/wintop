@@ -1,0 +1,515 @@
+//! Controlador puro da interface: traduz teclas, mouse, colagem e coletas em mutações do
+//! [`State`] e [`Effect`]s para o laço de eventos executar no sistema.
+
+use ratatui::crossterm::event::{
+    KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
+
+use super::table::TableInput;
+use super::{Modal, Prefs, RuntimeJob, State, Tab, UpdateUi};
+use crate::config::Config;
+use crate::engine::{Engine, STEP_MS, Seen, clamp_interval};
+use crate::ui::theme;
+
+/// Ações com efeito externo pedidas pelo controlador puro da interface.
+#[derive(Debug, PartialEq)]
+pub(in crate::ui) enum Effect {
+    Quit,
+    SetInterval(u64),
+    SetView(crate::model::View),
+    SetTheme {
+        name: String,
+        colors: Vec<(String, String)>,
+        honor_no_color: bool,
+    },
+    SetMouse(bool),
+    SetDebug(bool),
+    SetLanguage(crate::i18n::Lang),
+    SetRtssIgnored(Vec<String>),
+    SaveConfig,
+    EndProcess {
+        pid: u32,
+        name: String,
+        create: u64,
+    },
+    RunRuntimes(RuntimeJob),
+    StartUpdate(String),
+    LogConfigWarnings(Vec<String>),
+}
+
+/// Tecla de atalho em minúscula (Caps Lock ligado não desliga `q`, `t`, `j`/`k`, Ctrl+C...).
+fn lower(code: KeyCode) -> KeyCode {
+    match code {
+        KeyCode::Char(c) => KeyCode::Char(c.to_ascii_lowercase()),
+        c => c,
+    }
+}
+
+fn is_bidi_override(c: char) -> bool {
+    matches!(
+        c,
+        '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+    )
+}
+
+/// Insere `c` no filtro se houver espaço e não for caractere de controle nem bidirecional.
+fn push_filter_char(filter: &mut String, c: char) -> bool {
+    if filter.chars().count() >= 64 || c.is_control() || is_bidi_override(c) {
+        return false;
+    }
+    filter.push(c);
+    true
+}
+
+impl State {
+    /// Abre a oferta de atualização somente quando nenhum outro modal captura o teclado.
+    pub(in crate::ui) fn on_update_offer(&mut self, version: String) -> bool {
+        if matches!(self.modal, Modal::None) {
+            self.modal = Modal::Update(UpdateUi::Offer(version));
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Controlador puro de teclado: altera `self` e devolve `(redesenhar, efeitos)`. Gravar o
+    /// config, trocar intervalo, tema e a visão do motor saem da comparação das preferências e
+    /// da aba (`derive_effects`), não de cada tecla.
+    pub(in crate::ui) fn on_key(
+        &mut self,
+        k: KeyEvent,
+        colors: &[(String, String)],
+        can_update: bool,
+    ) -> (bool, Vec<Effect>) {
+        self.derive_effects(colors, |st| st.key_action(k, can_update))
+    }
+
+    /// Texto colado (bracketed paste): entra apenas no filtro (primeira linha, sem controles nem
+    /// direcionais, até 64 caracteres); fora do filtro é ignorado para não disparar atalhos.
+    pub(in crate::ui) fn on_paste(&mut self, s: &str) -> bool {
+        if !matches!(self.modal, Modal::Filter) {
+            return false;
+        }
+        let first = s.split(['\r', '\n']).next().unwrap_or("");
+        let mut changed = false;
+        for c in first.chars() {
+            if self.filter.chars().count() >= 64 {
+                break;
+            }
+            if push_filter_char(&mut self.filter, c) {
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// Controlador puro de mouse: na ajuda rola o texto; nos demais modais é ignorado.
+    pub(in crate::ui) fn on_mouse(
+        &mut self,
+        m: MouseEvent,
+        colors: &[(String, String)],
+    ) -> (bool, Vec<Effect>) {
+        self.derive_effects(colors, |st| st.mouse_action(m))
+    }
+
+    /// Sincroniza os campos do estado vindos do config (abertura e recarregamento).
+    pub(in crate::ui) fn sync_config(&mut self, c: &Config, warnings: &[String], no_color: bool) {
+        self.set_prefs(Prefs {
+            interval_ms: clamp_interval(c.interval_ms),
+            theme: theme::build_with_no_color(&c.theme, &c.colors, no_color)
+                .name
+                .to_string(),
+            fold_pool: c.fold_pool.as_option(),
+            show_game: c.show_game,
+        });
+        self.frametime_alert_ms = c.frametime_alert_ms;
+        self.net_bytes = c.net_bytes;
+        self.notice = warnings.first().cloned();
+    }
+
+    /// Valores do config editado com o wintop aberto: atualiza o estado e devolve os efeitos.
+    pub(in crate::ui) fn apply_config(
+        &mut self,
+        c: &Config,
+        warnings: &[String],
+        no_color: bool,
+    ) -> Vec<Effect> {
+        self.sync_config(c, warnings, no_color);
+        let mut effects = vec![Effect::SetDebug(c.debug)];
+        if !warnings.is_empty() {
+            effects.push(Effect::LogConfigWarnings(warnings.to_vec()));
+        }
+        effects.extend([
+            Effect::SetTheme {
+                name: c.theme.clone(),
+                colors: c.colors.clone(),
+                honor_no_color: true,
+            },
+            Effect::SetInterval(self.interval_ms),
+            Effect::SetLanguage(c.language),
+            Effect::SetRtssIgnored(c.rtss_ignored.clone()),
+            Effect::SetMouse(c.mouse),
+        ]);
+        effects
+    }
+
+    /// Coletas novas do motor para o estado; devolve se a tela precisa de redesenho.
+    pub(in crate::ui) fn ingest(&mut self, engine: &Engine, seen: &mut Seen) -> bool {
+        let u = engine.updates(seen);
+        // Pausada, a tela fica como está: as coletas continuam, mas não entram no estado.
+        if self.paused {
+            return false;
+        }
+        let overview = self.tab == Tab::Overview;
+        let mut dirty = false;
+        if let Some(f) = u.fast {
+            self.push_fast(f);
+            dirty = true;
+        }
+        if let Some(s) = u.slow {
+            self.push_slow(s);
+            // Na aba Geral (temperaturas, PCIe) espera o tick; nas outras é o dado da aba.
+            dirty |= !overview;
+        }
+        if let Some(s) = u.fps {
+            self.push_fps(s);
+            // O número de FPS muda a cada 250 ms, mas só aparece na aba Geral (se visível).
+            dirty |= overview && !self.hide_game();
+        }
+        dirty
+    }
+
+    fn derive_effects(
+        &mut self,
+        colors: &[(String, String)],
+        action: impl FnOnce(&mut Self) -> (bool, Vec<Effect>),
+    ) -> (bool, Vec<Effect>) {
+        let (before, view) = (self.prefs(), self.view());
+        let (dirty, mut effects) = action(self);
+        let after = self.prefs();
+        if after.interval_ms != before.interval_ms {
+            effects.push(Effect::SetInterval(after.interval_ms));
+        }
+        if after.theme != before.theme {
+            effects.push(Effect::SetTheme {
+                name: after.theme.clone(),
+                colors: colors.to_vec(),
+                honor_no_color: false,
+            });
+        }
+        if self.view() != view {
+            effects.push(Effect::SetView(self.view()));
+        }
+        if after != before {
+            effects.push(Effect::SaveConfig);
+        }
+        (dirty, effects)
+    }
+
+    fn key_action(&mut self, k: KeyEvent, can_update: bool) -> (bool, Vec<Effect>) {
+        if k.kind != KeyEventKind::Press {
+            return (false, Vec::new());
+        }
+        let mut effects = Vec::new();
+        let ctrl_c =
+            lower(k.code) == KeyCode::Char('c') && k.modifiers.contains(KeyModifiers::CONTROL);
+        match &mut self.modal {
+            // Digitando o filtro da aba Processos/GPU: as teclas vão para o texto.
+            Modal::Filter => {
+                let mut dirty = true;
+                match k.code {
+                    KeyCode::Esc => {
+                        self.filter.clear();
+                        self.modal = Modal::None;
+                    }
+                    KeyCode::Enter => self.modal = Modal::None,
+                    KeyCode::Backspace => {
+                        dirty = self.filter.pop().is_some();
+                    }
+                    _ if ctrl_c => effects.push(Effect::Quit),
+                    KeyCode::Char(c) => dirty = push_filter_char(&mut self.filter, c),
+                    _ => dirty = false,
+                }
+                return (dirty, effects);
+            }
+            // Versão nova: `y` baixa, confere e troca (depois reabre); qualquer outra tecla deixa
+            // para a próxima abertura. Aplicando, só Ctrl+C sai.
+            Modal::Update(u) => {
+                if ctrl_c {
+                    effects.push(Effect::Quit);
+                    return (true, effects);
+                }
+                if let UpdateUi::Offer(v) = u {
+                    if lower(k.code) == KeyCode::Char('y') && can_update {
+                        let version = v.clone();
+                        self.modal = Modal::Update(UpdateUi::Applying(version.clone()));
+                        effects.push(Effect::StartUpdate(version));
+                    } else {
+                        self.modal = Modal::None;
+                    }
+                }
+                return (true, effects);
+            }
+            // Confirmação de encerrar processo: só `y` encerra; qualquer outra tecla cancela.
+            Modal::ConfirmEnd { .. } => {
+                if ctrl_c {
+                    effects.push(Effect::Quit);
+                    return (true, effects);
+                }
+                if let Modal::ConfirmEnd { pid, name, create } = std::mem::take(&mut self.modal)
+                    && lower(k.code) == KeyCode::Char('y')
+                {
+                    effects.push(Effect::EndProcess { pid, name, create });
+                }
+                return (true, effects);
+            }
+            // Ajuda aberta: setas/PgUp/PgDn/Home/End rolam; qualquer outra tecla fecha (Ctrl+C sai).
+            Modal::Help { offset, max } => {
+                if ctrl_c {
+                    effects.push(Effect::Quit);
+                } else {
+                    match lower(k.code) {
+                        KeyCode::Up | KeyCode::Char('k') => *offset = offset.saturating_sub(1),
+                        KeyCode::Down | KeyCode::Char('j') => {
+                            *offset = offset.saturating_add(1).min(*max);
+                        }
+                        KeyCode::PageUp => *offset = offset.saturating_sub(8),
+                        KeyCode::PageDown => *offset = offset.saturating_add(8).min(*max),
+                        KeyCode::Home => *offset = 0,
+                        KeyCode::End => *offset = *max,
+                        _ => self.modal = Modal::None,
+                    }
+                }
+                return (true, effects);
+            }
+            Modal::None => {}
+        }
+
+        // Atalhos de letra valem com Caps Lock ligado (o filtro, acima, guarda o texto como digitado).
+        let mut dirty = true;
+        match lower(k.code) {
+            KeyCode::Delete if self.tab == Tab::Processes => {
+                if let Some(p) = self.selected_proc() {
+                    self.modal = Modal::ConfirmEnd {
+                        pid: p.pid,
+                        name: p.name,
+                        create: p.create,
+                    };
+                } else {
+                    dirty = false;
+                }
+            }
+            // Uma caixa ampliada: Esc volta ao normal.
+            KeyCode::Esc if self.zoom().is_some() && self.tab == Tab::Overview => {
+                self.set_zoom(None);
+            }
+            KeyCode::Char('z') if self.tab == Tab::Overview => {
+                self.cycle_zoom();
+            }
+            KeyCode::Char('f') if self.tab == Tab::Overview => {
+                self.toggle_game();
+            }
+            KeyCode::Char('?') => {
+                self.modal = Modal::Help { offset: 0, max: 0 };
+            }
+            KeyCode::Char('p' | ' ') => {
+                self.paused = !self.paused;
+            }
+            // Esc com um filtro aplicado limpa o filtro (Esc no nível raiz nunca fecha o wintop).
+            KeyCode::Esc
+                if matches!(self.tab, Tab::Processes | Tab::Gpu) && !self.filter.is_empty() =>
+            {
+                self.filter.clear();
+            }
+            KeyCode::Esc => dirty = false,
+            KeyCode::Char('q') => effects.push(Effect::Quit),
+            KeyCode::Char('c') if k.modifiers.contains(KeyModifiers::CONTROL) => {
+                effects.push(Effect::Quit);
+            }
+            KeyCode::Char('+' | '=') => {
+                self.interval_ms = clamp_interval(self.interval_ms.saturating_add(STEP_MS));
+            }
+            KeyCode::Char('-' | '_') => {
+                self.interval_ms = clamp_interval(self.interval_ms.saturating_sub(STEP_MS));
+            }
+            KeyCode::Char('t') => {
+                // Próximo tema; as cores avulsas do config continuam por cima.
+                self.theme_name = theme::next(&self.theme_name).to_string();
+            }
+            KeyCode::Char('r') => {
+                self.reset_session();
+            }
+            KeyCode::Char('g') if matches!(self.tab, Tab::Overview | Tab::Gpu) => {
+                self.next_gpu();
+            }
+            KeyCode::Char('d') if self.tab == Tab::Overview => {
+                // Automático → recolhe → expande → recolhe...
+                self.toggle_fold_pool();
+            }
+            KeyCode::Char(c @ '1'..='4') => {
+                self.set_tab(match c {
+                    '1' => Tab::Overview,
+                    '2' => Tab::Processes,
+                    '3' => Tab::Gpu,
+                    _ => Tab::Sensors,
+                });
+            }
+            KeyCode::Tab => {
+                self.set_tab(match self.tab {
+                    Tab::Overview => Tab::Processes,
+                    Tab::Processes => Tab::Gpu,
+                    Tab::Gpu => Tab::Sensors,
+                    Tab::Sensors => Tab::Overview,
+                });
+            }
+            KeyCode::BackTab => {
+                self.set_tab(match self.tab {
+                    Tab::Overview => Tab::Sensors,
+                    Tab::Processes => Tab::Overview,
+                    Tab::Gpu => Tab::Processes,
+                    Tab::Sensors => Tab::Gpu,
+                });
+            }
+            code => dirty = self.list_key(code, &mut effects),
+        }
+        (dirty, effects)
+    }
+
+    fn list_key(&mut self, code: KeyCode, effects: &mut Vec<Effect>) -> bool {
+        if self.tab == Tab::Sensors {
+            match code {
+                KeyCode::Up | KeyCode::Char('k') => self.sensors.scroll_up(1),
+                KeyCode::Down | KeyCode::Char('j') => self.sensors.scroll_down(1),
+                KeyCode::PageUp => self.sensors.scroll_up(10),
+                KeyCode::PageDown => self.sensors.scroll_down(10),
+                KeyCode::Home => self.sensors.home(),
+                KeyCode::End => self.sensors.end(),
+                _ => return false,
+            }
+            return true;
+        }
+        if let Some(input) = match code {
+            KeyCode::Up | KeyCode::Char('k') => Some(TableInput::Up),
+            KeyCode::Down | KeyCode::Char('j') => Some(TableInput::Down),
+            KeyCode::PageUp => Some(TableInput::PageUp),
+            KeyCode::PageDown => Some(TableInput::PageDown),
+            KeyCode::Home => Some(TableInput::Home),
+            KeyCode::End => Some(TableInput::End),
+            KeyCode::Left => Some(TableInput::PrevSort),
+            KeyCode::Right => Some(TableInput::NextSort),
+            KeyCode::Char('i') => Some(TableInput::Invert),
+            _ => None,
+        } {
+            let Some(t) = self.active_table_mut() else {
+                return false;
+            };
+            t.apply(input);
+            return true;
+        }
+        match code {
+            KeyCode::Char('e') if self.tab == Tab::Processes => self.proc_tree = !self.proc_tree,
+            // O filtro (nome ou PID) vale para as listas das duas abas.
+            KeyCode::Char('/') if matches!(self.tab, Tab::Processes | Tab::Gpu) => {
+                self.modal = Modal::Filter;
+            }
+            // Sob demanda: abre o processo selecionado (nunca o jogo nem apps com o hook do RTSS,
+            // recusados antes de abrir).
+            KeyCode::Enter if self.tab == Tab::Gpu => {
+                if let Some(job) = self.request_runtimes() {
+                    effects.push(Effect::RunRuntimes(job));
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    fn mouse_action(&mut self, m: MouseEvent) -> (bool, Vec<Effect>) {
+        if let Modal::Help { offset, max } = &mut self.modal {
+            let moved = match m.kind {
+                MouseEventKind::ScrollUp => {
+                    let next = offset.saturating_sub(3);
+                    let changed = next != *offset;
+                    *offset = next;
+                    changed
+                }
+                MouseEventKind::ScrollDown => {
+                    let next = offset.saturating_add(3).min(*max);
+                    let changed = next != *offset;
+                    *offset = next;
+                    changed
+                }
+                _ => false,
+            };
+            return (moved, Vec::new());
+        }
+        if !matches!(self.modal, Modal::None) {
+            return (false, Vec::new());
+        }
+        (self.raw_mouse(m), Vec::new())
+    }
+
+    fn raw_mouse(&mut self, m: MouseEvent) -> bool {
+        match m.kind {
+            MouseEventKind::ScrollDown | MouseEventKind::ScrollUp if self.tab == Tab::Sensors => {
+                if m.kind == MouseEventKind::ScrollDown {
+                    self.sensors.scroll_down(3);
+                } else {
+                    self.sensors.scroll_up(3);
+                }
+                true
+            }
+            MouseEventKind::ScrollDown | MouseEventKind::ScrollUp => {
+                let Some(t) = self.active_table_mut() else {
+                    return false;
+                };
+                t.apply(TableInput::Scroll {
+                    down: m.kind == MouseEventKind::ScrollDown,
+                    lines: 3,
+                });
+                true
+            }
+            MouseEventKind::Down(MouseButton::Left) => {
+                if let Some(&(_, _, t)) = self
+                    .hits
+                    .tabs
+                    .iter()
+                    .find(|(a, b, _)| m.row == 0 && (*a..*b).contains(&m.column))
+                {
+                    self.set_tab(t);
+                    return true;
+                }
+                let Some(h) = &self.hits.list else {
+                    return false;
+                };
+                let header_col = (m.row == h.header_y)
+                    .then(|| {
+                        h.cols
+                            .iter()
+                            .find(|(a, b, _)| (*a..*b).contains(&m.column))
+                            .map(|&(_, _, c)| c)
+                    })
+                    .flatten();
+                let b = h.body;
+                let body_row = (!(m.row == h.header_y)
+                    && (b.y..b.y + b.height).contains(&m.row)
+                    && (b.x..b.x + b.width).contains(&m.column))
+                .then(|| h.offset + usize::from(m.row - b.y))
+                .filter(|&i| i < h.len);
+                let Some(t) = self.active_table_mut() else {
+                    return false;
+                };
+                if let Some(col) = header_col {
+                    t.apply(TableInput::ClickCol(col));
+                    return true;
+                }
+                if let Some(row) = body_row {
+                    t.apply(TableInput::SelectRow(row));
+                    return true;
+                }
+                false
+            }
+            _ => false,
+        }
+    }
+}

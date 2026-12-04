@@ -218,8 +218,16 @@ pub fn unsafe_acl(path: &Path) -> Result<Vec<String>, String> {
     }
     // SAFETY: descritor alocado por GetNamedSecurityInfoW; liberado no Drop.
     let _sd = unsafe { SecurityDescriptor::from_raw(sd) };
+    // SAFETY: `owner` e `dacl` apontam para dentro do descritor `_sd`.
+    Ok(unsafe { check_descriptor(owner, dacl.cast_const()) })
+}
+
+/// Avalia um par `(owner, dacl)` já extraído de um descritor de segurança.
+///
+/// SAFETY: `owner` e, quando não nula, `dacl` têm de ser ponteiros válidos durante a chamada.
+unsafe fn check_descriptor(owner: PSID, dacl: *const ACL) -> Vec<String> {
     let mut problems = Vec::new();
-    // SAFETY: `owner` aponta para dentro do descritor, vivo até o fim da função.
+    // SAFETY: contrato do chamador garante `owner` válido.
     let owner_s = unsafe { sid_string(owner) }.unwrap_or_default();
     if !OWNERS.contains(&owner_s.as_str()) {
         problems.push(format!(
@@ -228,51 +236,153 @@ pub fn unsafe_acl(path: &Path) -> Result<Vec<String>, String> {
     }
     if dacl.is_null() {
         problems.push("no DACL (everyone has full access)".into());
-    } else {
-        // SAFETY: DACL válida dentro do descritor.
-        let count = u32::from(unsafe { (*dacl).AceCount });
-        for i in 0..count {
-            let mut ace: *mut std::ffi::c_void = std::ptr::null_mut();
-            // SAFETY: índice < AceCount; `ace` aponta para dentro da DACL.
-            if unsafe { GetAce(dacl, i, &raw mut ace) }.is_err() {
-                // Falha fechada: uma ACE que não dá para ler pode ser justamente a que permite.
-                problems.push(format!("ACE {i} could not be read"));
+        return problems;
+    }
+    // SAFETY: contrato do chamador garante `dacl` válida.
+    let count = u32::from(unsafe { (*dacl).AceCount });
+    for i in 0..count {
+        let mut ace: *mut std::ffi::c_void = std::ptr::null_mut();
+        // SAFETY: índice < AceCount; `ace` aponta para dentro da DACL.
+        if unsafe { GetAce(dacl, i, &raw mut ace) }.is_err() {
+            // Falha fechada: uma ACE que não dá para ler pode ser justamente a que permite.
+            problems.push(format!("ACE {i} could not be read"));
+            continue;
+        }
+        // SAFETY: toda ACE começa com o cabeçalho.
+        let h = unsafe { *ace.cast::<ACE_HEADER>() };
+        const ACCESS_ALLOWED: u8 = 0;
+        const ACCESS_DENIED: u8 = 1;
+        const INHERIT_ONLY: u8 = 0x08;
+        match h.AceType {
+            ACCESS_ALLOWED => {}
+            ACCESS_DENIED => continue,
+            // Objeto, condicional, callback...: não avaliados = recusados.
+            t => {
+                problems.push(format!("ACE {i} of type {t} is not evaluated"));
                 continue;
-            }
-            // SAFETY: toda ACE começa com o cabeçalho.
-            let h = unsafe { *ace.cast::<ACE_HEADER>() };
-            const ACCESS_ALLOWED: u8 = 0;
-            const ACCESS_DENIED: u8 = 1;
-            const INHERIT_ONLY: u8 = 0x08;
-            match h.AceType {
-                ACCESS_ALLOWED => {}
-                ACCESS_DENIED => continue,
-                // Objeto, condicional, callback...: não avaliados = recusados.
-                t => {
-                    problems.push(format!("ACE {i} of type {t} is not evaluated"));
-                    continue;
-                }
-            }
-            let a = ace.cast::<ACCESS_ALLOWED_ACE>();
-            // SAFETY: ACE de permissão: a máscara e o SID seguem o cabeçalho.
-            let mask = unsafe { (*a).Mask };
-            // SAFETY: o SID começa em `SidStart`, dentro da ACE.
-            let sid = PSID(unsafe { (&raw mut (*a).SidStart).cast() });
-            // SAFETY: SID válido dentro da ACE.
-            let Some(s) = (unsafe { sid_string(sid) }) else {
-                problems.push(format!("ACE {i} has an unreadable SID"));
-                continue;
-            };
-            // Lista branca: só os donos aceitos podem escrever (também nas ACEs que valem só
-            // para o que for criado dentro: o XML da tarefa e os módulos herdam delas). A
-            // exceção é CREATOR OWNER herdável: o dono do que o instalador cria é Administradores.
-            if h.AceFlags & INHERIT_ONLY != 0 && s == CREATOR_OWNER {
-                continue;
-            }
-            if mask & WRITE_BITS != 0 && !OWNERS.contains(&s.as_str()) {
-                problems.push(format!("{s} can write ({mask:#x})"));
             }
         }
+        let a = ace.cast::<ACCESS_ALLOWED_ACE>();
+        // SAFETY: ACE de permissão: a máscara e o SID seguem o cabeçalho.
+        let mask = unsafe { (*a).Mask };
+        // SAFETY: o SID começa em `SidStart`, dentro da ACE.
+        let sid = PSID(unsafe { (&raw mut (*a).SidStart).cast() });
+        // SAFETY: SID válido dentro da ACE.
+        let Some(s) = (unsafe { sid_string(sid) }) else {
+            problems.push(format!("ACE {i} has an unreadable SID"));
+            continue;
+        };
+        // Lista branca: só os donos aceitos podem escrever (também nas ACEs que valem só
+        // para o que for criado dentro: o XML da tarefa e os módulos herdam delas). A
+        // exceção é CREATOR OWNER herdável: o dono do que o instalador cria é Administradores.
+        if h.AceFlags & INHERIT_ONLY != 0 && s == CREATOR_OWNER {
+            continue;
+        }
+        if mask & WRITE_BITS != 0 && !OWNERS.contains(&s.as_str()) {
+            problems.push(format!("{s} can write ({mask:#x})"));
+        }
     }
-    Ok(problems)
+    problems
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn check_sddl(sddl: &str) -> Result<Vec<String>, String> {
+        use windows::Win32::Security::{GetSecurityDescriptorDacl, GetSecurityDescriptorOwner};
+        let sd = SecurityDescriptor::from_sddl(sddl)?;
+        let mut owner = PSID::default();
+        let mut dacl: *mut ACL = std::ptr::null_mut();
+        let (mut present, mut defaulted) = (windows::core::BOOL(0), windows::core::BOOL(0));
+        // SAFETY: descritor válido enquanto `sd` vive; ponteiros apontam para dentro dele.
+        unsafe {
+            GetSecurityDescriptorOwner(sd.raw(), &raw mut owner, &raw mut defaulted).and_then(
+                |()| {
+                    GetSecurityDescriptorDacl(
+                        sd.raw(),
+                        &raw mut present,
+                        &raw mut dacl,
+                        &raw mut defaulted,
+                    )
+                },
+            )
+        }
+        .map_err(|e| e.to_string())?;
+        let dacl = if present.as_bool() {
+            dacl.cast_const()
+        } else {
+            std::ptr::null()
+        };
+        // SAFETY: `owner` e `dacl` (quando presente) são válidos dentro de `sd`.
+        Ok(unsafe { check_descriptor(owner, dacl) })
+    }
+
+    #[test]
+    fn descritores_sddl_validos_e_inseguros() {
+        // SDDLs produzidos por `secure` e `create_protected` + dono TrustedInstaller.
+        for ok in [
+            "O:BAD:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)",
+            "O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x1200a9;;;BU)",
+            "O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)",
+            "O:S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464D:P(A;;FA;;;SY)",
+        ] {
+            assert_eq!(check_sddl(ok).expect(ok), Vec::<String>::new(), "{ok}");
+        }
+
+        // Sem DACL: todo mundo tem acesso total.
+        let no_dacl = check_sddl("O:BA").expect("sem dacl");
+        assert!(no_dacl.iter().any(|p| p.contains("no DACL")), "{no_dacl:?}");
+
+        // Dono fora da lista (Users).
+        let bad_owner = check_sddl("O:BUD:P(A;;FA;;;BA)").expect("dono");
+        assert!(
+            bad_owner
+                .iter()
+                .any(|p| p.contains("is not Administrators")),
+            "{bad_owner:?}"
+        );
+
+        // Cada bit de escrita para Users é barrado; RX puro não é.
+        for bit in [
+            0x0002u32,
+            0x0004,
+            0x0010,
+            0x0040,
+            0x0100,
+            0x0001_0000,
+            0x0004_0000,
+            0x0008_0000,
+            0x4000_0000,
+            0x1000_0000,
+        ] {
+            let sddl = format!("O:BAD:P(A;;FA;;;BA)(A;;{bit:#x};;;BU)");
+            let p = check_sddl(&sddl).expect("bit");
+            assert!(
+                p.iter().any(|m| m.contains("S-1-5-32-545 can write")),
+                "{bit:#x}: {p:?}"
+            );
+        }
+
+        // ACCESS_DENIED para Users não vira falso positivo.
+        let denied = check_sddl("O:BAD:P(D;;FA;;;BU)(A;;FA;;;BA)").expect("denied");
+        assert_eq!(denied, Vec::<String>::new());
+
+        // CREATOR OWNER só é tolerado com INHERIT_ONLY.
+        let co_io = check_sddl("O:BAD:P(A;;FA;;;BA)(A;OICIIO;FA;;;CO)").expect("co io");
+        assert_eq!(co_io, Vec::<String>::new());
+        let co_direct = check_sddl("O:BAD:P(A;;FA;;;BA)(A;;FA;;;CO)").expect("co direct");
+        assert!(
+            co_direct.iter().any(|p| p.contains("S-1-3-0 can write")),
+            "{co_direct:?}"
+        );
+
+        // ACE condicional/callback é recusada sem tentar interpretar.
+        let cond =
+            check_sddl("O:BAD:P(A;;FA;;;BA)(XA;;FA;;;BU;(Member_of {SID(BA)}))").expect("cond");
+        assert!(
+            cond.iter().any(|p| p.contains("is not evaluated")),
+            "{cond:?}"
+        );
+    }
 }
