@@ -2246,3 +2246,214 @@ fn juncao_rapida_lenta_por_indice_e_modelo() {
     assert!(!readings.iter().any(|(n, _)| *n == 9), "{readings:?}");
     assert!(readings.contains(&(0, false)), "{readings:?}");
 }
+
+/// Capturas da documentação (`docs/images/*.png`): escreve o HTML de cada aba, com os dados
+/// fixos destes testes, em `WINTOP_SHOTS_DIR`; `scripts/screenshots.ps1` passa pelo navegador
+/// headless em 2× DPI. Rodar a cada release (o rodapé mostra a versão).
+#[test]
+#[ignore = "gera as capturas da documentação (scripts/screenshots.ps1)"]
+fn capturas_da_documentacao() {
+    let dir = std::path::PathBuf::from(
+        std::env::var("WINTOP_SHOTS_DIR").expect("WINTOP_SHOTS_DIR com a pasta de saída"),
+    );
+    std::fs::create_dir_all(&dir).expect("pasta das capturas");
+    // Com NO_COLOR a interface cai no modo monocromático (seleção invertida): captura errada.
+    assert!(
+        !super::theme::no_color(),
+        "NO_COLOR definido: limpe a variável antes (scripts/screenshots.ps1 já limpa)"
+    );
+    // Jogo D3D12 pelo ETW com DLSS Frame Generation 4x (o que a Geral tem de mais completo),
+    // com curvas suaves de carga (o fixture dos snapshots usa rampas, ruins de ver).
+    let mut st = State::new(1000);
+    let wave = |i: u32, period: f64, phase: f64| {
+        (0.5 + 0.5 * (f64::from(i) / period * std::f64::consts::TAU + phase).sin()).clamp(0.0, 1.0)
+    };
+    for i in 0..120u32 {
+        let mut f = fast(i);
+        if let Ok(c) = &mut f.cpu {
+            c.usage = Ok(20.0 + 40.0 * wave(i, 47.0, 0.0));
+            c.kernel = Ok(6.0 + 6.0 * wave(i, 47.0, 0.5));
+            c.per_logical = Ok((0..16)
+                .map(|n| 100.0 * wave(i, 23.0 + f64::from(n), f64::from(n)))
+                .collect());
+            c.freq_per_logical = Ok((0..16).map(|n| 3960.0 + 90.0 * f64::from(n % 4)).collect());
+            c.freq_mhz = Ok(3930.0);
+        }
+        if let Ok(gpus) = &mut f.gpus {
+            let g = &mut gpus[0];
+            g.usage = Ok((60.0 + 35.0 * wave(i, 61.0, 1.0)).round() as u32);
+            g.encoder = Ok(27);
+            g.decoder = Ok(3);
+            g.mem_activity = Ok(33);
+            g.temp = Ok(63);
+            g.power = Ok((198.0, 300.0));
+            g.other_engine = Ok(("Copy".into(), 8));
+        }
+        if let Ok(nics) = &mut f.nics {
+            nics[1].send = Ok(400_000.0 + 500_000.0 * wave(i, 29.0, 0.3));
+            nics[1].recv = Ok(1_000_000.0 + 3_500_000.0 * wave(i, 31.0, 2.0));
+        }
+        st.push_fast(f);
+        let mut s = game();
+        if let Ok(g) = &mut s.game {
+            g.name = "game_d3d12.exe".into();
+            g.api = "D3D12";
+            g.source = crate::model::FrameSource::Etw;
+            g.fps = Ok(166.0 + 40.0 * wave(i, 40.0, 0.0));
+            g.peak_ms = Some(if i % 13 == 0 {
+                14.8
+            } else {
+                5.0 + 1.5 * wave(i, 17.0, 1.0)
+            });
+            g.framegen = Some(crate::model::FrameGen {
+                real_fps: 45.0,
+                multiplier: Some(4),
+                effective: Some(4.0),
+            });
+            g.frametime = Ok((5.55, 4.4, 14.8));
+            g.lows = Ok((134.0, 93.0));
+            g.gpu_time = Ok((4.6, 5.3));
+        }
+        st.push_fps(s);
+    }
+    st.slow = Some(slow().into());
+    st.clock = "20:15:42".into();
+    let mut shots = vec![("overview", st, 160u16, 48u16)];
+    for (name, tab, w, h) in [
+        ("processes", view::Tab::Processes, 140, 16),
+        ("gpu", view::Tab::Gpu, 160, 20),
+        ("sensors", view::Tab::Sensors, 160, 30),
+    ] {
+        let mut st = tab_state(tab);
+        st.clock = "20:15:42".into();
+        if tab == view::Tab::Gpu {
+            st.runtimes.insert(
+                1784,
+                (
+                    "dwm.exe".into(),
+                    view::RuntimeStatus::Ready(Ok(vec!["D3D11", "D3D12"])),
+                ),
+            );
+        }
+        shots.push((name, st, w, h));
+    }
+    // Nomes dos fixtures que não servem numa imagem pública (teste de nome longo em português).
+    let rename = |n: &mut String| {
+        if n == "deadlock.exe" {
+            *n = "game_d3d12.exe".into();
+        } else if n.chars().count() > 30 {
+            *n = "obs64.exe".into();
+        }
+    };
+    for (_, st, _, _) in &mut shots {
+        if let Some(Ok(l)) = &mut st.procs {
+            l.iter_mut().for_each(|p| rename(&mut p.name));
+        }
+        if let Some(Ok(l)) = &mut st.gpu_procs {
+            l.iter_mut().for_each(|p| rename(&mut p.name));
+        }
+    }
+    for (name, mut st, w, h) in shots {
+        let mut t = Terminal::new(TestBackend::new(w, h)).expect("terminal de teste");
+        t.draw(|f| view::draw(f, &mut st)).expect("desenho");
+        let (html, size) = shot_html(t.backend().buffer(), w, h);
+        std::fs::write(dir.join(format!("{name}.html")), html).expect("html");
+        std::fs::write(dir.join(format!("{name}.size")), size).expect("tamanho");
+    }
+}
+
+/// HTML de uma tela: janela escura com barra de título e a grade de células na Cascadia Mono
+/// (avanço de 0.5859375 em: 8.203125 px a 14 px). Devolve também o tamanho da janela ("L,A").
+fn shot_html(buf: &ratatui::buffer::Buffer, w: u16, h: u16) -> (String, String) {
+    use ratatui::style::{Color, Modifier};
+    const FONT_PX: f64 = 14.0;
+    const LINE: f64 = 1.162_109_375;
+    const PAD: f64 = 14.0;
+    const BAR: f64 = 34.0;
+    const BG: &str = "#11121a";
+    let th = super::theme::th();
+    let hex = |c: Color, fallback: Color| -> String {
+        let c = if c == Color::Reset { fallback } else { c };
+        match c {
+            Color::Rgb(r, g, b) => format!("#{r:02x}{g:02x}{b:02x}"),
+            Color::Black => "#15161e".into(),
+            Color::Red | Color::LightRed => "#f7768e".into(),
+            Color::Green | Color::LightGreen => "#9ece6a".into(),
+            Color::Yellow | Color::LightYellow => "#e0af68".into(),
+            Color::Blue | Color::LightBlue => "#7aa2f7".into(),
+            Color::Magenta | Color::LightMagenta => "#bb9af7".into(),
+            Color::Cyan | Color::LightCyan => "#7dcfff".into(),
+            Color::Gray | Color::White => "#c8ccd4".into(),
+            Color::DarkGray => "#565f89".into(),
+            _ => BG.into(),
+        }
+    };
+    let esc = |s: &str| {
+        s.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+    };
+    let mut body = String::new();
+    for y in 0..h {
+        let mut run_style = String::new();
+        let mut run = String::new();
+        let mut cover = 0;
+        for x in 0..w {
+            // Símbolo largo (2 colunas) cobre a célula seguinte.
+            if cover > 0 {
+                cover -= 1;
+                continue;
+            }
+            let c = &buf[(x, y)];
+            cover = ratatui::text::Span::raw(c.symbol())
+                .width()
+                .saturating_sub(1);
+            let (mut fg, mut bg) = (hex(c.fg, th.text), hex(c.bg, Color::Rgb(0x11, 0x12, 0x1a)));
+            if c.modifier.contains(Modifier::REVERSED) {
+                std::mem::swap(&mut fg, &mut bg);
+            }
+            let mut style = format!("color:{fg};");
+            if bg != BG {
+                style.push_str(&format!("background:{bg};"));
+            }
+            if c.modifier.contains(Modifier::BOLD) {
+                style.push_str("font-weight:700;");
+            }
+            if c.modifier.contains(Modifier::DIM) {
+                style.push_str("opacity:.6;");
+            }
+            if c.modifier.contains(Modifier::ITALIC) {
+                style.push_str("font-style:italic;");
+            }
+            if c.modifier.contains(Modifier::UNDERLINED) {
+                style.push_str("text-decoration:underline;");
+            }
+            if style != run_style && !run.is_empty() {
+                body.push_str(&format!("<span style=\"{run_style}\">{}</span>", esc(&run)));
+                run.clear();
+            }
+            run_style = style;
+            run.push_str(c.symbol());
+        }
+        if !run.is_empty() {
+            body.push_str(&format!("<span style=\"{run_style}\">{}</span>", esc(&run)));
+        }
+        body.push('\n');
+    }
+    let width = (f64::from(w) * FONT_PX * 0.585_937_5 + 2.0 * PAD).ceil();
+    let height = (f64::from(h) * FONT_PX * LINE + 2.0 * PAD + BAR).ceil();
+    let html = format!(
+        r#"<!doctype html><html><head><meta charset="utf-8"><style>
+html,body{{margin:0;background:{BG};overflow:hidden}}
+.bar{{height:{BAR}px;display:flex;align-items:center;gap:8px;padding:0 14px;background:#1b1c26;
+font:13px "Segoe UI",sans-serif;color:#c8ccd4}}
+.d{{width:12px;height:12px;border-radius:50%}}
+pre{{margin:0;padding:{PAD}px;font:{FONT_PX}px/{LINE} "Cascadia Mono",monospace;white-space:pre;
+font-variant-ligatures:none}}
+</style></head><body><div class="bar"><span class="d" style="background:#ff5f57"></span>
+<span class="d" style="background:#febc2e"></span><span class="d" style="background:#28c840"></span>
+<span style="margin-left:10px">wintop v{}</span></div><pre>{body}</pre></body></html>"#,
+        env!("CARGO_PKG_VERSION")
+    );
+    (html, format!("{width},{height}"))
+}

@@ -130,13 +130,13 @@ cargo test --release -- --ignored --test-threads=1 --nocapture carga_conhecida m
 
 ## Automated test and fuzz coverage
 
-Counts verified at v1.4.8:
+Counts verified at v1.4.9:
 
-- **Library tests (`cargo test --lib -- --list`):** 273 total (248 active unit/snapshot/fuzz tests + 25 `#[ignore]` hardware and live integration tests).
+- **Library tests (`cargo test --lib -- --list`):** 281 total (255 active unit/snapshot/fuzz tests + 26 `#[ignore]`: 25 hardware and live integration tests and the documentation screenshot generator).
 - **Example parser tests (`cargo test --examples --locked -- --list`):** 15 active unit tests.
-- **Zero-dependency parser fuzzer (`src/fuzz.rs`):** 14 `fuzz_*` targets covering `config.toml`, hex colors, Windows path checks, PDH instance strings, RTSS Shared Memory v2 layouts, 1%/0.1% low calculations, ETW TraceLogging payloads, SMART buffers, SMBIOS Type 17 tables, pagefile lists, and signed update ZIP structures.
+- **Zero-dependency fuzzer (`src/fuzz.rs`):** 19 `fuzz_*` targets covering `config.toml`, hex colors, Windows path checks, PDH instance strings, RTSS Shared Memory v2 layouts and the frametime pipe, 1%/0.1% low calculations, ETW TraceLogging payloads, SMART buffers, SMBIOS Type 17 tables, pagefile lists, process lists, CPU topology, disk layouts and activity, VRAM breakdowns, signed update ZIP structures, and updater version ordering.
   - Default test suite and CI run: 20,000 iterations per target.
-  - Long fuzz run (`[profile.fuzz]`, release optimization with `overflow-checks = true` and `debug-assertions = true`): 2,000,000 iterations per target completed in ~65 s with zero panics or invariant violations.
+  - Long fuzz run (`[profile.fuzz]`, release optimization with `overflow-checks = true` and `debug-assertions = true`): 2,000,000 iterations per target (all 19) completed in ~62 s with zero panics or invariant violations.
 
 Reproduce the long fuzz campaign:
 

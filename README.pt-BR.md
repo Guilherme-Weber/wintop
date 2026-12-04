@@ -20,7 +20,7 @@
   <img src="docs/images/overview.png" alt="Aba Overview do wintop mostrando CPU, RAM, GPU, VRAM, discos, rede e FPS ao vivo via ETW com DLSS Frame Generation 4x" width="100%" />
 </p>
 
-O `wintop` concentra num único executável nativo de 3,28 MiB o uso de CPU por thread, temperatura e potência de processadores AMD e Intel, detalhamento de RAM comprimida, I/O e temperatura de cada disco (incluindo Windows Storage Spaces), gráfico espelhado de rede, telemetria NVML + WDDM de GPU, VRAM por processo e FPS/frametime de jogos com DLSS, FSR e XeSS Frame Generation.
+O `wintop` concentra num único executável nativo de 3,20 MiB o uso de CPU por thread, temperatura e potência de processadores AMD e Intel, detalhamento de RAM comprimida, I/O e temperatura de cada disco (incluindo Windows Storage Spaces), gráfico espelhado de rede, telemetria NVML + WDDM de GPU, VRAM por processo e FPS/frametime de jogos com DLSS, FSR e XeSS Frame Generation.
 
 Todas as métricas seguem uma regra direta: aberto como administrador, nada falha em silêncio. Uma fonte com problema aparece em vermelho com a causa exata; estados vazios esperados (como um HDD em repouso ou placa de rede desconectada) aparecem em cinza.
 
@@ -61,7 +61,7 @@ Os números abaixo foram medidos num AMD Ryzen 7 5700X3D (16 threads), NVIDIA RT
 - **Memória:** `12,4 MiB` de working set e `38,8 MiB` de commit privado após 3 horas (`nvml.dll` responde por ~26 MiB; trocar o PDH de disco por `IOCTL_DISK_PERFORMANCE` economizou ~54 MiB).
 - **Seguro para anticheats:** a listagem de processos usa uma única chamada `NtQuerySystemInformation` sem abrir handles de processo; a inspeção sob demanda de runtimes da GPU recusa abrir o jogo ativo ou qualquer PID com o hook do RTSS.
 - **Execução elevada endurecida:** carregamento de DLLs travado em `System32`, instalação em `<Program Files>\wintop` com verificação de ACL por lista branca e tarefa agendada via COM `ITaskService` sem UAC, fronteira anti-symlink/junction para arquivos do usuário e atualização automática assinada com Ed25519. Detalhes em [docs/architecture.md](docs/architecture.md).
-- **Parsers verificados:** 273 testes na biblioteca (248 ativos + 25 de integração em hardware), 15 testes nos `examples/` e 14 alvos de fuzzing executados por 2.000.000 de iterações cada com checagem de overflow ativada.
+- **Parsers verificados:** 281 testes na biblioteca (255 ativos + 26 ignorados: integração em hardware e o gerador das capturas), 15 testes nos `examples/` e 19 alvos de fuzzing executados por 2.000.000 de iterações cada com checagem de overflow ativada.
 
 ## Instalação
 
@@ -122,7 +122,7 @@ O ZIP da release é reproduzível a partir do código: rodar `.\scripts\package.
 ```powershell
 wintop                  # Abre a interface TUI
 wintop --check          # Diagnostica todas as fontes sem abrir a interface
-wintop --check --json   # Mesmo relatório de diagnóstico em JSON (roda com a TUI aberta)
+wintop --check --json   # Mesmo relatório em JSON, uma entrada por métrica com chave estável (ex.: memory.standby)
 wintop --install        # Instala em C:\Program Files\wintop com atalho sem UAC
 wintop --uninstall      # Remove tarefa agendada, atalho, entrada em Aplicativos e arquivos
 wintop --version        # Exibe a versão

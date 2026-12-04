@@ -6,6 +6,8 @@ Todas as mudanças relevantes do projeto. Formato baseado em
 
 ## [Não lançado]
 
+## [1.4.9] - 2026-12-04
+
 ### Adicionado
 
 - Catálogo de métricas (`src/catalog.rs`): um percurso único por snapshot, com chave estável,
@@ -13,6 +15,9 @@ Todas as mudanças relevantes do projeto. Formato baseado em
   contagem de falhas do rodapé. O `--check --json` ganha o campo `key` (ex.: `memory.standby`,
   `disk.3.free`), a mesma chave do `wintop-debug.log`; o campo `name` continua com o rótulo.
 - `GLOSSARY.md` com os termos do domínio (snapshot, fonte, dispositivo, métrica, chave).
+- `docs/adr/` com as decisões de arquitetura (ADR 0001: ciclo de vida do disco).
+- `scripts/screenshots.ps1`: regenera as capturas de `docs/images/` a partir dos dados fixos dos
+  testes da interface (navegador headless em 2× DPI), sem nada da máquina.
 
 ### Corrigido
 

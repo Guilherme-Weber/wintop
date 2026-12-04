@@ -143,7 +143,7 @@ When `mouse = true`:
 ```powershell
 wintop                  # Launch the TUI (first run of an uninstalled copy asks Install or Portable)
 wintop --check          # Run two warm-up/measurement cycles and print the status of every metric
-wintop --check --json   # Emit the diagnostic report as JSON (runs even while the TUI is open)
+wintop --check --json   # Emit the report as JSON: one entry per metric with a stable key (memory.standby, disk.3.free)
 wintop --install        # Copy to C:\Program Files\wintop, register Apps entry, and create no-UAC shortcut
 wintop --uninstall      # Remove scheduled task, shortcut, Apps entry, and installed files
 wintop --version        # Print version (-V also supported)
