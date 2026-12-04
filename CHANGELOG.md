@@ -6,6 +6,47 @@ Todas as mudanças relevantes do projeto. Formato baseado em
 
 ## [Não lançado]
 
+## [1.4.10] - 2026-12-04
+
+### Corrigido
+
+- Interface em `pt-BR`: modelos de disco na aba Sensores (por exemplo, contendo palavras como
+  `free` ou `used`) passavam pela tabela de tradução e podiam ter partes do nome traduzidas;
+  nomes literais de hardware agora ficam isolados na cauda do rótulo (`SensorRow::raw_tail`) e
+  `text()` / valores `Ok` não traduzem implicitamente, com teste de regressão dedicado.
+- Contagem de falhas de FPS (`Fps::failing_sources`): falhas na sessão ETW passam a ser
+  contabilizadas junto às demais fontes de frame timing, e `Catalog` expõe injeções de teste para
+  `rtss.etw` e `disk.free`.
+- Troca de aba na interface limpa imediatamente os alvos de clique da lista anterior (`hits.list`),
+  evitando cliques residuais após mudar de aba.
+
+### Alterado
+
+- Fronteiras de plataforma, arquivos e telemetria aprofundadas (sem mudança visual na interface):
+  `win::session_id` centralizado; `userfile::CheckedFile` e `userfile::read_file` com recusa de
+  symlinks/junctions/hardlinks e limite de tamanho; `pdh::Query` encapsulando erros e leituras de
+  contadores; `debug::Logger` e `DirectLimit` com controle explícito de `Instant`.
+- Coletores e pipe do RTSS consolidados: topologia e afinidade de CPU unificadas em
+  `CpuTopologyInfo` (`Pin`), `CpuCounter` e traits `AmdIo`/`IntelIo` para PawnIO; `GpuInventory`
+  e ciclos unificados em `gpu_engine`/`vram`; `PipeServer` encapsulando as instâncias overlapped
+  do pipe do RTSS e `FrameTracker::push_pipe_frame`.
+- Instalação, atualização e configuração: `install/exe.rs` concentra `Mode`, `PendingRestart`,
+  `apply_update`, `remove_stale_old`, `stage_protected_new` e `validate_required_modules`;
+  `update.rs` serializa fases de download e escrita via `ApplyPhase` (`Arc<Mutex<_>>` +
+  `WritePhaseGuard`); `config::Store` encapsula a gravação assíncrona coalescente, rollback em
+  falha e recarga por mtime.
+- Controlador e tabelas da TUI: extraído `src/ui/view/controller.rs` (eventos puros -> `Effect`,
+  executados por `LoopRuntime`), `TableOps`/`render_table` compartilhados entre Processos e GPU,
+  `boxed_subject` para títulos com nomes literais de hardware/jogo e helpers unificados em
+  `cpu`/`gpu`/`view`.
+
+### Testes
+
+- Novos testes unitários para `CheckedFile` (junction/hardlink/limite), `debug::Logger` (cooldown e
+  teto), agregação AMD/Intel do PawnIO, política de reativação de `GpuInventory`, junções de
+  processos em `vram`, descritores SDDL em `install/acl`, cancelamento/espera de `ApplyHandle`,
+  controlador puro de UI e regressão de nomes literais em `pt-BR`.
+
 ## [1.4.9] - 2026-12-04
 
 ### Adicionado
