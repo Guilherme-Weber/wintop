@@ -26,3 +26,13 @@ identifiers.
   `wintop-debug.log`.
 - **Label**: the human name of a metric in the `--check` report ("Free space"). It may change;
   the key may not.
+
+## Interface
+
+- **Sensor walk** (`sensors_tab::walk`): the single list of physical sensors (CPU, GPU n,
+  disks). The Sensors tab builds its rows from it, and the session min/max follows it.
+- **Sensor id** (`SensorId`): the typed identity of a numeric sensor, the key of its session
+  min/max. A disk id includes the model, so a different disk on the same number starts fresh.
+- **Disk reading** (`State::disk_readings`): a slow-thread temperature/SMART reading joined to
+  the fast-thread disk (same number; same model when known). `current = false` means another
+  disk took the number and the reading must wait.

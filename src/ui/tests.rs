@@ -1953,14 +1953,14 @@ fn rede_upload_em_cima_e_download_embaixo() {
 }
 
 #[test]
-fn extremos_dos_sensores_coincidem_com_sensor_rows() {
+fn extremos_da_sessao_seguem_o_percurso_dos_sensores() {
     let st = tab_state(view::Tab::Sensors);
     for r in view::sensors_tab::sensor_rows(&st) {
-        if let (Some(key), view::sensors_tab::SensorValue::Num(Ok(v), ..)) = (r.key(), &r.value) {
+        if let (Some(id), view::sensors_tab::SensorValue::Num(Ok(v), ..)) = (r.id, &r.value) {
             let mm = st
-                .session_sensor(&key)
-                .unwrap_or_else(|| panic!("sensor ausente em session.sensors: {key}"));
-            assert!(mm.0 <= *v && *v <= mm.1, "{key}: valor {v} fora de {mm:?}");
+                .session_sensor(id)
+                .unwrap_or_else(|| panic!("sensor ausente em session.sensors: {id:?}"));
+            assert!(mm.0 <= *v && *v <= mm.1, "{id:?}: valor {v} fora de {mm:?}");
         }
     }
 }

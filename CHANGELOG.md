@@ -26,6 +26,10 @@ Todas as mudanças relevantes do projeto. Formato baseado em
 
 ### Alterado
 
+- Aba Sensores e mínimo/máximo da sessão saem de um percurso único (`sensors_tab::walk`) com
+  identidade tipada (`SensorId`): a sessão não monta mais texto a cada coleta, e um sensor
+  renomeado não perde o histórico em silêncio. Sem mudança visível.
+
 - Revisão de código com as regras de Rust idiomático (sem mudança visível na interface):
   motivos de métrica sem dado (`Missing`) em `Cow<'static, str>` (literais sem alocar a cada
   coleta), ordens atômicas mínimas e documentadas, um único helper para buffers `u64` vistos

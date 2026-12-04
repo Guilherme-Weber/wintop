@@ -152,7 +152,7 @@ pub(super) struct Session {
     pub(super) fps: MinMax,
     pub(super) ft: MinMax,
     /// Aba Sensores: extremos de cada sensor numérico, pela chave "grupo/nome".
-    pub(super) sensors: HashMap<String, MinMax>,
+    pub(super) sensors: HashMap<super::sensors_tab::SensorId, MinMax>,
 }
 
 /// Estado da interface: os últimos dados, o histórico dos gráficos e os extremos da sessão.
@@ -258,9 +258,12 @@ impl State {
         false
     }
 
-    #[cfg(test)]
-    pub(in crate::ui) fn session_sensor(&self, key: &str) -> Option<(f64, f64)> {
-        self.session.sensors.get(key).copied().and_then(MinMax::get)
+    /// Mínimo e máximo da sessão de um sensor numérico (aba Sensores).
+    pub(in crate::ui) fn session_sensor(
+        &self,
+        id: super::sensors_tab::SensorId,
+    ) -> Option<(f64, f64)> {
+        self.session.sensors.get(&id).copied().and_then(MinMax::get)
     }
 
     /// Tecla `d`: inverte o recolhimento do pool que está na tela (no automático com mais de 12
@@ -741,125 +744,16 @@ impl State {
         self.fps = Some(s);
     }
 
-    /// Extremos da sessão de cada sensor numérico (aba Sensores), atualizados direto das
-    /// leituras atuais sem montar a lista de linhas de texto a cada tick.
+    /// Mínimo e máximo da sessão de cada sensor, pelo mesmo percurso da aba Sensores
+    /// (`sensors_tab::walk`): só a identidade e o valor, sem montar as linhas de texto.
     fn update_sensors(&mut self) {
-        let Some(f) = self.fast.as_deref() else {
-            return;
-        };
-        let sensors = &mut self.session.sensors;
-        let mut bump = |key: &str, v: f64| {
-            if let Some(m) = sensors.get_mut(key) {
-                m.update(v);
-            } else {
-                let mut m = MinMax::default();
-                m.update(v);
-                sensors.insert(key.to_string(), m);
+        let mut map = std::mem::take(&mut self.session.sensors);
+        super::sensors_tab::walk(self, &mut |r| {
+            if let (Some(id), Some(v)) = (r.id, r.now) {
+                map.entry(id).or_default().update(v);
             }
-        };
-        if let Ok(s) = &f.cpu_sensors {
-            if let Ok(v) = s.tctl {
-                bump(&format!("CPU/{}", s.label), v);
-            }
-            if let Ok(list) = &s.ccds {
-                for (n, t) in list {
-                    bump(&format!("CPU/{n}"), *t);
-                }
-            }
-            if let Ok(v) = s.package_power {
-                bump("CPU/Package power", v);
-            }
-        }
-        if let Ok(c) = &f.cpu
-            && let Ok(v) = c.freq_mhz
-        {
-            bump("CPU/Clock", v);
-        }
-        let slow_of = |g: &Gpu| {
-            self.slow
-                .as_deref()
-                .and_then(|s| s.gpus.as_ref().ok())
-                .and_then(|l| l.iter().find(|x| x.index == g.index))
-        };
-        if let Ok(list) = &f.gpus {
-            for g in list {
-                if g.no_nvml.is_some() {
-                    continue;
-                }
-                let idx = g.index;
-                if let Ok(v) = g.temp {
-                    bump(&format!("GPU {idx}/Temperature"), f64::from(v));
-                }
-                if let Ok(v) = g.temp_slowdown {
-                    bump(&format!("GPU {idx}/Slowdown limit"), f64::from(v));
-                }
-                if let Ok((p, l)) = g.power {
-                    bump(&format!("GPU {idx}/Power"), p);
-                    if l > 0.0 {
-                        bump(&format!("GPU {idx}/Power limit"), l);
-                    }
-                }
-                if let Ok((a, _)) = g.clock_graphics {
-                    bump(&format!("GPU {idx}/Graphics clock"), f64::from(a));
-                }
-                if let Ok((a, _)) = g.clock_sm {
-                    bump(&format!("GPU {idx}/SM clock"), f64::from(a));
-                }
-                if let Ok((a, _)) = g.clock_mem {
-                    bump(&format!("GPU {idx}/Memory clock"), f64::from(a));
-                }
-                if let Ok((a, _)) = g.clock_video {
-                    bump(&format!("GPU {idx}/Video clock"), f64::from(a));
-                }
-                if let Ok(fans) = &g.fans {
-                    for (i, fan) in fans.iter().enumerate() {
-                        if let Ok(v) = fan.percent {
-                            bump(&format!("GPU {idx}/Fan {} speed", i + 1), f64::from(v));
-                        }
-                        if let Ok(v) = fan.rpm {
-                            bump(&format!("GPU {idx}/Fan {} RPM", i + 1), f64::from(v));
-                        }
-                    }
-                }
-                if let Some(s) = slow_of(g) {
-                    if let Ok(v) = s.pcie_tx {
-                        bump(&format!("GPU {idx}/PCIe TX"), v as f64 / 1e6);
-                    }
-                    if let Ok(v) = s.pcie_rx {
-                        bump(&format!("GPU {idx}/PCIe RX"), v as f64 / 1e6);
-                    }
-                }
-            }
-        }
-        if let Some(Ok(list)) = self.slow.as_deref().map(|s| &s.disk_temps) {
-            for t in list {
-                let present = f
-                    .disks
-                    .as_ref()
-                    .map_or(true, |l| l.iter().any(|d| d.number == t.number));
-                if !present {
-                    continue;
-                }
-                let model = f
-                    .disks
-                    .as_ref()
-                    .ok()
-                    .and_then(|l| l.iter().find(|d| d.number == t.number))
-                    .and_then(|d| d.model.as_ref().ok());
-                let changed = t.model.is_some()
-                    && model.is_some()
-                    && t.model.as_deref() != model.map(String::as_str);
-                if !changed && let Ok(c) = t.celsius {
-                    let key = match model {
-                        Some(m) => {
-                            format!("Disks/Disk {} {}", t.number, crate::win::printable(m))
-                        }
-                        None => format!("Disks/Disk {}", t.number),
-                    };
-                    bump(&key, f64::from(c));
-                }
-            }
-        }
+        });
+        self.session.sensors = map;
     }
 }
 
