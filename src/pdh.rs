@@ -93,6 +93,12 @@ impl From<PdhError> for String {
     }
 }
 
+impl From<PdhError> for crate::model::Reason {
+    fn from(e: PdhError) -> Self {
+        Self::Owned(e.message)
+    }
+}
+
 fn check(code: u32) -> Result<(), PdhError> {
     if code == 0 {
         Ok(())

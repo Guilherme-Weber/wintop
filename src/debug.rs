@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
-use crate::model::{Fast, Fps, Metric, Missing, Slow};
+use crate::model::{Fast, Fps, Metric, Missing, Reason, Slow};
 
 pub const LOG_FILE: &str = "wintop-debug.log";
 const LOG_BACKUP: &str = "wintop-debug.log.1";
@@ -54,7 +54,7 @@ impl Default for DirectLimit {
 struct State {
     /// Última falha registrada por chave de métrica (deduplicação: só registra mudanças e
     /// recuperações, sem repetir a mesma linha a cada segundo).
-    active: HashMap<String, String>,
+    active: HashMap<String, Reason>,
     /// Proteção contra tempestade de eventos em `debug::log(...)`.
     direct: DirectLimit,
     /// Pasta alternativa só para testes unitários (sem encostar no AppData real).
@@ -105,7 +105,7 @@ pub fn log_path() -> Option<PathBuf> {
 
 /// Liga ou desliga o modo debug (na partida ou na recarga ao vivo do `config.toml`).
 pub fn set_enabled(on: bool) {
-    let prev = ENABLED.swap(on, Ordering::SeqCst);
+    let prev = ENABLED.swap(on, Ordering::Relaxed);
     if on == prev {
         return;
     }
@@ -234,13 +234,13 @@ fn write_raw(target: &WriteTarget, bytes: &[u8]) {
 /// Coleta linhas a gravar numa única passagem sobre um snapshot (evita abrir o arquivo para cada
 /// campo individual).
 struct Batch<'a> {
-    active: &'a mut HashMap<String, String>,
+    active: &'a mut HashMap<String, Reason>,
     buf: String,
     ts: String,
 }
 
 impl<'a> Batch<'a> {
-    fn new(active: &'a mut HashMap<String, String>) -> Self {
+    fn new(active: &'a mut HashMap<String, Reason>) -> Self {
         Self {
             active,
             buf: String::new(),
@@ -397,7 +397,7 @@ mod tests {
     struct DebugGuard(PathBuf);
     impl Drop for DebugGuard {
         fn drop(&mut self) {
-            ENABLED.store(false, Ordering::SeqCst);
+            ENABLED.store(false, Ordering::Relaxed);
             let mut st = state().lock().unwrap_or_else(PoisonError::into_inner);
             st.test_dir = None;
             st.active.clear();
@@ -418,7 +418,7 @@ mod tests {
             st.test_dir = Some((base, dir_name));
             st.active.clear();
         }
-        ENABLED.store(false, Ordering::SeqCst);
+        ENABLED.store(false, Ordering::Relaxed);
 
         // Desligado: nada é gravado.
         log("test", "nao deve aparecer");

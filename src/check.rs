@@ -83,11 +83,11 @@ impl<W: Write> Report<W> {
         let (tag, status, text) = match e {
             Missing::Neutral(s) => {
                 self.neutral += 1;
-                ("N/A   ", "neutral", s.as_str())
+                ("N/A   ", "neutral", s.as_ref())
             }
             Missing::Fail(s) => {
                 self.failed += 1;
-                ("FAIL  ", "failed", s.as_str())
+                ("FAIL  ", "failed", s.as_ref())
             }
         };
         self.record(label, tag, status, text);
@@ -204,7 +204,7 @@ pub fn run(json: bool) -> i32 {
         });
     } else {
         for w in &cfg.warnings {
-            r.missing("config.toml", &Missing::Fail(w.clone()));
+            r.missing("config.toml", &Missing::Fail(w.clone().into()));
         }
     }
     own_report(&mut r, &f);
@@ -223,6 +223,15 @@ pub fn run(json: bool) -> i32 {
 }
 
 fn fast_report<W: Write>(r: &mut Report<W>, f: &Fast) {
+    cpu_report(r, f);
+    cpu_sensors_report(r, f);
+    memory_report(r, f);
+    disks_report(r, f);
+    nics_report(r, f);
+    gpus_report(r, f);
+}
+
+fn cpu_report<W: Write>(r: &mut Report<W>, f: &Fast) {
     r.section("CPU");
     match &f.cpu {
         Err(e) => r.missing("collector", e),
@@ -278,7 +287,9 @@ fn fast_report<W: Write>(r: &mut Report<W>, f: &Fast) {
             });
         }
     }
+}
 
+fn cpu_sensors_report<W: Write>(r: &mut Report<W>, f: &Fast) {
     r.section("CPU sensors");
     match &f.cpu_sensors {
         Err(e) => r.missing("PawnIO", e),
@@ -297,7 +308,9 @@ fn fast_report<W: Write>(r: &mut Report<W>, f: &Fast) {
             });
         }
     }
+}
 
+fn memory_report<W: Write>(r: &mut Report<W>, f: &Fast) {
     r.section("Memory");
     match &f.memory {
         Err(e) => r.missing("collector", e),
@@ -364,7 +377,9 @@ fn fast_report<W: Write>(r: &mut Report<W>, f: &Fast) {
             });
         }
     }
+}
 
+fn disks_report<W: Write>(r: &mut Report<W>, f: &Fast) {
     r.section("Disks");
     match &f.disks {
         Err(e) => r.missing("collector", e),
@@ -399,7 +414,9 @@ fn fast_report<W: Write>(r: &mut Report<W>, f: &Fast) {
             }
         }
     }
+}
 
+fn nics_report<W: Write>(r: &mut Report<W>, f: &Fast) {
     r.section("Network");
     match &f.nics {
         Err(e) => r.missing("collector", e),
@@ -415,7 +432,9 @@ fn fast_report<W: Write>(r: &mut Report<W>, f: &Fast) {
             }
         }
     }
+}
 
+fn gpus_report<W: Write>(r: &mut Report<W>, f: &Fast) {
     r.section("GPU");
     match &f.gpus {
         Err(e) => r.missing("collector", e),
@@ -631,7 +650,7 @@ fn own_report<W: Write>(r: &mut Report<W>, f: &Fast) {
 /// pode ser alterado sem elevação (a mesma regra aplicada antes de usar cada um).
 fn security_report<W: Write>(r: &mut Report<W>) {
     r.section("Security (files run or loaded elevated)");
-    let check = |p: Option<std::path::PathBuf>, missing: &str| -> Metric<String> {
+    let check = |p: Option<std::path::PathBuf>, missing: &'static str| -> Metric<String> {
         match p {
             None => crate::model::neutral(missing),
             Some(p) => crate::install::trusted_file(&p)

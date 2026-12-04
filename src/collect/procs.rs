@@ -177,8 +177,7 @@ fn query_raw_buf(buf: &mut Vec<u64>) -> Result<&[u8], String> {
             return Err(format!("NtQuerySystemInformation: 0x{:08X}", st.0));
         }
         let len = (need as usize).min(bytes);
-        // SAFETY: `len` <= tamanho do buffer; u64 -> u8 sem requisito de alinhamento.
-        return Ok(unsafe { std::slice::from_raw_parts(buf.as_ptr().cast::<u8>(), len) });
+        return Ok(crate::win::u64_bytes(buf, len));
     }
 }
 

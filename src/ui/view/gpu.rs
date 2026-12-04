@@ -909,7 +909,10 @@ fn vram_parts(b: &VramBreakdown, game_pid: Option<u32>) -> Vec<(VramKind, u64)> 
 }
 
 /// Barra de memória da GPU (`VRAM` ou `shared`) cortada por categoria, na linha `row_y`.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "posição, dados e larguras de uma linha de desenho; chamado em dois lugares"
+)]
 pub(super) fn vram_bar(
     frame: &mut Frame<'_>,
     area: Rect,

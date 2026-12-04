@@ -2,3 +2,11 @@
 # sem o Visual C++ Redistributable (vcruntime140.dll).
 [target.x86_64-pc-windows-msvc]
 rustflags = ["-C", "target-feature=+crt-static"]
+
+# Cooldown de dependências (Rust 1.100, RFC 3923): `cargo update`/`cargo add` ignoram versões
+# publicadas há menos de 7 dias (versão maliciosa ou quebrada costuma ser retirada antes disso).
+# Atenção: um `cargo update` completo REBAIXA o que está no Cargo.lock e é mais novo que o prazo
+# (ex.: uma correção de segurança recente); conferir o diff do Cargo.lock. Para atualizar só um
+# pacote sem o prazo: cargo update -p <crate> --config resolver.incompatible-publish-age='"allow"'
+[registry]
+global-min-publish-age = "7 days"

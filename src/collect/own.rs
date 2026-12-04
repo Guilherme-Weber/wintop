@@ -106,7 +106,7 @@ impl OwnCollector {
                     // nada e reaproveitando o buffer).
                     Ok(()) => (
                         super::procs::private_ws_in_buf(&mut self.win10_buf, std::process::id())
-                            .map_err(|e| Missing::Fail(format!("{e} (EX2: {e2})"))),
+                            .map_err(|e| Missing::Fail(format!("{e} (EX2: {e2})").into())),
                         Ok(ex.PrivateUsage as u64),
                     ),
                     Err(e) => (

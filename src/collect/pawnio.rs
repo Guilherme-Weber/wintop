@@ -196,10 +196,7 @@ fn processor_pins() -> Result<(Vec<Pin>, Vec<Pin>), String> {
         GetLogicalProcessorInformationEx(RelationAll, Some(buf.as_mut_ptr().cast()), &raw mut len)
     }
     .map_err(|e| format!("GetLogicalProcessorInformationEx: {e}"))?;
-    // SAFETY: Vec<u64> visto como bytes, dentro do tamanho alocado.
-    let bytes = unsafe {
-        std::slice::from_raw_parts(buf.as_ptr().cast::<u8>(), (len as usize).min(buf.len() * 8))
-    };
+    let bytes = crate::win::u64_bytes(&buf, len as usize);
     let (cores, packages) = parse_pins(bytes);
     if cores.is_empty() || packages.is_empty() {
         return Err("processor topology has no cores".into());

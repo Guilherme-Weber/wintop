@@ -6,6 +6,22 @@ Todas as mudanças relevantes do projeto. Formato baseado em
 
 ## [Não lançado]
 
+### Alterado
+
+- Revisão de código com as regras de Rust idiomático (sem mudança visível na interface):
+  motivos de métrica sem dado (`Missing`) em `Cow<'static, str>` (literais sem alocar a cada
+  coleta), ordens atômicas mínimas e documentadas, um único helper para buffers `u64` vistos
+  como bytes (5 blocos `unsafe` a menos), falta de acesso do SMART reconhecida por constante (não
+  por substring), e as funções mais longas divididas (`--check`, threads do motor, GET do
+  atualizador, laço de eventos).
+- Cooldown de dependências: `cargo update` ignora versões publicadas há menos de 7 dias
+  (`.cargo/config.toml`).
+
+### Testes
+
+- Teste de propriedade da comparação de versões do atualizador (oferta e barreira contra
+  downgrade).
+
 ## [1.4.8] - 2026-12-01
 
 ### Adicionado

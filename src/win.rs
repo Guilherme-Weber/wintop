@@ -55,6 +55,15 @@ pub fn starts_with_ignore_ascii_case(s: &str, prefix: &str) -> bool {
         .is_some_and(|head| head.eq_ignore_ascii_case(prefix.as_bytes()))
 }
 
+/// Os primeiros `len` bytes (no máximo o tamanho de `words`) de um buffer de `u64` preenchido por
+/// uma API do Windows. O buffer é de `u64` para sair alinhado a 8 bytes; os parsers leem bytes.
+pub fn u64_bytes(words: &[u64], len: usize) -> &[u8] {
+    let len = len.min(size_of_val(words));
+    // SAFETY: `u8` não tem requisito de alinhamento; `len` cabe nos bytes de `words`, que estão
+    // inicializados e emprestados pelo mesmo tempo de vida do retorno.
+    unsafe { std::slice::from_raw_parts(words.as_ptr().cast::<u8>(), len) }
+}
+
 /// Dono de um `HANDLE` do Win32: fecha no `Drop` (inclusive em caminhos de erro).
 ///
 /// # Safety

@@ -17,7 +17,7 @@ pub use shm::hooked_now;
 use shm::{ACTIVE_MS, App, SHM_NAME, api_name, is_ignored, read_apps, select_game, start_rtss};
 
 use crate::collect::etw;
-use crate::model::{Fps, FrameGen, FrameSource, Game, Metric, Missing, fail, neutral};
+use crate::model::{Fps, FrameGen, FrameSource, Game, Metric, Missing, Reason, fail, neutral};
 use crate::shm::SharedView;
 
 /// Janela em que um jogo exato (pipe) continua exato sem frames: acima de `ACTIVE_MS` (que usa
@@ -338,8 +338,8 @@ impl EtwFrames {
 // --- Coletor ---
 
 /// `Fps` com a mesma falha em tudo (pânico ou início impossível da thread).
-pub fn failed(cause: &str) -> Fps {
-    let m = Missing::Fail(cause.to_string());
+pub fn failed(cause: impl Into<Reason>) -> Fps {
+    let m = Missing::Fail(cause.into());
     Fps {
         rtss: Err(m.clone()),
         pipe: Err(m.clone()),
@@ -755,7 +755,7 @@ impl RtssCollector {
             self.start_error = start_rtss().err();
         }
         if let Some(e) = &self.start_error {
-            return Err(Missing::Fail(format!("RTSS not running: {e}")));
+            return Err(Missing::Fail(format!("RTSS not running: {e}").into()));
         }
         Err(
             if self

@@ -3,16 +3,21 @@
 //! Regra do projeto: toda métrica aparece. Sem dado, ela carrega o motivo: um estado neutro
 //! (listado em `docs/metrics.md`, ex.: "desconectada") ou uma falha (exibida em vermelho).
 
+use std::borrow::Cow;
 use std::fmt;
 use std::time::Duration;
+
+/// Texto do motivo: quase sempre um literal fixo (emprestado, sem alocar a cada coleta); só
+/// causas montadas em execução (código de erro, nome) alocam.
+pub type Reason = Cow<'static, str>;
 
 /// Por que uma métrica está sem valor.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Missing {
     /// Estado previsto no inventário (não é erro).
-    Neutral(String),
+    Neutral(Reason),
     /// Falha da fonte, com a causa.
-    Fail(String),
+    Fail(Reason),
 }
 
 impl fmt::Display for Missing {
@@ -25,11 +30,11 @@ impl fmt::Display for Missing {
 
 pub type Metric<T> = Result<T, Missing>;
 
-pub fn fail<T>(cause: impl Into<String>) -> Metric<T> {
+pub fn fail<T>(cause: impl Into<Reason>) -> Metric<T> {
     Err(Missing::Fail(cause.into()))
 }
 
-pub fn neutral<T>(state: impl Into<String>) -> Metric<T> {
+pub fn neutral<T>(state: impl Into<Reason>) -> Metric<T> {
     Err(Missing::Neutral(state.into()))
 }
 
@@ -546,8 +551,8 @@ pub struct Slow {
 
 impl Fast {
     /// Todas as fontes com a mesma falha (a thread parou).
-    pub fn failed(cause: &str) -> Self {
-        let m = Missing::Fail(cause.to_string());
+    pub fn failed(cause: impl Into<Reason>) -> Self {
+        let m = Missing::Fail(cause.into());
         Self {
             cpu: Err(m.clone()),
             cpu_sensors: Err(m.clone()),
@@ -563,8 +568,8 @@ impl Fast {
 
 impl Slow {
     /// Todas as fontes com a mesma falha (a thread parou).
-    pub fn failed(cause: &str) -> Self {
-        let m = Missing::Fail(cause.to_string());
+    pub fn failed(cause: impl Into<Reason>) -> Self {
+        let m = Missing::Fail(cause.into());
         Self {
             gpus: Err(m.clone()),
             disk_temps: Err(m.clone()),

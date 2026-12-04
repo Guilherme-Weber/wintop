@@ -29,7 +29,9 @@ use super::gpu_engine::{
     AdapterUse, AdapterUseAcc, EngineCollector, Engines, EnginesAcc, parse_engine,
 };
 use super::vram::{ProcMem, VramCollector};
-use crate::model::{Fan, Gpu, GpuProc, GpuSlow, Metric, Missing, VramBreakdown, fail, neutral};
+use crate::model::{
+    Fan, Gpu, GpuProc, GpuSlow, Metric, Missing, Reason, VramBreakdown, fail, neutral,
+};
 use crate::pdh::{self, PdhError, Query, Slot};
 use crate::win;
 
@@ -130,11 +132,13 @@ fn match_adapter(adapters: &[Adapter], pci_device_id: u32, subsys: Option<u32>) 
 fn adapter_of(n: &Nvml, index: u32, adapters: &Result<Vec<Adapter>, String>) -> Metric<Adapter> {
     let d = n
         .device_by_index(index)
-        .map_err(|e| Missing::Fail(format!("NVML: {e}")))?;
+        .map_err(|e| Missing::Fail(format!("NVML: {e}").into()))?;
     let p = d
         .pci_info()
-        .map_err(|e| Missing::Fail(format!("NVML pci_info: {e}")))?;
-    let a = adapters.as_ref().map_err(|e| Missing::Fail(e.clone()))?;
+        .map_err(|e| Missing::Fail(format!("NVML pci_info: {e}").into()))?;
+    let a = adapters
+        .as_ref()
+        .map_err(|e| Missing::Fail(e.clone().into()))?;
     match_adapter(a, p.pci_device_id, p.pci_sub_system_id)
 }
 
@@ -160,7 +164,7 @@ fn dxgi_only(adapters: &[Adapter], nvml: Result<&[Option<u32>], &str>) -> Vec<(A
                 }
                 Missing::Fail("NVIDIA GPU not listed by NVML".into())
             }
-            (NVIDIA, Err(e)) => Missing::Fail(e.to_string()),
+            (NVIDIA, Err(e)) => Missing::Fail(e.to_string().into()),
             _ => Missing::Neutral(NO_NVML.into()),
         };
         out.push((a.clone(), why));
@@ -480,7 +484,7 @@ impl GpuCollector {
                     s.adapter.as_ref().map_err(Clone::clone)?;
                     let sums = sums
                         .as_ref()
-                        .map_err(|e| Missing::Fail(e.message.clone()))?;
+                        .map_err(|e| Missing::Fail(e.message.clone().into()))?;
                     sums[pos]
                         .map(|v| v as u64)
                         .map_or_else(|| fail(NO_PDH_INSTANCE), Ok)
@@ -489,7 +493,7 @@ impl GpuCollector {
                 let used_vram = vram(&dedicated);
                 let mut g = match (&s.source, self.nvml.as_ref()) {
                     (Source::Nvml(i), Ok(n)) => read_device(n, *i),
-                    (Source::Nvml(i), Err(e)) => failed_gpu(*i, e),
+                    (Source::Nvml(i), Err(e)) => failed_gpu(*i, e.clone()),
                     // LUID trocado (reset): sem instância do prefixo, as engines dariam 0% falso.
                     (Source::Dxgi(_, why), _) if lost_adapter(&used_vram) => {
                         dxgi_gpu(why, &fail(NO_PDH_INSTANCE))
@@ -566,7 +570,7 @@ fn dxgi_gpu(why: &Missing, used: &Metric<AdapterUse>) -> Gpu {
 fn read_device(nvml: &Nvml, index: u32) -> Gpu {
     let d = match nvml.device_by_index(index) {
         Ok(d) => d,
-        Err(e) => return failed_gpu(index, &format!("NVML device_by_index: {e}")),
+        Err(e) => return failed_gpu(index, format!("NVML device_by_index: {e}")),
     };
     // O máximo (clock) e o limite (potência) podem não ter suporte (GPUs móveis): o valor atual
     // continua valendo, com 0 = "não informado" (a interface mostra só o atual).
@@ -619,8 +623,8 @@ fn read_fans(d: &Device<'_>) -> Metric<Vec<Fan>> {
         .collect())
 }
 
-fn failed_gpu(index: u32, cause: &str) -> Gpu {
-    missing_gpu(index, &Missing::Fail(cause.to_string()))
+fn failed_gpu(index: u32, cause: impl Into<Reason>) -> Gpu {
+    missing_gpu(index, &Missing::Fail(cause.into()))
 }
 
 /// GPU com todos os campos ausentes pelo mesmo motivo.

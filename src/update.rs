@@ -154,9 +154,43 @@ fn split_url(url: &str) -> Result<(&str, &str), String> {
     Ok((host, path))
 }
 
+/// Requisição WinHTTP aberta e com resposta recebida. Os campos são soltos de cima para baixo
+/// (`mem-drop-order`): a requisição fecha antes da conexão, e esta antes da sessão.
+struct Request {
+    req: Hi,
+    _conn: Hi,
+    _session: Hi,
+}
+
 /// Um GET, sem seguir redirecionamento; corpo lido até `max` bytes (passou disso = erro).
 fn get_once(url: &str, max: usize, timeout: Duration) -> Result<Response, String> {
     let (host, path) = split_url(url)?;
+    let r = send_request(host, path, timeout)?;
+    let status = status_code(&r.req)?;
+    if (300..400).contains(&status) {
+        return Ok(Response {
+            status,
+            location: location_header(&r.req),
+            body: Vec::new(),
+        });
+    }
+    // Erro (404 de um `.sig` ausente, 5xx): o corpo não interessa nem é baixado.
+    if status != 200 {
+        return Ok(Response {
+            status,
+            location: None,
+            body: Vec::new(),
+        });
+    }
+    Ok(Response {
+        status,
+        location: None,
+        body: read_body(&r.req, host, url, max)?,
+    })
+}
+
+/// Abre sessão, conexão e requisição HTTPS para `host`/`path`, envia e espera a resposta.
+fn send_request(host: &str, path: &str, timeout: Duration) -> Result<Request, String> {
     let ms = i32::try_from(timeout.as_millis()).unwrap_or(i32::MAX);
     let agent = wide(concat!("wintop/", env!("CARGO_PKG_VERSION")));
     let (h, p, get) = (wide(host), wide(path), wide("GET"));
@@ -197,7 +231,10 @@ fn get_once(url: &str, max: usize, timeout: Duration) -> Result<Response, String
         )
     });
     if req.0.is_null() {
-        return Err(format!("{url}: {}", windows::core::Error::from_thread()));
+        return Err(format!(
+            "{host}{path}: {}",
+            windows::core::Error::from_thread()
+        ));
     }
     // Redirecionamentos seguidos à mão (só para HTTPS em hosts do GitHub, com limite), sem
     // cookies e sem envio automático de credenciais NTLM/Negotiate do processo elevado.
@@ -222,6 +259,15 @@ fn get_once(url: &str, max: usize, timeout: Duration) -> Result<Response, String
     unsafe { WinHttpReceiveResponse(req.0, std::ptr::null_mut()) }
         .map_err(|e| format!("{host}: {e}"))?;
 
+    Ok(Request {
+        req,
+        _conn: conn,
+        _session: session,
+    })
+}
+
+/// Código HTTP da resposta.
+fn status_code(req: &Hi) -> Result<u32, String> {
     let mut status = 0u32;
     let mut len = 4u32;
     // SAFETY: `req` com resposta pronta; buffer local de 4 bytes para `WINHTTP_QUERY_FLAG_NUMBER`.
@@ -236,42 +282,32 @@ fn get_once(url: &str, max: usize, timeout: Duration) -> Result<Response, String
         )
     }
     .map_err(|e| e.to_string())?;
+    Ok(status)
+}
 
-    let mut location = None;
-    if (300..400).contains(&status) {
-        let mut buf = vec![0u16; 2048];
-        let mut bytes = (buf.len() * 2) as u32;
-        // SAFETY: `req` válido; buffer local com tamanho em bytes informado.
-        if unsafe {
-            WinHttpQueryHeaders(
-                req.0,
-                WINHTTP_QUERY_LOCATION,
-                PCWSTR::null(),
-                Some(buf.as_mut_ptr().cast()),
-                &raw mut bytes,
-                std::ptr::null_mut(),
-            )
-        }
-        .is_ok()
-        {
-            location = Some(String::from_utf16_lossy(
-                &buf[..(bytes as usize / 2).min(buf.len())],
-            ));
-        }
-        return Ok(Response {
-            status,
-            location,
-            body: Vec::new(),
-        });
+/// Cabeçalho `Location` de um redirecionamento (até 2048 caracteres).
+fn location_header(req: &Hi) -> Option<String> {
+    let mut buf = vec![0u16; 2048];
+    let mut bytes = (buf.len() * 2) as u32;
+    // SAFETY: `req` válido; buffer local com tamanho em bytes informado.
+    unsafe {
+        WinHttpQueryHeaders(
+            req.0,
+            WINHTTP_QUERY_LOCATION,
+            PCWSTR::null(),
+            Some(buf.as_mut_ptr().cast()),
+            &raw mut bytes,
+            std::ptr::null_mut(),
+        )
     }
-    // Erro (404 de um `.sig` ausente, 5xx): o corpo não interessa nem é baixado.
-    if status != 200 {
-        return Ok(Response {
-            status,
-            location: None,
-            body: Vec::new(),
-        });
-    }
+    .ok()?;
+    Some(String::from_utf16_lossy(
+        &buf[..(bytes as usize / 2).min(buf.len())],
+    ))
+}
+
+/// Corpo da resposta, em blocos de 64 KB, até `max` bytes (passou disso = erro).
+fn read_body(req: &Hi, host: &str, url: &str, max: usize) -> Result<Vec<u8>, String> {
     let mut body = Vec::new();
     let mut chunk = vec![0u8; 64 << 10];
     loop {
@@ -287,18 +323,13 @@ fn get_once(url: &str, max: usize, timeout: Duration) -> Result<Response, String
         }
         .map_err(|e| format!("{host}: {e}"))?;
         if read == 0 {
-            break;
+            return Ok(body);
         }
         if body.len().saturating_add(read as usize) > max {
             return Err(format!("{url}: larger than {max} bytes"));
         }
         body.extend_from_slice(&chunk[..read as usize]);
     }
-    Ok(Response {
-        status,
-        location,
-        body,
-    })
 }
 
 /// GET seguindo até 5 redirecionamentos HTTPS; só 200 é sucesso.
@@ -973,6 +1004,68 @@ mod tests {
             ("../evil.dll", b"x"),
         ]);
         assert!(unpack(VerifiedZip(&z), "1.2.0").is_err());
+    }
+
+    /// A comparação de versões decide a oferta e barra o downgrade: propriedades sobre versões
+    /// geradas (ida e volta, ordem igual à das tuplas) e sobre texto mutado (só `x.y.z` de
+    /// dígitos passa; o link de `releases/tag` devolve exatamente a versão aceita).
+    #[test]
+    fn fuzz_versoes_do_atualizador() {
+        let mut r = crate::fuzz::Rng::new(0x7665_7273);
+        let gen_version = |r: &mut crate::fuzz::Rng| {
+            let mut part = || {
+                if r.chance(2) {
+                    r.edge_u32()
+                } else {
+                    r.below(20) as u32
+                }
+            };
+            (part(), part(), part())
+        };
+        for _ in 0..crate::fuzz::iters() {
+            let (a, b) = (gen_version(&mut r), gen_version(&mut r));
+            let (sa, sb) = (
+                format!("{}.{}.{}", a.0, a.1, a.2),
+                format!("{}.{}.{}", b.0, b.1, b.2),
+            );
+            assert_eq!(parse_version(&sa), Some(a));
+            assert!(!is_newer(&sa, &sa), "{sa}");
+            assert_eq!(is_newer(&sa, &sb), a > b, "{sa} vs {sb}");
+            assert!(!(is_newer(&sa, &sb) && is_newer(&sb, &sa)), "{sa} vs {sb}");
+            let loc = format!("https://github.com/{REPO}/releases/tag/v{sa}");
+            assert_eq!(version_from_location(&loc).as_deref(), Some(sa.as_str()));
+        }
+        crate::fuzz::run_text(
+            "versao",
+            &[
+                "1.4.8",
+                "0.0.0",
+                "10.20.30",
+                "4294967295.0.1",
+                "1.2",
+                "v1.2.3",
+            ],
+            32,
+            |s| {
+                let loc = format!("https://github.com/{REPO}/releases/tag/v{s}");
+                let from_loc = version_from_location(&loc);
+                assert!(
+                    from_loc
+                        .as_deref()
+                        .is_none_or(|v| parse_version(v).is_some()),
+                    "{s:?}"
+                );
+                if parse_version(s).is_some() {
+                    assert_eq!(s.split('.').count(), 3, "{s:?}");
+                    assert!(s.bytes().all(|b| b.is_ascii_digit() || b == b'.'), "{s:?}");
+                    assert!(!is_newer(s, s), "{s:?}");
+                    assert_eq!(from_loc.as_deref(), Some(s));
+                } else {
+                    assert!(!is_newer(s, "0.0.0") && !is_newer("0.0.0", s), "{s:?}");
+                    assert_ne!(from_loc.as_deref(), Some(s), "{s:?}");
+                }
+            },
+        );
     }
 
     #[test]

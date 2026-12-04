@@ -30,6 +30,9 @@ const SMART_RCV_OUT_SIZE: usize = 528;
 
 const NATIVE_EVERY: Duration = Duration::from_secs(10);
 const SMART_EVERY: Duration = Duration::from_secs(60);
+/// Causa de falha sem acesso (não elevado). Fonte única: `usb_without_smart` a reconhece pelo
+/// final da mensagem para não confundir falta de elevação com USB sem SMART.
+const NO_ACCESS: &str = "no read/write access (not elevated?)";
 const REDISCOVER: Duration = Duration::from_secs(60);
 /// Falha do SMART com leitura boa antes: mantém o último valor (SSD SATA em economia de energia
 /// recusa a consulta às vezes por minutos, e o disco está bem). As primeiras `SMART_QUICK`
@@ -395,7 +398,7 @@ fn read_with_io(number: u32, model: &str, st: &mut State, io: &mut impl DiskTemp
     {
         let h = match io.predict_failure() {
             Ok(b) => parse_predict(&b),
-            Err(RwError::NoAccess) => fail("no read/write access (not elevated?)"),
+            Err(RwError::NoAccess) => fail(NO_ACCESS),
             Err(RwError::Ioctl(_)) => neutral("not reported by the drive"),
         };
         update_health(st, h, now);
@@ -457,8 +460,8 @@ fn read_temp_io(
     // Marvell), tenta `SMART_RCV_DRIVE_DATA` (0x07C088) no mesmo handle.
     let smart = match io.predict_failure() {
         Err(RwError::NoAccess) => {
-            update_health(st, fail("no read/write access (not elevated?)"), now);
-            Err("no read/write access (not elevated?)".to_string())
+            update_health(st, fail(NO_ACCESS), now);
+            Err(NO_ACCESS.to_string())
         }
         Ok(b) => {
             update_health(st, parse_predict(&b), now);
@@ -492,7 +495,7 @@ fn read_temp_io(
                         Err(e1)
                     }
                 },
-                Err(RwError::NoAccess) => Err("no read/write access (not elevated?)".to_string()),
+                Err(RwError::NoAccess) => Err(NO_ACCESS.to_string()),
                 Err(RwError::Ioctl(e2)) => {
                     crate::debug::log(
                         "disk_temp",
@@ -556,7 +559,7 @@ fn read_temp_io(
 /// rápidas da partida). Uma ponte que já respondeu e passa a falhar continua sendo falha.
 fn usb_without_smart(st: &mut State) {
     // Sem acesso (não elevado) continua falha: não é limitação do USB.
-    let unsupported = matches!(&st.value, Err(Missing::Fail(m)) if !m.contains("access"));
+    let unsupported = matches!(&st.value, Err(Missing::Fail(m)) if !m.ends_with(NO_ACCESS));
     if st.method == Method::None && unsupported {
         st.value = neutral("n/a");
         st.smart_fails = 0;

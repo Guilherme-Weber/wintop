@@ -57,7 +57,7 @@ pub fn run(
     mut cfg: crate::config::Loaded,
     updates: Option<&UpdateCtx>,
 ) -> std::io::Result<Outcome> {
-    if stop.load(Ordering::SeqCst) {
+    if stop.load(Ordering::Relaxed) {
         return Ok(Outcome::Quit);
     }
     // Fonte do console antes de maximizar (a célula muda de tamanho) e da tela alternativa. A
@@ -146,7 +146,7 @@ fn restore_title(is_tty: bool) {
 fn set_mouse(on: bool) {
     use ratatui::crossterm::event::{DisableMouseCapture, EnableMouseCapture};
     use ratatui::crossterm::execute;
-    if MOUSE_ON.swap(on, Ordering::SeqCst) == on {
+    if MOUSE_ON.swap(on, Ordering::Relaxed) == on {
         return;
     }
     let mut out = std::io::stdout();
@@ -161,7 +161,7 @@ fn set_mouse(on: bool) {
 fn set_paste(on: bool) {
     use ratatui::crossterm::event::{DisableBracketedPaste, EnableBracketedPaste};
     use ratatui::crossterm::execute;
-    if PASTE_ON.swap(on, Ordering::SeqCst) == on {
+    if PASTE_ON.swap(on, Ordering::Relaxed) == on {
         return;
     }
     let mut out = std::io::stdout();
@@ -672,27 +672,7 @@ fn event_loop(
     let mut last_second = (u16::MAX, 0, 0);
     let mut applying: Option<crate::update::ApplyHandle> = None;
 
-    let mut apply_save_result = |r: Result<(), String>,
-                                 mtime: Option<SystemTime>,
-                                 cfg: &crate::config::Loaded,
-                                 cfg_seen: &mut Option<SystemTime>,
-                                 st: &mut view::State| {
-        // Gravou: atualiza `cfg_seen` para o próprio salvamento não disparar reload.
-        match r {
-            Ok(()) => {
-                if mtime.is_some() {
-                    *cfg_seen = mtime;
-                }
-                st.notice = cfg.warnings.first().cloned();
-            }
-            Err(e) => {
-                crate::debug::log("config", &format!("save failed: {e}"));
-                st.notice = Some(e);
-            }
-        }
-    };
-
-    while !stop.load(Ordering::SeqCst) {
+    while !stop.load(Ordering::Relaxed) {
         // Versão nova: a resposta da consulta abre a pergunta (uma vez por abertura), mas só
         // quando nada mais captura o teclado.
         if let Some(u) = updates
@@ -701,23 +681,10 @@ fn event_loop(
         {
             dirty |= on_update_offer(&mut st, v);
         }
-        let done = applying.as_ref().and_then(|rx| match rx.try_recv() {
-            Ok(r) => Some(r),
-            Err(TryRecvError::Empty) => None,
-            // A thread não chegou a rodar (ou morreu sem responder).
-            Err(TryRecvError::Disconnected) => Some(Err("update thread did not start".into())),
-        });
-        if let Some(r) = done {
-            applying = None;
-            match r {
-                Ok(pending) => return Ok(Outcome::Restart(pending)),
-                Err(e) => {
-                    crate::debug::log("update", &format!("apply failed: {e}"));
-                    st.modal = view::Modal::None;
-                    st.toast = Some((format!("update failed: {e}"), true, Instant::now()));
-                }
-            }
-            dirty = true;
+        match poll_apply(&mut applying, &mut st) {
+            Some(Ok(pending)) => return Ok(Outcome::Restart(pending)),
+            Some(Err(())) => dirty = true,
+            None => {}
         }
         // Resultados de gravações assíncronas do `config.toml`.
         while let Ok((r, mtime)) = saver.rx.try_recv() {
@@ -751,7 +718,6 @@ fn event_loop(
                             updates,
                             &mut applying,
                             no_color,
-                            &mut apply_save_result,
                         ) {
                             return Ok(outcome);
                         }
@@ -761,40 +727,8 @@ fn event_loop(
                 *cfg = new;
             }
         }
-        let u = engine.updates(&mut seen);
-        let overview = st.tab == view::Tab::Overview;
-        // Pausada, a tela fica como está: as coletas continuam, mas não entram no estado.
-        let u = if st.paused {
-            crate::engine::Updates::default()
-        } else {
-            u
-        };
-        if let Some(f) = u.fast {
-            st.push_fast(f);
-            dirty = true;
-        }
-        if let Some(s) = u.slow {
-            st.push_slow(s);
-            // Na aba Geral (temperaturas, PCIe) espera o tick; nas outras é o dado da aba.
-            dirty |= !overview;
-        }
-        if let Some(s) = u.fps {
-            st.push_fps(s);
-            // O número de FPS muda a cada 250 ms, mas só aparece na aba Geral (se visível).
-            dirty |= overview && !st.hide_game;
-        }
-        // Relógio da barra de abas: o tick da coleta já redesenha a cada segundo; só com um
-        // intervalo maior o relógio pede redesenho próprio.
-        let now = clock();
-        if now != last_second {
-            last_second = now;
-            st.clock = format!("{:02}:{:02}:{:02}", now.0, now.1, now.2);
-            // Taxa do monitor (teto do FPS) relida a cada 10 s: muda ao trocar o modo de vídeo.
-            if now.2.is_multiple_of(10) {
-                st.refresh_hz = crate::win::primary_refresh_hz();
-            }
-            dirty |= st.interval_ms > 1000;
-        }
+        dirty |= ingest(&mut st, engine, &mut seen);
+        dirty |= tick_clock(&mut st, &mut last_second);
         // Expira a mensagem curta mesmo com a tela pausada (mantém `view::draw` puro).
         dirty |= st.expire_toast(Instant::now());
         if dirty {
@@ -806,7 +740,7 @@ fn event_loop(
             dirty = false;
         }
         let deadline = Instant::now() + poll_timeout(st.interval_ms);
-        while !stop.load(Ordering::SeqCst) {
+        while !stop.load(Ordering::Relaxed) {
             let rem = deadline.saturating_duration_since(Instant::now());
             if !event::poll(rem)? {
                 break;
@@ -850,7 +784,6 @@ fn event_loop(
                         updates,
                         &mut applying,
                         no_color,
-                        &mut apply_save_result,
                     ) {
                         return Ok(outcome);
                     }
@@ -867,7 +800,10 @@ fn event_loop(
     Ok(Outcome::Quit)
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "estado do laço de eventos emprestado por partes; uma struct só repetiria os campos"
+)]
 fn execute_effect(
     effect: Effect,
     st: &mut view::State,
@@ -879,13 +815,6 @@ fn execute_effect(
     updates: Option<&UpdateCtx>,
     applying: &mut Option<crate::update::ApplyHandle>,
     no_color: bool,
-    apply_save_result: &mut impl FnMut(
-        Result<(), String>,
-        Option<SystemTime>,
-        &crate::config::Loaded,
-        &mut Option<SystemTime>,
-        &mut view::State,
-    ),
 ) -> Option<Outcome> {
     match effect {
         Effect::Quit => return Some(Outcome::Quit),
@@ -916,7 +845,7 @@ fn execute_effect(
             }
         }
         Effect::SaveConfig => {
-            queue_save(cfg, st, saver, cfg_seen, apply_save_result);
+            queue_save(cfg, st, saver, cfg_seen);
         }
         Effect::EndProcess { pid, name, create } => {
             let r = crate::collect::procs::end_process(pid, &name, create);
@@ -970,6 +899,91 @@ fn config_mtime() -> Option<SystemTime> {
     meta.modified().ok()
 }
 
+/// Atualização em aplicação: `Some(Ok)` = pronta para reiniciar; `Some(Err)` = falhou (aviso já
+/// na tela); `None` = nada novo.
+fn poll_apply(
+    applying: &mut Option<crate::update::ApplyHandle>,
+    st: &mut view::State,
+) -> Option<Result<crate::update::PendingRestart, ()>> {
+    let r = match applying.as_ref()?.try_recv() {
+        Ok(r) => r,
+        Err(TryRecvError::Empty) => return None,
+        // A thread não chegou a rodar (ou morreu sem responder).
+        Err(TryRecvError::Disconnected) => Err("update thread did not start".into()),
+    };
+    *applying = None;
+    Some(r.map_err(|e| {
+        crate::debug::log("update", &format!("apply failed: {e}"));
+        st.modal = view::Modal::None;
+        st.toast = Some((format!("update failed: {e}"), true, Instant::now()));
+    }))
+}
+
+/// Coletas novas do motor para o estado; devolve se a tela precisa de redesenho.
+fn ingest(st: &mut view::State, engine: &Engine, seen: &mut Seen) -> bool {
+    let u = engine.updates(seen);
+    // Pausada, a tela fica como está: as coletas continuam, mas não entram no estado.
+    if st.paused {
+        return false;
+    }
+    let overview = st.tab == view::Tab::Overview;
+    let mut dirty = false;
+    if let Some(f) = u.fast {
+        st.push_fast(f);
+        dirty = true;
+    }
+    if let Some(s) = u.slow {
+        st.push_slow(s);
+        // Na aba Geral (temperaturas, PCIe) espera o tick; nas outras é o dado da aba.
+        dirty |= !overview;
+    }
+    if let Some(s) = u.fps {
+        st.push_fps(s);
+        // O número de FPS muda a cada 250 ms, mas só aparece na aba Geral (se visível).
+        dirty |= overview && !st.hide_game;
+    }
+    dirty
+}
+
+/// Relógio da barra de abas: o tick da coleta já redesenha a cada segundo; só com um intervalo
+/// maior o relógio pede redesenho próprio.
+fn tick_clock(st: &mut view::State, last_second: &mut (u16, u16, u16)) -> bool {
+    let now = clock();
+    if now == *last_second {
+        return false;
+    }
+    *last_second = now;
+    st.clock = format!("{:02}:{:02}:{:02}", now.0, now.1, now.2);
+    // Taxa do monitor (teto do FPS) relida a cada 10 s: muda ao trocar o modo de vídeo.
+    if now.2.is_multiple_of(10) {
+        st.refresh_hz = crate::win::primary_refresh_hz();
+    }
+    st.interval_ms > 1000
+}
+
+/// Resultado de uma gravação do `config.toml`: com sucesso, `cfg_seen` recebe a data do próprio
+/// salvamento (para ele não disparar a recarga); com erro, o aviso vai para a tela.
+fn apply_save_result(
+    r: Result<(), String>,
+    mtime: Option<SystemTime>,
+    cfg: &crate::config::Loaded,
+    cfg_seen: &mut Option<SystemTime>,
+    st: &mut view::State,
+) {
+    match r {
+        Ok(()) => {
+            if mtime.is_some() {
+                *cfg_seen = mtime;
+            }
+            st.notice = cfg.warnings.first().cloned();
+        }
+        Err(e) => {
+            crate::debug::log("config", &format!("save failed: {e}"));
+            st.notice = Some(e);
+        }
+    }
+}
+
 /// Prepara em memória e enfileira a gravação no `config.toml` (intervalo, tema, pool); erro
 /// vira aviso sem travar a interface.
 fn queue_save(
@@ -977,13 +991,6 @@ fn queue_save(
     st: &mut view::State,
     saver: &ConfigSaver,
     cfg_seen: &mut Option<SystemTime>,
-    apply_save_result: &mut impl FnMut(
-        Result<(), String>,
-        Option<SystemTime>,
-        &crate::config::Loaded,
-        &mut Option<SystemTime>,
-        &mut view::State,
-    ),
 ) {
     let mut c = cfg.config.clone();
     c.interval_ms = st.interval_ms;

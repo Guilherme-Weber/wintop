@@ -425,10 +425,7 @@ fn topology() -> Metric<Topology> {
     } {
         return fail(format!("GetLogicalProcessorInformationEx: {e}"));
     }
-    // SAFETY: Vec<u64> visto como bytes, dentro do tamanho alocado.
-    let bytes = unsafe {
-        std::slice::from_raw_parts(buf.as_ptr().cast::<u8>(), (len as usize).min(buf.len() * 8))
-    };
+    let bytes = crate::win::u64_bytes(&buf, len as usize);
     parse_topology(bytes).map_or_else(|| fail("topology has no cores"), Ok)
 }
 

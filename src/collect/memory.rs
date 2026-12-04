@@ -303,8 +303,7 @@ fn read_pagefile(buf: &mut Vec<u64>, page_size: u64) -> Metric<(u64, u64)> {
         };
         if status.is_ok() {
             let len = (ret as usize).min(cap_bytes);
-            // SAFETY: `buf` é uma fatia válida de `cap_bytes` bytes já inicializados.
-            let bytes = unsafe { std::slice::from_raw_parts(buf.as_ptr().cast::<u8>(), len) };
+            let bytes = crate::win::u64_bytes(buf, len);
             return parse_pagefiles(bytes, page_size);
         }
         let code = status.0 as u32;
@@ -399,9 +398,7 @@ fn read_paging(last: &mut Option<(Instant, u32, u32)>) -> Metric<(f64, f64)> {
     if (ret as usize) < PERF_MIN_LEN {
         return fail("SystemPerformanceInformation: response too short");
     }
-    // SAFETY: `words` é um array local inicializado de 1024 bytes.
-    let buf =
-        unsafe { std::slice::from_raw_parts(words.as_ptr().cast::<u8>(), size_of_val(&words)) };
+    let buf = crate::win::u64_bytes(&words, size_of_val(&words));
     let page_read = u32::from_le_bytes([
         buf[PERF_PAGE_READ_COUNT],
         buf[PERF_PAGE_READ_COUNT + 1],

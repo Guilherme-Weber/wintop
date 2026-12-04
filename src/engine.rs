@@ -23,7 +23,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use windows::Win32::Foundation::HANDLE;
 use windows::Win32::System::Threading::{CreateEventW, SetEvent};
 
-use crate::collect::{FastCollectors, RtssCollector, SlowCollectors, rtss};
+use crate::collect::{FastCollectors, RtssCollector, SharedNvml, SlowCollectors, rtss};
 use crate::model::{Fast, Fps, Slow, View};
 
 pub const DEFAULT_INTERVAL_MS: u64 = 1000;
@@ -242,42 +242,7 @@ impl Engine {
             let nvml_fast = nvml.clone();
             std::thread::Builder::new()
                 .name("coleta-rapida".into())
-                .spawn(move || {
-                    // Cada coletor já roda sob catch_unwind; este cobre o resto da thread.
-                    let r = catch_unwind(AssertUnwindSafe(|| {
-                        let mut c = FastCollectors::new(nvml_fast);
-                        if sh.stopping.load(Ordering::Relaxed) {
-                            return;
-                        }
-                        // Aquecimento: os contadores de taxa só têm valor na 2ª leitura. A 1ª
-                        // coleta não é publicada (a tela não abre cheia de "waiting...").
-                        let _ = c.collect();
-                        if sh.sleep(WARMUP) {
-                            return;
-                        }
-                        let mut next = Instant::now();
-                        loop {
-                            let snap = c.collect();
-                            crate::debug::log_fast(&snap);
-                            {
-                                let mut st = sh.lock();
-                                st.fast = Some(Arc::new(snap));
-                                st.fast_seq += 1;
-                            }
-                            match sh.wait_tick(next, 1, Duration::ZERO, false) {
-                                Some(t) => next = t,
-                                None => break,
-                            }
-                        }
-                    }));
-                    // Pânico fora dos coletores: a falha aparece (a tela não congela no último dado).
-                    if r.is_err() {
-                        crate::debug::log("panic", "fast collection thread panicked");
-                        let mut st = sh.lock();
-                        st.fast = Some(Arc::new(Fast::failed("fast collection thread panicked")));
-                        st.fast_seq += 1;
-                    }
-                })
+                .spawn(move || fast_thread(&sh, nvml_fast))
                 .map_err(|e| format!("failed to create the fast collection thread: {e}"))?
         };
         engine.threads.push(fast);
@@ -292,44 +257,9 @@ impl Engine {
         engine.threads.push(rtss);
         let slow = {
             let sh = Arc::clone(&shared);
-            let nvml_slow = nvml;
             std::thread::Builder::new()
                 .name("coleta-lenta".into())
-                .spawn(move || {
-                    let r = catch_unwind(AssertUnwindSafe(|| {
-                        let mut c = SlowCollectors::new(nvml_slow);
-                        let mut next = Instant::now();
-                        loop {
-                            if sh.stopping.load(Ordering::Relaxed) {
-                                return;
-                            }
-                            let view = sh.lock().view;
-                            let game_pid = sh.game_pid.load(Ordering::Relaxed);
-                            let Some(snap) =
-                                c.collect(&sh.stopping, |d| sh.sleep(d), view, game_pid)
-                            else {
-                                return;
-                            };
-                            crate::debug::log_slow(&snap);
-                            {
-                                let mut st = sh.lock();
-                                st.slow = Some(Arc::new(snap));
-                                st.slow_seq += 1;
-                            }
-                            match sh.wait_tick(next, SLOW_FACTOR, SLOW_FLOOR, true) {
-                                Some(t) => next = t,
-                                None => break,
-                            }
-                        }
-                    }));
-                    // Pânico fora dos coletores: a falha aparece (a tela não congela no último dado).
-                    if r.is_err() {
-                        crate::debug::log("panic", "slow collection thread panicked");
-                        let mut st = sh.lock();
-                        st.slow = Some(Arc::new(Slow::failed("slow collection thread panicked")));
-                        st.slow_seq += 1;
-                    }
-                })
+                .spawn(move || slow_thread(&sh, nvml))
                 .map_err(|e| format!("failed to create the slow collection thread: {e}"))?
         };
         engine.threads.push(slow);
@@ -378,13 +308,14 @@ impl Engine {
         }
     }
 
-    /// Ajusta o intervalo (teclas `+`/`-`); vale a partir da próxima espera.
     /// Troca a lista de ignorados do RTSS (config editado com o wintop aberto); vale a partir
     /// da próxima amostra.
     pub fn set_rtss_ignored(&self, list: Vec<String>) {
         self.shared.lock().rtss_ignored = Some(list);
     }
 
+    /// Ajusta o intervalo (teclas `+`/`-`); vale a partir da próxima espera. Devolve o valor
+    /// aplicado, já limitado.
     pub fn set_interval_ms(&self, ms: u64) -> u64 {
         let ms = clamp_interval(ms);
         {
@@ -409,6 +340,79 @@ impl Drop for Engine {
         for t in self.threads.drain(..) {
             let _ = t.join();
         }
+    }
+}
+
+/// Thread rápida: aquecimento (1ª coleta descartada) e uma coleta por intervalo. Cada coletor já
+/// roda sob `catch_unwind`; este cobre o resto da thread.
+fn fast_thread(sh: &Shared, nvml: SharedNvml) {
+    let r = catch_unwind(AssertUnwindSafe(|| {
+        let mut c = FastCollectors::new(nvml);
+        if sh.stopping.load(Ordering::Relaxed) {
+            return;
+        }
+        // Aquecimento: os contadores de taxa só têm valor na 2ª leitura. A 1ª coleta não é
+        // publicada (a tela não abre cheia de "waiting...").
+        let _ = c.collect();
+        if sh.sleep(WARMUP) {
+            return;
+        }
+        let mut next = Instant::now();
+        loop {
+            let snap = c.collect();
+            crate::debug::log_fast(&snap);
+            {
+                let mut st = sh.lock();
+                st.fast = Some(Arc::new(snap));
+                st.fast_seq += 1;
+            }
+            match sh.wait_tick(next, 1, Duration::ZERO, false) {
+                Some(t) => next = t,
+                None => break,
+            }
+        }
+    }));
+    // Pânico fora dos coletores: a falha aparece (a tela não congela no último dado).
+    if r.is_err() {
+        crate::debug::log("panic", "fast collection thread panicked");
+        let mut st = sh.lock();
+        st.fast = Some(Arc::new(Fast::failed("fast collection thread panicked")));
+        st.fast_seq += 1;
+    }
+}
+
+/// Thread lenta: PCIe, temperatura dos discos e, com a aba visível, processos e GPU por processo.
+fn slow_thread(sh: &Shared, nvml: SharedNvml) {
+    let r = catch_unwind(AssertUnwindSafe(|| {
+        let mut c = SlowCollectors::new(nvml);
+        let mut next = Instant::now();
+        loop {
+            if sh.stopping.load(Ordering::Relaxed) {
+                return;
+            }
+            let view = sh.lock().view;
+            let game_pid = sh.game_pid.load(Ordering::Relaxed);
+            let Some(snap) = c.collect(&sh.stopping, |d| sh.sleep(d), view, game_pid) else {
+                return;
+            };
+            crate::debug::log_slow(&snap);
+            {
+                let mut st = sh.lock();
+                st.slow = Some(Arc::new(snap));
+                st.slow_seq += 1;
+            }
+            match sh.wait_tick(next, SLOW_FACTOR, SLOW_FLOOR, true) {
+                Some(t) => next = t,
+                None => break,
+            }
+        }
+    }));
+    // Pânico fora dos coletores: a falha aparece (a tela não congela no último dado).
+    if r.is_err() {
+        crate::debug::log("panic", "slow collection thread panicked");
+        let mut st = sh.lock();
+        st.slow = Some(Arc::new(Slow::failed("slow collection thread panicked")));
+        st.slow_seq += 1;
     }
 }
 

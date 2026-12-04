@@ -31,9 +31,11 @@ use windows::Win32::System::Console::{
 };
 use windows::core::BOOL;
 
-/// Pedido de parada (Ctrl+C, Ctrl+Break ou fechar a janela do console).
+/// Pedido de parada (Ctrl+C, Ctrl+Break ou fechar a janela do console). Só o sinal, sem dados
+/// associados: `Relaxed` basta.
 static STOP: AtomicBool = AtomicBool::new(false);
 /// Parada concluída (motor encerrado): o handler do fechamento da janela pode retornar.
+/// `Release` ao marcar e `Acquire` ao ler: o que a parada fez fica visível para o handler.
 static DONE: AtomicBool = AtomicBool::new(false);
 /// O Windows dá ~5 s ao handler do fechamento antes de encerrar o processo.
 const CLOSE_WAIT: Duration = Duration::from_millis(4500);
@@ -43,12 +45,12 @@ const CLOSE_WAIT: Duration = Duration::from_millis(4500);
 unsafe extern "system" fn on_console_event(kind: u32) -> BOOL {
     std::panic::catch_unwind(|| {
         if matches!(kind, CTRL_C_EVENT | CTRL_BREAK_EVENT | CTRL_CLOSE_EVENT) {
-            STOP.store(true, Ordering::SeqCst);
+            STOP.store(true, Ordering::Relaxed);
             // Ao fechar a janela o Windows encerra o processo quando o handler retorna: espera a
             // parada terminar de fato (motor encerrado), até o limite que o Windows concede.
             if kind == CTRL_CLOSE_EVENT {
                 let t = std::time::Instant::now();
-                while !DONE.load(Ordering::SeqCst) && t.elapsed() < CLOSE_WAIT {
+                while !DONE.load(Ordering::Acquire) && t.elapsed() < CLOSE_WAIT {
                     std::thread::sleep(Duration::from_millis(20));
                 }
             }
@@ -207,8 +209,8 @@ fn run_ui(mode: &update::Mode) -> ui::Outcome {
     if let Err(e) = unsafe { SetConsoleCtrlHandler(Some(on_console_event), true) } {
         eprintln!("warning: SetConsoleCtrlHandler: {e}");
     }
-    if STOP.load(Ordering::SeqCst) {
-        DONE.store(true, Ordering::SeqCst);
+    if STOP.load(Ordering::Relaxed) {
+        DONE.store(true, Ordering::Release);
         return ui::Outcome::Quit;
     }
     // O motor é iniciado dentro da TUI, depois do terminal e do panic hook prontos, e parado
@@ -238,7 +240,7 @@ fn run_ui(mode: &update::Mode) -> ui::Outcome {
         cfg,
         updates.as_ref(),
     );
-    DONE.store(true, Ordering::SeqCst);
+    DONE.store(true, Ordering::Release);
     match result {
         Ok(o) => o,
         Err(e) => {

@@ -252,9 +252,10 @@ fn classify(provider: &GUID, id: u16, ptr64: bool, data: &[u8], tl: Option<&[u8]
     match (name, marker) {
         (b"PCLStatsEvent" | b"PCLStatsEventV2", MARKER_SIM_START) => Some(Kind::SimStart),
         (b"PCLStatsEventV3", MARKER_PRESENTS_IN_BATCH) => {
-            // `Value` é Int32: negativo ou absurdo não vira multiplicador.
-            let v = tl_int(&fields, data, b"Value")? as u32 as i32;
-            (1..=16).contains(&v).then_some(Kind::Multiplier(v as u32))
+            // `Value` é Int32 (lido sem sinal): negativo vira >= 2^31 e, como o absurdo, não
+            // passa do filtro; campo maior que 32 bits é recusado.
+            let v = u32::try_from(tl_int(&fields, data, b"Value")?).ok()?;
+            (1..=16).contains(&v).then_some(Kind::Multiplier(v))
         }
         _ => None,
     }
