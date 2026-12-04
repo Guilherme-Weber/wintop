@@ -36,3 +36,7 @@ identifiers.
 - **Disk reading** (`State::disk_readings`): a slow-thread temperature/SMART reading joined to
   the fast-thread disk (same number; same model when known). `current = false` means another
   disk took the number and the reading must wait.
+- **Preferences** (`Prefs`): what the interface changes and saves to `config.toml` (interval,
+  theme, pool folding, game box). The event loop compares them before and after each key or
+  click to save the file and update the engine; a reload of an edited `config.toml` applies them
+  without saving back.

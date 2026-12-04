@@ -42,7 +42,9 @@ pub use procs_tab::ProcSort;
 use state::MinMax;
 #[cfg(test)]
 pub use state::TOAST_FOR;
-pub use state::{Hits, ListHit, Modal, RuntimeJob, RuntimeStatus, State, Tab, UpdateUi, Zoom};
+pub use state::{
+    Hits, ListHit, Modal, Prefs, RuntimeJob, RuntimeStatus, State, Tab, UpdateUi, Zoom,
+};
 #[cfg(test)]
 pub use table::SortCol;
 // --- Texto ---

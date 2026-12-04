@@ -31,6 +31,10 @@ Todas as mudanças relevantes do projeto. Formato baseado em
 - Aba Sensores e mínimo/máximo da sessão saem de um percurso único (`sensors_tab::walk`) com
   identidade tipada (`SensorId`): a sessão não monta mais texto a cada coleta, e um sensor
   renomeado não perde o histórico em silêncio. Sem mudança visível.
+- Preferências da interface (intervalo, tema, recolhimento do pool, caixa do jogo) num valor
+  único (`Prefs`): gravar o `config.toml`, trocar intervalo e tema e avisar o motor da aba
+  visível decorrem da comparação antes/depois de cada tecla ou clique, não de cada atalho. A
+  visão do motor só é avisada quando muda (Sensores -> Geral não a reenvia).
 - Cores trocáveis do tema numa tabela única (`theme::SLOTS`): nome, campo e validação do
   `[colors]` saem dela; o teste confere que cada cor está documentada no `config.toml`.
 - Revisão de código com as regras de Rust idiomático (sem mudança visível na interface):

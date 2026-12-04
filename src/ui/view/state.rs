@@ -12,6 +12,17 @@ use super::procs_tab::{self, ProcSort};
 use super::table::TableState;
 use crate::model::{Disk, DiskTemp, Fast, Fps, Gpu, GpuProc, GpuSlow, Metric, Proc, Slow, View};
 
+/// Preferências que a interface muda e grava no `config.toml` (o resto do config só é lido).
+/// O laço de eventos compara antes e depois de cada tecla ou clique para gravar e avisar o motor.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Prefs {
+    pub interval_ms: u64,
+    pub theme: String,
+    /// Recolhimento dos membros do Storage Space (`None` = automático).
+    pub fold_pool: Option<bool>,
+    pub show_game: bool,
+}
+
 /// Leitura de temperatura/SMART da thread lenta, ligada ao disco da coleta rápida.
 #[derive(Clone, Copy)]
 pub struct DiskReading<'a> {
@@ -279,10 +290,33 @@ impl State {
 
     /// Tecla `f`: esconde ou mostra a caixa de jogo (FPS e frametime) na aba Geral.
     pub fn toggle_game(&mut self) {
-        self.hide_game = !self.hide_game;
-        if self.hide_game && self.zoom == Some(Zoom::Game) {
+        self.set_hide_game(!self.hide_game);
+    }
+
+    /// Sem a caixa de jogo, o zoom não fica nela (a única regra das preferências).
+    fn set_hide_game(&mut self, hide: bool) {
+        self.hide_game = hide;
+        if hide && self.zoom == Some(Zoom::Game) {
             self.zoom = None;
         }
+    }
+
+    /// As preferências atuais (o que a interface muda e grava no `config.toml`).
+    pub fn prefs(&self) -> Prefs {
+        Prefs {
+            interval_ms: self.interval_ms,
+            theme: self.theme_name.clone(),
+            fold_pool: self.fold_pool,
+            show_game: !self.hide_game,
+        }
+    }
+
+    /// Aplica preferências (partida e `config.toml` editado com o wintop aberto).
+    pub fn set_prefs(&mut self, p: Prefs) {
+        self.interval_ms = p.interval_ms;
+        self.theme_name = p.theme;
+        self.fold_pool = p.fold_pool;
+        self.set_hide_game(!p.show_game);
     }
 
     /// Posição da GPU exibida numa lista de `n` GPUs (a 1ª se a escolhida sumiu).

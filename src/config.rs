@@ -259,6 +259,20 @@ pub struct Loaded {
     writable: bool,
 }
 
+#[cfg(test)]
+impl Loaded {
+    /// Config só em memória (sem arquivo nem gravação), para testes da interface.
+    pub(crate) fn in_memory(config: Config) -> Self {
+        Self {
+            config,
+            doc: None,
+            loc: None,
+            warnings: Vec::new(),
+            writable: false,
+        }
+    }
+}
+
 /// `AppData\Roaming` do usuário (Known Folder, não a variável de ambiente).
 pub fn roaming() -> Option<PathBuf> {
     crate::win::known_folder(&windows::Win32::UI::Shell::FOLDERID_RoamingAppData).ok()

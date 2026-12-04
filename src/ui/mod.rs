@@ -209,12 +209,48 @@ fn on_update_offer(st: &mut view::State, version: String) -> bool {
 }
 
 /// Controlador puro de teclado: altera `st` e devolve `(redesenhar, efeitos)`.
+/// Controlador de teclado: muda o estado e devolve (redesenhar, efeitos). Gravar o config,
+/// trocar intervalo, tema e a visão do motor saem da comparação das preferências e da aba
+/// (`derive_effects`), não de cada tecla.
 fn handle_key(
     st: &mut view::State,
     k: KeyEvent,
     colors: &[(String, String)],
     can_update: bool,
 ) -> (bool, Vec<Effect>) {
+    derive_effects(st, colors, |st| key_action(st, k, can_update))
+}
+
+/// Efeitos que decorrem do que mudou no estado: intervalo e tema para o motor e a paleta, a
+/// visão (abas Processos/GPU) para a thread lenta, e a gravação das preferências.
+fn derive_effects(
+    st: &mut view::State,
+    colors: &[(String, String)],
+    action: impl FnOnce(&mut view::State) -> (bool, Vec<Effect>),
+) -> (bool, Vec<Effect>) {
+    let (before, view) = (st.prefs(), st.view());
+    let (dirty, mut effects) = action(st);
+    let after = st.prefs();
+    if after.interval_ms != before.interval_ms {
+        effects.push(Effect::SetInterval(after.interval_ms));
+    }
+    if after.theme != before.theme {
+        effects.push(Effect::SetTheme {
+            name: after.theme.clone(),
+            colors: colors.to_vec(),
+            honor_no_color: false,
+        });
+    }
+    if st.view() != view {
+        effects.push(Effect::SetView(st.view()));
+    }
+    if after != before {
+        effects.push(Effect::SaveConfig);
+    }
+    (dirty, effects)
+}
+
+fn key_action(st: &mut view::State, k: KeyEvent, can_update: bool) -> (bool, Vec<Effect>) {
     if k.kind != KeyEventKind::Press {
         return (false, Vec::new());
     }
@@ -325,7 +361,6 @@ fn handle_key(
         }
         KeyCode::Char('f') if st.tab == view::Tab::Overview => {
             st.toggle_game();
-            effects.push(Effect::SaveConfig);
         }
         KeyCode::Char('?') => {
             st.help_offset = 0;
@@ -346,27 +381,14 @@ fn handle_key(
             effects.push(Effect::Quit);
         }
         KeyCode::Char('+' | '=') => {
-            let next = clamp_interval(st.interval_ms.saturating_add(STEP_MS));
-            st.interval_ms = next;
-            effects.push(Effect::SetInterval(next));
-            effects.push(Effect::SaveConfig);
+            st.interval_ms = clamp_interval(st.interval_ms.saturating_add(STEP_MS));
         }
         KeyCode::Char('-' | '_') => {
-            let next = clamp_interval(st.interval_ms.saturating_sub(STEP_MS));
-            st.interval_ms = next;
-            effects.push(Effect::SetInterval(next));
-            effects.push(Effect::SaveConfig);
+            st.interval_ms = clamp_interval(st.interval_ms.saturating_sub(STEP_MS));
         }
         KeyCode::Char('t') => {
             // Próximo tema; as cores avulsas do config continuam por cima.
-            let next = theme::next(&st.theme_name);
-            st.theme_name = next.to_string();
-            effects.push(Effect::SetTheme {
-                name: st.theme_name.clone(),
-                colors: colors.to_vec(),
-                honor_no_color: false,
-            });
-            effects.push(Effect::SaveConfig);
+            st.theme_name = theme::next(&st.theme_name).to_string();
         }
         KeyCode::Char('r') => {
             st.reset_session();
@@ -377,7 +399,6 @@ fn handle_key(
         KeyCode::Char('d') if st.tab == view::Tab::Overview => {
             // Automático → recolhe → expande → recolhe...
             st.toggle_fold_pool();
-            effects.push(Effect::SaveConfig);
         }
         KeyCode::Char(c @ '1'..='4') => {
             st.set_tab(match c {
@@ -386,7 +407,6 @@ fn handle_key(
                 '3' => view::Tab::Gpu,
                 _ => view::Tab::Sensors,
             });
-            effects.push(Effect::SetView(st.view()));
         }
         KeyCode::Tab => {
             st.set_tab(match st.tab {
@@ -395,7 +415,6 @@ fn handle_key(
                 view::Tab::Gpu => view::Tab::Sensors,
                 view::Tab::Sensors => view::Tab::Overview,
             });
-            effects.push(Effect::SetView(st.view()));
         }
         KeyCode::BackTab => {
             st.set_tab(match st.tab {
@@ -404,7 +423,6 @@ fn handle_key(
                 view::Tab::Gpu => view::Tab::Processes,
                 view::Tab::Sensors => view::Tab::Gpu,
             });
-            effects.push(Effect::SetView(st.view()));
         }
         code => dirty = list_key(st, code, &mut effects),
     }
@@ -440,7 +458,15 @@ fn handle_paste(st: &mut view::State, s: &str) -> bool {
 }
 
 /// Controlador puro de mouse: na ajuda rola o texto; nos demais modais é ignorado.
-fn handle_mouse(st: &mut view::State, m: event::MouseEvent) -> (bool, Vec<Effect>) {
+fn handle_mouse(
+    st: &mut view::State,
+    m: event::MouseEvent,
+    colors: &[(String, String)],
+) -> (bool, Vec<Effect>) {
+    derive_effects(st, colors, |st| mouse_action(st, m))
+}
+
+fn mouse_action(st: &mut view::State, m: event::MouseEvent) -> (bool, Vec<Effect>) {
     if matches!(st.modal, view::Modal::Help) {
         use event::MouseEventKind;
         let moved = match m.kind {
@@ -463,12 +489,7 @@ fn handle_mouse(st: &mut view::State, m: event::MouseEvent) -> (bool, Vec<Effect
     if !matches!(st.modal, view::Modal::None) {
         return (false, Vec::new());
     }
-    let (redraw, tab_changed) = on_mouse(st, m);
-    let mut effects = Vec::new();
-    if tab_changed {
-        effects.push(Effect::SetView(st.view()));
-    }
-    (redraw, effects)
+    (on_mouse(st, m).0, Vec::new())
 }
 
 /// Clique e rodinha: abas, linhas e cabeçalho das listas (o mesmo que as teclas fazem).
@@ -608,18 +629,17 @@ impl Drop for ConfigSaver {
 /// Sincroniza os campos do estado da interface vindos do config (abertura e recarregamento).
 fn sync_state_config(st: &mut view::State, cfg: &crate::config::Loaded, no_color: bool) {
     let c = &cfg.config;
-    st.interval_ms = clamp_interval(c.interval_ms);
-    st.fold_pool = c.fold_pool.as_option();
-    st.hide_game = !c.show_game;
-    if st.hide_game && st.zoom == Some(view::Zoom::Game) {
-        st.zoom = None;
-    }
+    st.set_prefs(view::Prefs {
+        interval_ms: clamp_interval(c.interval_ms),
+        theme: theme::build_with_no_color(&c.theme, &c.colors, no_color)
+            .name
+            .to_string(),
+        fold_pool: c.fold_pool.as_option(),
+        show_game: c.show_game,
+    });
     st.frametime_alert_ms = c.frametime_alert_ms;
     st.net_bytes = c.net_bytes;
     st.notice = cfg.warnings.first().cloned();
-    st.theme_name = theme::build_with_no_color(&c.theme, &c.colors, no_color)
-        .name
-        .to_string();
 }
 
 /// Valores do config editado com o wintop aberto: atualiza o estado e devolve os efeitos.
@@ -767,7 +787,7 @@ fn event_loop(
                     }
                     Event::Mouse(m) => {
                         only_moved = false;
-                        handle_mouse(&mut st, m)
+                        handle_mouse(&mut st, m, &cfg.config.colors)
                     }
                     _ => (false, Vec::new()),
                 };
@@ -992,11 +1012,12 @@ fn queue_save(
     saver: &ConfigSaver,
     cfg_seen: &mut Option<SystemTime>,
 ) {
+    let p = st.prefs();
     let mut c = cfg.config.clone();
-    c.interval_ms = st.interval_ms;
-    c.theme.clone_from(&st.theme_name);
-    c.fold_pool = crate::config::FoldPool::from_option(st.fold_pool);
-    c.show_game = !st.hide_game;
+    c.interval_ms = p.interval_ms;
+    c.theme = p.theme;
+    c.fold_pool = crate::config::FoldPool::from_option(p.fold_pool);
+    c.show_game = p.show_game;
     if c == cfg.config || !cfg.writable() {
         // Sem gravação: o aviso de leitura (que explica o porquê) continua na tela.
         return;
@@ -1097,6 +1118,43 @@ mod controller_tests {
         KeyEvent::new(code, KeyModifiers::CONTROL)
     }
 
+    /// Gravar e avisar o motor decorrem do que mudou: o tema troca a paleta e grava; a recarga
+    /// do `config.toml` editado aplica as preferências sem regravar o arquivo que acabou de ser
+    /// lido; esconder a caixa de jogo tira o zoom dela.
+    #[test]
+    fn efeitos_derivados_das_preferencias() {
+        let mut st = view::State::new(1000);
+        st.theme_name = "default".into();
+        let colors = vec![("border".to_string(), "#010203".to_string())];
+        let (_, eff) = handle_key(&mut st, key(KeyCode::Char('t')), &colors, false);
+        assert_eq!(
+            eff,
+            vec![
+                Effect::SetTheme {
+                    name: st.theme_name.clone(),
+                    colors: colors.clone(),
+                    honor_no_color: false,
+                },
+                Effect::SaveConfig
+            ]
+        );
+        // Tecla sem preferência nem aba: nada.
+        let (_, eff) = handle_key(&mut st, key(KeyCode::Char('p')), &colors, false);
+        assert!(eff.is_empty(), "{eff:?}");
+
+        let c = crate::config::Config {
+            interval_ms: 2500,
+            show_game: false,
+            ..Default::default()
+        };
+        st.zoom = Some(view::Zoom::Game);
+        let eff = apply_config_values(&mut st, &crate::config::Loaded::in_memory(c), false);
+        assert!(!eff.contains(&Effect::SaveConfig), "{eff:?}");
+        assert!(eff.contains(&Effect::SetInterval(2500)), "{eff:?}");
+        assert_eq!(st.prefs().interval_ms, 2500);
+        assert!(st.hide_game && st.zoom.is_none());
+    }
+
     #[test]
     fn espera_acompanha_o_intervalo() {
         assert_eq!(poll_timeout(100), Duration::from_millis(50));
@@ -1194,13 +1252,13 @@ mod controller_tests {
             view::Modal::Update(view::UpdateUi::Offer("2.0.0".into())),
         ] {
             st.modal = modal;
-            let (dirty, eff) = handle_mouse(&mut st, click_tab);
+            let (dirty, eff) = handle_mouse(&mut st, click_tab, &[]);
             assert!(!dirty && eff.is_empty());
             assert_eq!(st.tab, view::Tab::Processes);
         }
         // Sem modal, o mesmo clique troca de aba e pede `SetView`.
         st.modal = view::Modal::None;
-        let (dirty, eff) = handle_mouse(&mut st, click_tab);
+        let (dirty, eff) = handle_mouse(&mut st, click_tab, &[]);
         assert!(dirty);
         assert_eq!(st.tab, view::Tab::Overview);
         assert_eq!(eff, vec![Effect::SetView(crate::model::View::default())]);
@@ -1261,15 +1319,25 @@ mod controller_tests {
         assert_eq!(st.filter, "game.exe");
         st.modal = view::Modal::None;
 
-        // `Tab` e `Shift+Tab` ciclam as 4 abas; `d` só atua na aba Geral.
-        for want in [
-            view::Tab::Processes,
-            view::Tab::Gpu,
-            view::Tab::Sensors,
-            view::Tab::Overview,
+        // `Tab` e `Shift+Tab` ciclam as 4 abas; `d` só atua na aba Geral. A visão do motor só
+        // é avisada quando muda (Sensores -> Geral não liga nem desliga coleta nenhuma).
+        for (want, view_changed) in [
+            (view::Tab::Processes, true),
+            (view::Tab::Gpu, true),
+            (view::Tab::Sensors, true),
+            (view::Tab::Overview, false),
         ] {
             let (dirty, eff) = handle_key(&mut st, key(KeyCode::Tab), &[], false);
-            assert!(dirty && st.tab == want && eff.len() == 1);
+            assert!(dirty && st.tab == want, "{want:?}");
+            assert_eq!(
+                eff,
+                if view_changed {
+                    vec![Effect::SetView(st.view())]
+                } else {
+                    vec![]
+                },
+                "{want:?}"
+            );
         }
         let (_, _) = handle_key(&mut st, key(KeyCode::BackTab), &[], false);
         assert_eq!(st.tab, view::Tab::Sensors);
