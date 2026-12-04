@@ -17,7 +17,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
-use crate::model::{Fast, Fps, Metric, Missing, Reason, Slow};
+use crate::catalog::{Item, KeyPath, Visitor};
+use crate::model::{Fast, Fps, Missing, Reason, Slow};
 
 pub const LOG_FILE: &str = "wintop-debug.log";
 const LOG_BACKUP: &str = "wintop-debug.log.1";
@@ -237,6 +238,8 @@ struct Batch<'a> {
     active: &'a mut HashMap<String, Reason>,
     buf: String,
     ts: String,
+    /// Posição no percurso do catálogo (chave completa de cada métrica).
+    path: KeyPath,
 }
 
 impl<'a> Batch<'a> {
@@ -245,11 +248,8 @@ impl<'a> Batch<'a> {
             active,
             buf: String::new(),
             ts: timestamp(),
+            path: KeyPath::default(),
         }
-    }
-
-    fn metric<T>(&mut self, key: &str, m: &Metric<T>) {
-        self.status(key, m.as_ref().err());
     }
 
     fn status(&mut self, key: &str, err: Option<&Missing>) {
@@ -279,6 +279,22 @@ impl<'a> Batch<'a> {
     }
 }
 
+/// Chave do log: `<dispositivo ou bloco>.<métrica>` (`disk.3.free`); a fonte inteira, só o bloco.
+impl Visitor for Batch<'_> {
+    fn section(&mut self, key: &str, _: &str) {
+        self.path.section(key);
+    }
+
+    fn device(&mut self, key: &str, _: &str) {
+        self.path.device(key);
+    }
+
+    fn metric(&mut self, item: Item<'_>) {
+        let key = self.path.key(item.key);
+        self.status(&key, item.err());
+    }
+}
+
 /// Registra falhas novas, alteradas ou recuperadas de uma coleta rápida.
 pub fn log_fast(f: &Fast) {
     if !is_enabled() {
@@ -287,43 +303,7 @@ pub fn log_fast(f: &Fast) {
     let (target, out) = {
         let mut st = state().lock().unwrap_or_else(PoisonError::into_inner);
         let mut b = Batch::new(&mut st.active);
-        b.metric("cpu", &f.cpu);
-        if let Ok(c) = &f.cpu {
-            c.visit_metrics(|name, e| b.status(&format!("cpu.{name}"), e));
-        }
-        b.metric("cpu_sensors", &f.cpu_sensors);
-        if let Ok(s) = &f.cpu_sensors {
-            s.visit_metrics(|name, e| b.status(&format!("cpu_sensors.{name}"), e));
-        }
-        b.metric("memory", &f.memory);
-        if let Ok(m) = &f.memory {
-            m.visit_metrics(|name, e| b.status(&format!("memory.{name}"), e));
-        }
-        b.metric("disks", &f.disks);
-        if let Ok(list) = &f.disks {
-            for d in list {
-                let p = format!("disk.{}", d.number);
-                d.visit_metrics(|name, e| b.status(&format!("{p}.{name}"), e));
-            }
-        }
-        b.metric("nics", &f.nics);
-        if let Ok(list) = &f.nics {
-            for n in list {
-                let p = format!("nic.{}", n.alias);
-                n.visit_metrics(|name, e| b.status(&format!("{p}.{name}"), e));
-            }
-        }
-        b.metric("gpus", &f.gpus);
-        if let Ok(list) = &f.gpus {
-            for g in list {
-                let p = format!("gpu.{}", g.index);
-                g.visit_metrics(|name, e| b.status(&format!("{p}.{name}"), e));
-            }
-        }
-        b.metric("own", &f.own);
-        if let Ok(o) = &f.own {
-            o.visit_metrics(|name, e| b.status(&format!("own.{name}"), e));
-        }
+        f.visit(&mut b);
         let out = b.buf;
         (write_target(&st), out)
     };
@@ -340,23 +320,7 @@ pub fn log_slow(s: &Slow) {
     let (target, out) = {
         let mut st = state().lock().unwrap_or_else(PoisonError::into_inner);
         let mut b = Batch::new(&mut st.active);
-        b.metric("slow.gpus", &s.gpus);
-        if let Ok(list) = &s.gpus {
-            for g in list {
-                let p = format!("gpu.{}", g.index);
-                g.visit_metrics(|name, e| b.status(&format!("{p}.{name}"), e));
-            }
-        }
-        b.metric("slow.disk_temps", &s.disk_temps);
-        if let Ok(list) = &s.disk_temps {
-            for t in list {
-                let p = format!("disk.{}", t.number);
-                t.visit_metrics(|name, e| b.status(&format!("{p}.{name}"), e));
-            }
-        }
-        if let Some(procs) = &s.procs {
-            b.metric("slow.procs", procs);
-        }
+        s.visit(&mut b);
         let out = b.buf;
         (write_target(&st), out)
     };
@@ -373,13 +337,7 @@ pub fn log_fps(f: &Fps) {
     let (target, out) = {
         let mut st = state().lock().unwrap_or_else(PoisonError::into_inner);
         let mut b = Batch::new(&mut st.active);
-        b.metric("rtss", &f.rtss);
-        b.metric("rtss.pipe", &f.pipe);
-        b.metric("rtss.etw", &f.etw);
-        b.metric("rtss.game", &f.game);
-        if let Ok(g) = &f.game {
-            g.visit_metrics(|name, e| b.status(&format!("game.{name}"), e));
-        }
+        f.visit(&mut b);
         let out = b.buf;
         (write_target(&st), out)
     };

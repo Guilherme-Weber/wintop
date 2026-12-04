@@ -9,7 +9,7 @@ mod view;
 mod widgets;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use std::io::IsTerminal;
 use std::sync::Arc;

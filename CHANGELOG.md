@@ -6,6 +6,20 @@ Todas as mudanças relevantes do projeto. Formato baseado em
 
 ## [Não lançado]
 
+### Adicionado
+
+- Catálogo de métricas (`src/catalog.rs`): um percurso único por snapshot, com chave estável,
+  rótulo e formatador, usado pelo `--check`, pelo `--check --json`, pelo log de debug e pela
+  contagem de falhas do rodapé. O `--check --json` ganha o campo `key` (ex.: `memory.standby`,
+  `disk.3.free`), a mesma chave do `wintop-debug.log`; o campo `name` continua com o rótulo.
+- `GLOSSARY.md` com os termos do domínio (snapshot, fonte, dispositivo, métrica, chave).
+
+### Corrigido
+
+- `--check` não mostrava a memória em standby e a modificada (que a interface e o log de debug
+  já acompanhavam): uma falha nelas não aparecia no diagnóstico. A memória total e a em uso
+  passam a ter linhas próprias.
+
 ### Alterado
 
 - Revisão de código com as regras de Rust idiomático (sem mudança visível na interface):

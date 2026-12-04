@@ -4,6 +4,7 @@
 //! vezes e mostra o estado de cada métrica (só diagnostica; roda com a TUI aberta). Ver
 //! `docs/metrics.md`.
 
+mod catalog;
 mod check;
 mod collect;
 mod config;

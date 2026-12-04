@@ -110,7 +110,7 @@ fn gpu() -> Gpu {
     }
 }
 
-pub(super) fn fast(step: u32) -> Fast {
+pub(crate) fn fast(step: u32) -> Fast {
     let mut c = cpu();
     c.usage = Ok(f64::from(step * 7 % 100));
     let mut g = gpu();
@@ -189,7 +189,7 @@ pub(super) fn fast(step: u32) -> Fast {
     }
 }
 
-fn slow() -> Slow {
+pub(crate) fn slow() -> Slow {
     let model = |n| match n {
         0 => "Netac SSD 512GB",
         1 => "HGST HCC545050A7E380",

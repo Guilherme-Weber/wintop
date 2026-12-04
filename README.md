@@ -122,7 +122,7 @@ The release ZIP is reproducible from source: running `.\scripts\package.ps1` at 
 ```powershell
 wintop                  # Launch the TUI
 wintop --check          # Diagnose all metric sources without opening the TUI
-wintop --check --json   # Same diagnostic report as JSON (runs even with TUI open)
+wintop --check --json   # Same report as JSON, one entry per metric with a stable key (e.g. memory.standby)
 wintop --install        # Install to C:\Program Files\wintop with no-UAC shortcut
 wintop --uninstall      # Remove scheduled task, shortcut, Apps entry, and installed copy
 wintop --version        # Print version
