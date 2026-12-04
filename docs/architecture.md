@@ -93,3 +93,11 @@ Everything `wintop` reads or writes in user-controlled locations (`%APPDATA%\win
 - Downloads the release `.zip` and `.zip.sig` into memory (64 MiB cap) and verifies the **Ed25519 signature** (`ed25519-dalek`) against the public key embedded in `src/update.rs` before inspecting or unpacking any ZIP entry (`VerifiedZip` typestate).
 - Rejects downgrades, version mismatches between the announced tag and the ZIP root directory, path traversal (`..`, `\`, `:`), duplicate entries, and non-PE executables.
 - Extracts only `wintop.exe` and the known files in `modules/`, swaps them atomically, and relaunches cleanly.
+
+## Architecture decisions
+
+Decisions that architecture reviews should not reopen without their stated trigger live in
+[`docs/adr/`](adr/):
+
+- [ADR 0001](adr/0001-disk-lifecycle-stays-behind-the-temperature-seam.md): the disk lifecycle
+  stays where it is; no wider device seam for now.
