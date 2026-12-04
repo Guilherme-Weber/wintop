@@ -393,11 +393,7 @@ pub(super) fn draw_gpu(
     }
 
     // VRAM por categoria, compartilhada por categoria, física (NVML) + extremos da sessão.
-    let slow = st
-        .slow
-        .as_ref()
-        .and_then(|s| s.gpus.as_ref().ok())
-        .and_then(|l| l.iter().find(|x| x.index == g.index));
+    let slow = st.slow_of(g);
     let b = vram_area;
     let min_text_w = aligned_bar_text_w(&[&g.dedicated, &g.shared]);
     let mut y = 0u16;
@@ -662,11 +658,7 @@ struct GpuDetails {
 }
 
 fn gpu_details(st: &State, g: &Gpu, width: u16) -> GpuDetails {
-    let slow = st
-        .slow
-        .as_ref()
-        .and_then(|s| s.gpus.as_ref().ok())
-        .and_then(|l| l.iter().find(|x| x.index == g.index));
+    let slow = st.slow_of(g);
     let slow_err = match st.slow.as_ref().map(|s| &s.gpus) {
         Some(Err(e)) => Some(e),
         _ => None,

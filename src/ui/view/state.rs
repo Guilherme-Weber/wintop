@@ -10,7 +10,28 @@ use super::gpu::busiest_engine;
 use super::gpu_tab::{self, GpuSort};
 use super::procs_tab::{self, ProcSort};
 use super::table::TableState;
-use crate::model::{Fast, Fps, GpuProc, Metric, Proc, Slow, View};
+use crate::model::{Disk, DiskTemp, Fast, Fps, Gpu, GpuProc, GpuSlow, Metric, Proc, Slow, View};
+
+/// Leitura de temperatura/SMART da thread lenta, ligada ao disco da coleta rápida.
+#[derive(Clone, Copy)]
+pub struct DiskReading<'a> {
+    pub temp: &'a DiskTemp,
+    /// O disco com o mesmo número na coleta rápida (`None` sem a lista rápida).
+    pub disk: Option<&'a Disk>,
+    /// A leitura é deste disco. Falso = outro disco no mesmo número (trocado): espera a
+    /// releitura em vez de mostrar a temperatura do anterior.
+    pub current: bool,
+}
+
+/// A leitura de temperatura é deste disco: mesmo número e, quando os dois modelos são
+/// conhecidos, mesmo modelo (um modelo que falhou de um lado não esconde a temperatura).
+fn same_disk(t: &DiskTemp, d: &Disk) -> bool {
+    t.number == d.number
+        && match (&t.model, &d.model) {
+            (Some(a), Ok(b)) => a == b,
+            _ => true,
+        }
+}
 /// Amostras guardadas por série (cobre ~500 colunas de braille).
 pub(super) const HISTORY: usize = 1000;
 
@@ -303,17 +324,59 @@ impl State {
         self.runtimes.clear();
     }
 
+    /// `index` da GPU exibida: a da posição escolhida na lista rápida (que dá o título).
+    fn shown_gpu_index(&self) -> Option<u32> {
+        let list = self.fast.as_ref()?.gpus.as_ref().ok()?;
+        list.get(self.gpu_index(list.len())).map(|g| g.index)
+    }
+
     /// A GPU exibida na lista lenta. As threads refazem a lista cada uma no seu tempo (GPU que
-    /// apareceu ou sumiu): pela posição da lista rápida, que dá o título; sem a GPU na lenta,
-    /// `None` (aguarda) em vez dos dados de outra. Sem a lista rápida, pela própria lenta.
-    pub fn slow_gpu<'a>(
-        &self,
-        list: &'a [crate::model::GpuSlow],
-    ) -> Option<&'a crate::model::GpuSlow> {
-        match self.gpu_count() {
-            0 => list.get(self.gpu_index(list.len())),
-            n => list.get(self.gpu_index(n)),
+    /// apareceu ou sumiu), então a junção é sempre pelo `index`, a mesma regra de [`Self::slow_of`]:
+    /// sem a GPU na lenta, `None` (aguarda) em vez dos dados de outra. Sem a lista rápida, pela
+    /// posição na própria lenta.
+    pub fn slow_gpu<'a>(&self, list: &'a [GpuSlow]) -> Option<&'a GpuSlow> {
+        match self.shown_gpu_index() {
+            Some(i) => list.iter().find(|g| g.index == i),
+            None => list.get(self.gpu_index(list.len())),
         }
+    }
+
+    /// A coleta lenta (PCIe, VRAM por categoria, processos) de uma GPU da lista rápida.
+    pub fn slow_of(&self, g: &Gpu) -> Option<&GpuSlow> {
+        self.slow
+            .as_ref()?
+            .gpus
+            .as_ref()
+            .ok()?
+            .iter()
+            .find(|x| x.index == g.index)
+    }
+
+    /// Leituras da thread lenta (temperatura e SMART) dos discos que a coleta rápida mostra:
+    /// um disco removido (USB) não aparece. Sem a lista rápida, todas. A única regra de junção
+    /// entre as duas listas de discos.
+    pub fn disk_readings(&self) -> impl Iterator<Item = DiskReading<'_>> {
+        let fast = self.fast.as_ref().map(|f| f.disks.as_ref());
+        let temps = match self.slow.as_ref().map(|s| &s.disk_temps) {
+            Some(Ok(l)) => l.as_slice(),
+            _ => &[],
+        };
+        temps.iter().filter_map(move |t| {
+            let disk = match fast {
+                Some(Ok(list)) => Some(list.iter().find(|d| d.number == t.number)?),
+                _ => None,
+            };
+            Some(DiskReading {
+                temp: t,
+                disk,
+                current: disk.is_none_or(|d| same_disk(t, d)),
+            })
+        })
+    }
+
+    /// A leitura da thread lenta do disco `d` (mesmo número; `current` diz se é do mesmo modelo).
+    pub fn reading_of(&self, d: &Disk) -> Option<DiskReading<'_>> {
+        self.disk_readings().find(|r| r.temp.number == d.number)
     }
 
     /// Extremos da sessão da GPU exibida (zerados ao trocar de GPU).
@@ -712,7 +775,12 @@ impl State {
         {
             bump("CPU/Clock", v);
         }
-        let slow_gpus = self.slow.as_deref().and_then(|s| s.gpus.as_ref().ok());
+        let slow_of = |g: &Gpu| {
+            self.slow
+                .as_deref()
+                .and_then(|s| s.gpus.as_ref().ok())
+                .and_then(|l| l.iter().find(|x| x.index == g.index))
+        };
         if let Ok(list) = &f.gpus {
             for g in list {
                 if g.no_nvml.is_some() {
@@ -753,7 +821,7 @@ impl State {
                         }
                     }
                 }
-                if let Some(s) = slow_gpus.and_then(|l| l.iter().find(|x| x.index == idx)) {
+                if let Some(s) = slow_of(g) {
                     if let Ok(v) = s.pcie_tx {
                         bump(&format!("GPU {idx}/PCIe TX"), v as f64 / 1e6);
                     }

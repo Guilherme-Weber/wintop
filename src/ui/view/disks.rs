@@ -80,24 +80,7 @@ const DISK_TEMP_W: usize = 8;
 /// Temperatura do disco, só se a leitura é do mesmo modelo (disco trocado no mesmo número: a
 /// coluna mostra "wait" até a thread lenta reler).
 fn disk_temp<'a>(st: &'a State, d: &Disk) -> Option<&'a crate::model::DiskTemp> {
-    match st.slow.as_ref().map(|s| &s.disk_temps) {
-        Some(Ok(list)) => list
-            .iter()
-            .find(|t| t.number == d.number)
-            .filter(|t| same_disk(t, d)),
-        _ => None,
-    }
-}
-
-/// A leitura de temperatura é deste disco: mesmo número e, quando os dois modelos são
-/// conhecidos, mesmo modelo (outro disco no mesmo número espera uma leitura nova; um modelo que
-/// falhou de um lado não esconde a temperatura).
-pub(super) fn same_disk(t: &crate::model::DiskTemp, d: &Disk) -> bool {
-    t.number == d.number
-        && match (&t.model, &d.model) {
-            (Some(a), Ok(b)) => a == b,
-            _ => true,
-        }
+    st.reading_of(d).filter(|r| r.current).map(|r| r.temp)
 }
 
 /// Notas embaixo da tabela de discos, inteiras (as colunas não têm espaço para causas): falhas
@@ -451,14 +434,7 @@ pub(super) fn draw_disks(
                 |c| format!("{c} °C"),
             ),
             // Há leitura deste número, mas de outro modelo (disco trocado): espera a releitura.
-            None if st
-                .slow
-                .as_ref()
-                .and_then(|s| s.disk_temps.as_ref().ok())
-                .is_some_and(|l| l.iter().any(|t| t.number == d.number)) =>
-            {
-                label("wait")
-            }
+            None if st.reading_of(d).is_some() => label("wait"),
             None => label(""),
         };
         // As quatro vêm do mesmo IOCTL: falhando juntas, "! failed" (causa nas notas) e a

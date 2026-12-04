@@ -19,6 +19,10 @@ Todas as mudanças relevantes do projeto. Formato baseado em
 - `--check` não mostrava a memória em standby e a modificada (que a interface e o log de debug
   já acompanhavam): uma falha nelas não aparecia no diagnóstico. A memória total e a em uso
   passam a ter linhas próprias.
+- Com duas GPUs e as listas das threads rápida e lenta em ordens diferentes, a aba GPU e o
+  rodapé juntavam os dados pela posição (podiam mostrar processos ou contar a falha de outra
+  GPU). A junção agora é sempre pelo índice da GPU, e a dos discos sempre por número e modelo,
+  numa regra única (`State::slow_of`, `State::disk_readings`).
 
 ### Alterado
 

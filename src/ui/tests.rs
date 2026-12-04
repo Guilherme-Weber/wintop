@@ -2173,3 +2173,76 @@ fn membros_do_pool_ficam_logo_abaixo_do_disco_virtual_antes_dos_pendrives() {
         "pendrives antes dos membros:\n{out}"
     );
 }
+
+/// As duas threads refazem as listas cada uma no seu tempo: a junção é sempre pelo `index` da
+/// GPU e pelo número + modelo do disco, em todos os consumidores (caixa da GPU, aba GPU,
+/// sensores e rodapé).
+#[test]
+fn juncao_rapida_lenta_por_indice_e_modelo() {
+    let mut st = tab_state(view::Tab::Gpu);
+    let mut f = fast(1);
+    if let Ok(gpus) = &mut f.gpus {
+        let mut second = gpus[0].clone();
+        second.index = 1;
+        gpus.push(second);
+    }
+    let mut s = slow();
+    if let Ok(gpus) = &mut s.gpus {
+        // Lista lenta em outra ordem: a GPU 1 vem primeiro e com outro PCIe.
+        let mut first = gpus[0].clone();
+        first.index = 1;
+        first.pcie_tx = Ok(7 * MB);
+        first.vram = fail("só da GPU 1");
+        gpus.insert(0, first);
+    }
+    // Disco 0 trocado (outro modelo no mesmo número) e um disco 9 que a rápida não tem.
+    if let Ok(temps) = &mut s.disk_temps {
+        for t in temps.iter_mut().filter(|t| t.number == 0) {
+            t.model = Some("Disco Antigo".into());
+            t.celsius = fail("do disco antigo");
+        }
+        let mut gone = temps[0].clone();
+        gone.number = 9;
+        gone.celsius = fail("disco removido");
+        temps.push(gone);
+    }
+    st.push_fast(f);
+    st.push_slow(s);
+    // GPU 0 exibida: nem a caixa nem o rodapé pegam a GPU 1 que veio primeiro na lenta.
+    let list = st
+        .slow
+        .as_ref()
+        .and_then(|s| s.gpus.as_ref().ok())
+        .cloned()
+        .expect("gpus");
+    assert_eq!(st.slow_gpu(&list).map(|g| g.index), Some(0));
+    let fast_gpus = st
+        .fast
+        .as_ref()
+        .and_then(|f| f.gpus.as_ref().ok())
+        .cloned()
+        .expect("gpus");
+    assert_eq!(
+        st.slow_of(&fast_gpus[1]).map(|g| g.pcie_tx.clone()),
+        Some(Ok(7 * MB))
+    );
+    assert_eq!(
+        view::failing_sources(&st),
+        0,
+        "falha da GPU 1 não conta com a GPU 0 exibida"
+    );
+    st.next_gpu();
+    assert_eq!(st.slow_gpu(&list).map(|g| g.index), Some(1));
+    assert_eq!(
+        view::failing_sources(&st),
+        1,
+        "a GPU 1 exibida traz a falha dela"
+    );
+    // Discos: o removido some, o trocado espera a releitura e não conta como falha.
+    let readings: Vec<(u32, bool)> = st
+        .disk_readings()
+        .map(|r| (r.temp.number, r.current))
+        .collect();
+    assert!(!readings.iter().any(|(n, _)| *n == 9), "{readings:?}");
+    assert!(readings.contains(&(0, false)), "{readings:?}");
+}

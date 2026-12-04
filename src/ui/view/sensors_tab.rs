@@ -212,27 +212,17 @@ pub(in crate::ui) fn sensor_rows(st: &State) -> Vec<SensorRow> {
     }
     let disks = "Disks";
     match st.slow.as_ref().map(|s| &s.disk_temps) {
-        Some(Ok(list)) => {
-            // Disco que saiu da coleta rápida (USB removido): a leitura velha da lenta não
-            // aparece.
-            let present = |n: u32| {
-                f.disks
-                    .as_ref()
-                    .map_or(true, |l| l.iter().any(|d| d.number == n))
-            };
-            for t in list.iter().filter(|t| present(t.number)) {
-                // Só exibe temperatura e SMART do disco certo (o modelo confere com o da coleta rápida).
-                let model = f
-                    .disks
-                    .as_ref()
-                    .ok()
-                    .and_then(|l| l.iter().find(|d| d.number == t.number))
-                    .and_then(|d| d.model.as_ref().ok().cloned());
-                let name = match &model {
+        Some(Ok(_)) => {
+            // Disco que saiu da coleta rápida (USB removido) não aparece; disco trocado no mesmo
+            // número espera a releitura (`current`).
+            for r in st.disk_readings() {
+                let t = r.temp;
+                let model = r.disk.and_then(|d| d.model.as_ref().ok());
+                let name = match model {
                     Some(m) => format!("Disk {} {}", t.number, printable(m)),
                     None => format!("Disk {}", t.number),
                 };
-                let changed = t.model.is_some() && model.is_some() && t.model != model;
+                let changed = !r.current;
                 let value = if changed {
                     crate::model::neutral("disk changed: waiting for a new reading")
                 } else {

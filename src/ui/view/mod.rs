@@ -32,7 +32,7 @@ mod state;
 mod table;
 
 use cpu::{draw_cpu, mem_text};
-use disks::{disk_notes, disk_order, draw_disks, pool_folded, same_disk};
+use disks::{disk_notes, disk_order, draw_disks, pool_folded};
 use game::draw_game;
 pub(super) use gpu::vram_legend;
 use gpu::{draw_gpu, engine_label, prepare_gpu, snap_top_height, vram_bar};
@@ -1073,10 +1073,13 @@ pub(super) fn failing_sources(st: &State) -> usize {
         };
         // Na lista lenta, a GPU exibida é a da posição da rápida (`slow_gpu`).
         add(source_failed(&s.gpus, |l| {
-            // Na aba Sensores, só as GPUs que a lista rápida (a que a aba mostra) tem: sem ela,
-            // nenhuma (a falha da rápida já conta).
+            // Na aba Sensores, só as GPUs que a lista rápida (a que a aba mostra) tem, pelo
+            // `index`: sem ela, nenhuma (a falha da rápida já conta).
             let shown: Vec<&crate::model::GpuSlow> = if st.tab == Tab::Sensors {
-                l.iter().take(st.gpu_count()).collect()
+                let fast = st.fast.as_ref().and_then(|f| f.gpus.as_ref().ok());
+                l.iter()
+                    .filter(|s| fast.is_some_and(|f| f.iter().any(|g| g.index == s.index)))
+                    .collect()
             } else {
                 st.slow_gpu(l).into_iter().collect()
             };
@@ -1088,13 +1091,9 @@ pub(super) fn failing_sources(st: &State) -> usize {
         }));
         // Só dos discos exibidos (um disco removido ou trocado no mesmo número não aparece em
         // aba nenhuma; a lista lenta o tira na coleta seguinte).
-        let shown = |t: &crate::model::DiskTemp| match &st.fast.as_ref().map(|f| &f.disks) {
-            Some(Ok(disks)) => disks.iter().any(|d| same_disk(t, d)),
-            _ => true,
-        };
-        add(source_failed(&s.disk_temps, |l| {
-            l.iter()
-                .any(|t| shown(t) && (failed(&t.celsius) || failed(&t.health)))
+        add(source_failed(&s.disk_temps, |_| {
+            st.disk_readings()
+                .any(|r| r.current && (failed(&r.temp.celsius) || failed(&r.temp.health)))
         }));
     }
     // Fontes das abas Processos e GPU (só quando visíveis). A lista da GPU herda a falha da
