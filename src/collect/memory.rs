@@ -574,10 +574,12 @@ fn smbios_mem_type(code: u8) -> Option<&'static str> {
 }
 
 fn smbios_form_factor(code: u8) -> Option<&'static str> {
+    // SMBIOS 3.x Table 76 (Memory Device — Form Factor): 0x0C = RIMM, 0x0D = SODIMM, 0x0E = SRIMM.
     Some(match code {
         0x09 => "DIMM",
-        0x0C => "SODIMM",
-        0x0D => "SRIMM",
+        0x0C => "RIMM",
+        0x0D => "SODIMM",
+        0x0E => "SRIMM",
         0x0F => "FB-DIMM",
         0x10 => "Die",
         _ => return None,
@@ -679,6 +681,17 @@ mod tests {
                 form_factor: Some("DIMM"),
             }
         );
+
+        // Notebook DDR5 SODIMM (SMBIOS Table 76: 0x0D = SODIMM, 0x0C = RIMM, 0x0E = SRIMM).
+        let mut sodimm_body = type17_entry(16384, 0x0D, 0x22, 4800, 4800);
+        sodimm_body.extend(type17_entry(0, 0x0D, 0x02, 0, 0));
+        let mut sodimm_raw = vec![0, 3, 4, 0];
+        sodimm_raw.extend_from_slice(&(sodimm_body.len() as u32).to_le_bytes());
+        sodimm_raw.extend(sodimm_body);
+        let hw_sodimm = parse_smbios_memory(&sodimm_raw).expect("SODIMM válido");
+        assert_eq!(hw_sodimm.form_factor, Some("SODIMM"));
+        assert_eq!(smbios_form_factor(0x0C), Some("RIMM"));
+        assert_eq!(smbios_form_factor(0x0E), Some("SRIMM"));
 
         // Buffer truncado ou vazio não entra em pânico.
         assert!(parse_smbios_memory(&[]).is_err());

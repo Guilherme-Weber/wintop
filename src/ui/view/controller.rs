@@ -5,7 +5,7 @@ use ratatui::crossterm::event::{
     KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 
-use super::table::TableInput;
+use super::table::{TableInput, TableOps};
 use super::{Modal, Prefs, RuntimeJob, State, Tab, UpdateUi};
 use crate::config::Config;
 use crate::engine::{Engine, STEP_MS, Seen, clamp_interval};
@@ -404,6 +404,17 @@ impl State {
                 return false;
             };
             t.apply(input);
+            // Com vídeo unificado (`Codec`), a coluna `Dec` fica oculta: pula direto na navegação.
+            if self.tab == Tab::Gpu
+                && self.active_gpu_unified_video()
+                && self.gpu_table.sort == super::gpu_tab::GpuSort::Decode
+            {
+                let step = match input {
+                    TableInput::PrevSort => TableInput::PrevSort,
+                    _ => TableInput::NextSort,
+                };
+                self.gpu_table.apply(step);
+            }
             return true;
         }
         match code {

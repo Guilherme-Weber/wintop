@@ -37,7 +37,10 @@ use cpu::draw_cpu;
 use disks::{disk_notes, disk_order, draw_disks, pool_folded};
 use game::draw_game;
 pub(super) use gpu::vram_legend;
-use gpu::{draw_gpu, engine_label, prepare_gpu, snap_top_height, vram_bar};
+use gpu::{
+    draw_gpu, draw_unified_vram_bar, engine_label, prepare_gpu, snap_top_height,
+    unified_vram_legend, vram_bar,
+};
 use net::draw_net;
 #[cfg(test)]
 pub use procs_tab::ProcSort;
@@ -85,6 +88,36 @@ fn temp_color(c: f64, limit: f64) -> Color {
 /// manter leitura nítida sobre fundo escuro (igual às tabelas de Processos/GPU).
 fn usage_color(pct: f64) -> Color {
     super::widgets::gradient(0.4 + 0.6 * (pct / 100.0).clamp(0.0, 1.0))
+}
+
+/// Estilo semântico dos motivos de throttling da GPU:
+/// - sem throttle: `ok` (verde)
+/// - térmico / hardware slowdown (`HW thermal`, `SW thermal`, `HW slowdown`, `HW power brake`):
+///   `high` + negrito (alerta forte, sem usar `fail` que é reservado a falhas de coleta)
+/// - apenas `idle` ou envelope normal de TDP/corrente em APU móvel (`power cap`, `current limit`):
+///   `label` discreto (evita falso alarme constante em notebooks)
+/// - demais casos (ex.: `power cap` em dGPU): `warn` (amarelo).
+pub(super) fn throttle_style(reasons: &[&str], power_is_apu: bool) -> Style {
+    if reasons.is_empty() {
+        return Style::new().fg(th().ok);
+    }
+    let severe = reasons.iter().any(|r| {
+        matches!(
+            *r,
+            "HW thermal" | "SW thermal" | "HW slowdown" | "HW power brake"
+        )
+    });
+    if severe {
+        return Style::new().fg(th().high).add_modifier(Modifier::BOLD);
+    }
+    let benign = reasons
+        .iter()
+        .all(|r| *r == "idle" || (power_is_apu && matches!(*r, "power cap" | "current limit")));
+    if benign {
+        Style::new().fg(th().label)
+    } else {
+        Style::new().fg(th().warn)
+    }
 }
 
 /// Cor semântica para percentual de ocupação em barras (RAM, VRAM, commit, pagefile).
@@ -799,6 +832,45 @@ fn draw_tabs(frame: &mut Frame<'_>, area: Rect, st: &mut State) {
         label(&format!("{} ms", st.interval_ms)),
         key(" +"),
     ]);
+    // Bateria / AC (só em notebooks; em desktops `Ok(None)` não ocupa nada).
+    match st.fast.as_ref().map(|f| &f.battery) {
+        Some(Ok(Some(b))) => {
+            let mut txt = String::from(if b.ac_online { "AC" } else { "BAT" });
+            if let Some(p) = b.percent {
+                txt.push_str(&format!(" {p}%"));
+            }
+            if let Some(w) = b.rate_w {
+                txt.push_str(&format!(" {w:+.1}W"));
+            }
+            if let Some(s) = b.remaining_secs {
+                let h = s / 3600;
+                let m = (s % 3600) / 60;
+                if h > 0 {
+                    txt.push_str(&format!(" {h}h{m:02}m"));
+                } else {
+                    txt.push_str(&format!(" {m}m"));
+                }
+            }
+            let color = if b.ac_online {
+                if b.charging { th().accent } else { th().ok }
+            } else if b.percent.is_some_and(|p| p <= 15) {
+                th().high
+            } else if b.percent.is_some_and(|p| p <= 30) {
+                th().warn
+            } else {
+                th().text
+            };
+            let extra = [bar_sep(), Span::styled(txt, Style::new().fg(color))];
+            if width(&right) + width(&extra) <= room {
+                right.extend(extra);
+            }
+        }
+        Some(Err(e)) => {
+            right.push(bar_sep());
+            right.push(missing(e));
+        }
+        _ => {}
+    }
     let up = st
         .fast
         .as_ref()
@@ -1078,6 +1150,7 @@ pub(super) fn failing_sources(st: &State) -> usize {
         add(source_failed(&f.gpus, |l: &Vec<Gpu>| {
             shown_gpus(st, l).any(Gpu::has_failure)
         }));
+        add(matches!(f.battery, Err(Missing::Fail(_))));
         add(source_failed(&f.own, OwnUsage::has_failure));
     }
     let mut slow_gpus_failed = false;

@@ -30,8 +30,13 @@ pub(super) struct AdapterUse {
     /// Engines de vídeo: `None` = o adaptador não tem engine desse tipo.
     pub encode: Option<f64>,
     pub decode: Option<f64>,
-    /// Engine mais usada que não é 3D nem de vídeo (tipo, uso); `None` = não existe.
+    /// `true` quando o adaptador expõe engine unificada de vídeo (`*Codec*`, ex.: AMD VCN) sem
+    /// engine de encode dedicada (`*Encode*`): `encode` e `decode` representam o mesmo bloco.
+    pub unified_video: bool,
+    /// Engine mais usada fora 3D e vídeo (tipo, uso); `None` = não existe.
     pub other: Option<(String, f64)>,
+    /// Segunda engine mais usada fora 3D e vídeo (tipo diferente de `other`); `None` = não existe.
+    pub other_second: Option<(String, f64)>,
 }
 
 /// Acumulador em streaming de `AdapterUse`: guarda uma entrada por engine física (~10 por GPU)
@@ -64,26 +69,45 @@ impl AdapterUseAcc {
     fn finish(self) -> AdapterUse {
         let mut out = AdapterUse::default();
         let max = |slot: &mut Option<f64>, v: f64| *slot = Some(slot.unwrap_or(0.0).max(v));
+        let mut has_codec = false;
+        let mut has_dedicated_encode = false;
+        // Maior uso por tipo de engine fora 3D e vídeo (evita repetir duas instâncias do mesmo tipo).
+        let mut others: Vec<(String, f64)> = Vec::new();
         for (_, _, engtype, sum) in self.per {
             let v = sum.min(100.0);
             out.usage = out.usage.max(v);
+            if engtype.contains("Codec") {
+                has_codec = true;
+            }
+            if engtype.contains("Encode") {
+                has_dedicated_encode = true;
+            }
             if is_encode(&engtype) {
                 max(&mut out.encode, v);
             }
             if is_decode(&engtype) {
                 max(&mut out.decode, v);
             }
-            if engtype != "3D"
-                && !is_encode(&engtype)
-                && !is_decode(&engtype)
-                && out
-                    .other
-                    .as_ref()
-                    .is_none_or(|(t, o)| v > *o || (v == *o && engtype.as_str() < t.as_str()))
-            {
-                out.other = Some((engtype, v));
+            if !is_3d(&engtype) && !is_encode(&engtype) && !is_decode(&engtype) {
+                if let Some((_, cur)) = others.iter_mut().find(|(t, _)| *t == engtype) {
+                    *cur = cur.max(v);
+                } else {
+                    others.push((engtype, v));
+                }
             }
         }
+        out.unified_video = has_codec && !has_dedicated_encode;
+        // Em vídeo unificado (AMD VCN), o valor de codec agrega também `Video Decode 1` se maior.
+        if out.unified_video
+            && let Some(dec) = out.decode
+        {
+            max(&mut out.encode, dec);
+            max(&mut out.decode, out.encode.unwrap_or(dec));
+        }
+        others.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        let mut it = others.into_iter();
+        out.other = it.next();
+        out.other_second = it.next();
         out
     }
 }
@@ -107,6 +131,11 @@ pub(super) fn aggregate_adapter_use(
         }
     })?;
     Ok(accs.into_iter().map(AdapterUseAcc::finish).collect())
+}
+
+/// Engine 3D (AMD expõe também "High Priority 3D" para o compositor/DWM).
+pub fn is_3d(engtype: &str) -> bool {
+    engtype == "3D" || engtype.ends_with(" 3D")
 }
 
 /// Engine de codificação de vídeo. A AMD expõe encode e decode numa engine só
@@ -355,11 +384,19 @@ mod tests {
         let codec = row(1, "D1E1", 5, "VideoCodec", 12.0);
         let codec_u = adapter_use(&[(codec.0.as_str(), codec.1)], l);
         assert_eq!((codec_u.encode, codec_u.decode), (Some(12.0), Some(12.0)));
+        assert!(codec_u.unified_video);
+        assert!(!u.unified_video);
         assert_eq!(adapter_use(&rows, "luid_0x1_"), AdapterUse::default());
         // Fora o 3D e o vídeo: a Copy (a engine 3D do outro adaptador não entra).
         assert_eq!(u.other, Some(("Copy".into(), 70.0)));
+        assert_eq!(u.other_second, None);
         assert_eq!(adapter_use(&rows[..2], l).other, None);
-        // Empate: o tipo de nome menor (resultado estável entre coletas).
+        // AMD expõe "High Priority 3D" (DWM): entra no uso 3D, não polui "other".
+        let hp3d = row(1, "D1E1", 9, "High Priority 3D", 44.0);
+        let hp3d_u = adapter_use(&[(hp3d.0.as_str(), hp3d.1)], l);
+        assert_eq!(hp3d_u.usage, 44.0);
+        assert_eq!(hp3d_u.other, None);
+        // Empate: o tipo de nome menor (resultado estável entre coletas), e o 2º vai para other_second.
         let tie_a = row(1, "D1E1", 6, "Compute_0", 5.0);
         let tie_b = row(1, "D1E1", 1, "Copy", 5.0);
         let tie = adapter_use(
@@ -367,6 +404,7 @@ mod tests {
             l,
         );
         assert_eq!(tie.other, Some(("Compute_0".into(), 5.0)));
+        assert_eq!(tie.other_second, Some(("Copy".into(), 5.0)));
 
         // Roteamento para múltiplos adaptadores (incluindo um sem prefixo PDH).
         let multi = aggregate_adapter_use(

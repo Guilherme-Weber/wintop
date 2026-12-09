@@ -1,18 +1,20 @@
 //! Coletores. A thread rápida usa `FastCollectors`; a lenta, `SlowCollectors`. Cada coletor
 //! roda isolado por `catch_unwind`: um pânico vira falha daquela fonte, sem derrubar as outras.
 
+mod amd_gpu;
 mod cpu;
 mod disk;
 mod disk_temp;
 pub mod etw;
 mod gpu;
 mod gpu_engine;
-pub use gpu_engine::{is_decode, is_encode};
+pub use gpu_engine::{is_3d, is_decode, is_encode};
 mod memory;
 pub mod modules;
 mod net;
 mod own;
 mod pawnio;
+mod power;
 #[cfg(test)]
 mod probe_tests;
 pub mod procs;
@@ -81,6 +83,7 @@ pub struct FastCollectors {
     disk: Result<disk::DiskCollector, String>,
     net: Result<net::NetCollector, String>,
     gpu: Result<gpu::GpuCollector, String>,
+    battery: Result<power::BatteryCollector, String>,
     own: Result<own::OwnCollector, String>,
 }
 
@@ -104,6 +107,7 @@ impl FastCollectors {
             disk: create("disk", disk::DiskCollector::new),
             net: create("network", net::NetCollector::new),
             gpu: create("GPU", || gpu::GpuCollector::new(nvml)),
+            battery: create("battery", power::BatteryCollector::new),
             own: create("wintop usage", own::OwnCollector::new),
         }
     }
@@ -121,6 +125,7 @@ impl FastCollectors {
         let disks = run("disk", &mut self.disk, disk::DiskCollector::read);
         let nics = run("network", &mut self.net, net::NetCollector::read);
         let gpus = run("GPU", &mut self.gpu, gpu::GpuCollector::read);
+        let battery = run("battery", &mut self.battery, power::BatteryCollector::read);
         let own = run("wintop usage", &mut self.own, own::OwnCollector::read);
         Fast {
             cpu,
@@ -129,6 +134,7 @@ impl FastCollectors {
             disks,
             nics,
             gpus,
+            battery,
             own,
             took: start.elapsed(),
         }

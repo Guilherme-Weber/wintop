@@ -25,6 +25,7 @@ use windows::core::Interface;
 use std::collections::HashMap;
 use std::time::Instant;
 
+use super::amd_gpu::{AMD_VENDOR, AmdBackend};
 use super::gpu_engine::{AdapterUse, EngineCollector, Engines, aggregate_adapter_use};
 use super::vram::VramCollector;
 use crate::model::{Fan, Gpu, GpuSlow, Metric, Missing, Reason, fail, neutral};
@@ -36,6 +37,7 @@ const NVIDIA: u32 = 0x10DE;
 const MICROSOFT: u32 = 0x1414;
 /// Campos só do NVML numa GPU de outro fabricante (estado neutro do inventário).
 pub const NO_NVML: &str = "needs NVML (NVIDIA only)";
+const AMD_NO_PCIE_BW: &str = "not reported by AMD driver";
 const NO_GPU: &str = "no GPU found (NVML and DXGI)";
 
 /// Adaptador DXGI.
@@ -173,12 +175,18 @@ fn dxgi_only(adapters: &[Adapter], nvml: Result<&[Option<u32>], &str>) -> Vec<(A
 enum Source {
     /// GPU do NVML (índice dele).
     Nvml(u32),
-    /// Só DXGI e PDH, com o motivo da falta do NVML.
+    /// GPU AMD via ADLX (+ complemento ADL2), com o handle no `AmdBackend`.
+    Amd(usize),
+    /// Só DXGI e PDH, com o motivo da falta do backend de telemetria.
     Dxgi(Adapter, Missing),
 }
 
-/// GPUs do wintop, na mesma ordem nas threads rápida e lenta: as do NVML e depois as só do DXGI.
-fn gpu_list(nvml: &Result<Nvml, String>) -> Vec<(Source, Metric<Adapter>)> {
+/// GPUs do wintop, na mesma ordem nas threads rápida e lenta: as do NVML e depois as do DXGI
+/// (na thread rápida, GPUs AMD casadas no ADLX entram como `Source::Amd`).
+fn gpu_list(
+    nvml: &Result<Nvml, String>,
+    amd: Option<&AmdBackend>,
+) -> Vec<(Source, Metric<Adapter>)> {
     let adapters = dxgi_adapters();
     let mut out = Vec::new();
     let mut ids = Vec::new();
@@ -197,7 +205,15 @@ fn gpu_list(nvml: &Result<Nvml, String>) -> Vec<(Source, Metric<Adapter>)> {
             .map(|_| ids.as_slice())
             .map_err(String::as_str);
         for (a, why) in dxgi_only(list, nv) {
-            out.push((Source::Dxgi(a.clone(), why), Ok(a)));
+            if a.vendor == AMD_VENDOR
+                && let Some(backend) = amd
+                && let Some(st) =
+                    backend.match_dxgi((a.luid_high, a.luid_low), a.vendor, a.device, a.subsys)
+            {
+                out.push((Source::Amd(st.handle), Ok(a)));
+            } else {
+                out.push((Source::Dxgi(a.clone(), why), Ok(a)));
+            }
         }
     }
     out
@@ -311,10 +327,11 @@ struct Static {
     adapter: Metric<(String, u64)>,
 }
 
-fn statics(nvml: &Result<Nvml, String>) -> Vec<Static> {
-    gpu_list(nvml)
+fn statics(nvml: &Result<Nvml, String>, amd: Option<&AmdBackend>) -> Vec<Static> {
+    gpu_list(nvml, amd)
         .into_iter()
         .map(|(source, adapter)| {
+            let adapter_info = adapter.clone();
             let adapter = adapter.map(|a| (prefix_of(&a), a.shared_total));
             match (&source, nvml) {
                 (Source::Nvml(i), Ok(n)) => {
@@ -330,6 +347,36 @@ fn statics(nvml: &Result<Nvml, String>) -> Vec<Static> {
                             .map_err(Clone::clone)
                             .and_then(|d| nv(d.memory_info().map(|m| m.total))),
                         driver: nv(n.sys_driver_version()),
+                        source,
+                        adapter,
+                    }
+                }
+                (Source::Amd(_), _) => {
+                    let a = adapter_info.ok();
+                    let amd_st = amd.and_then(|b| {
+                        let ad = a.as_ref()?;
+                        b.match_dxgi((ad.luid_high, ad.luid_low), ad.vendor, ad.device, ad.subsys)
+                    });
+                    let name = amd_st
+                        .as_ref()
+                        .and_then(|s| s.name.clone())
+                        .or_else(|| a.as_ref().map(|x| x.name.clone()))
+                        .map_or_else(|| fail("AMD GPU name missing"), Ok);
+                    let driver = amd_st
+                        .as_ref()
+                        .and_then(|s| s.driver.clone())
+                        .or_else(|| a.as_ref().and_then(|x| x.driver.clone()))
+                        .map_or_else(|| fail("driver version not reported by DXGI"), Ok);
+                    let vbios = amd_st.map_or_else(|| neutral(AMD_NO_PCIE_BW), |s| s.vbios);
+                    let total = a.as_ref().map_or_else(
+                        || fail("AMD GPU adapter missing"),
+                        |x| Ok(x.dedicated_total),
+                    );
+                    Static {
+                        name,
+                        driver,
+                        vbios,
+                        total,
                         source,
                         adapter,
                     }
@@ -371,18 +418,22 @@ struct GpuInventory {
 }
 
 impl GpuInventory {
-    fn new(nvml: &Result<Nvml, String>) -> Self {
+    fn new(nvml: &Result<Nvml, String>, amd: Option<&AmdBackend>) -> Self {
         Self {
-            gpus: statics(nvml),
+            gpus: statics(nvml, amd),
             rematched: Instant::now(),
         }
     }
 
-    fn ensure_ready(&mut self, nvml: &Result<Nvml, String>) -> Result<bool, Missing> {
+    fn ensure_ready(
+        &mut self,
+        nvml: &Result<Nvml, String>,
+        amd: Option<&AmdBackend>,
+    ) -> Result<bool, Missing> {
         let mut rematched = false;
         if self.gpus.is_empty() && self.rematched.elapsed() >= REMATCH_EVERY {
             self.rematched = Instant::now();
-            self.gpus = statics(nvml);
+            self.gpus = statics(nvml, amd);
             rematched = true;
         }
         if self.gpus.is_empty() {
@@ -394,14 +445,19 @@ impl GpuInventory {
         Ok(rematched)
     }
 
-    fn maybe_rematch(&mut self, nvml: &Result<Nvml, String>, lost_any: bool) -> bool {
+    fn maybe_rematch(
+        &mut self,
+        nvml: &Result<Nvml, String>,
+        amd: Option<&AmdBackend>,
+        lost_any: bool,
+    ) -> bool {
         let any_fail = self
             .gpus
             .iter()
             .any(|s| matches!(s.adapter, Err(Missing::Fail(_))));
         if should_rematch(lost_any, any_fail, self.rematched.elapsed()) {
             self.rematched = Instant::now();
-            self.gpus = statics(nvml);
+            self.gpus = statics(nvml, amd);
             return true;
         }
         false
@@ -415,8 +471,27 @@ impl GpuInventory {
     }
 }
 
+/// Inicializa o backend AMD (ADLX + ADL2) apenas se houver adaptador AMD no DXGI.
+fn init_amd_if_present() -> Option<AmdBackend> {
+    let has_amd = dxgi_adapters()
+        .ok()?
+        .iter()
+        .any(|a| !a.software && a.vendor == AMD_VENDOR);
+    if !has_amd {
+        return None;
+    }
+    match AmdBackend::init() {
+        Ok(b) => Some(b),
+        Err(e) => {
+            crate::debug::log("gpu", &format!("AMD ADLX unavailable: {e}"));
+            None
+        }
+    }
+}
+
 pub struct GpuCollector {
     nvml: SharedNvml,
+    amd: Option<AmdBackend>,
     inv: GpuInventory,
     query: Query,
     dedicated: Slot,
@@ -432,9 +507,11 @@ impl GpuCollector {
         let query = Query::open();
         let dedicated = query.add(r"\GPU Adapter Memory(*)\Dedicated Usage");
         let shared = query.add(r"\GPU Adapter Memory(*)\Shared Usage");
-        let inv = GpuInventory::new(nvml.as_ref());
+        let amd = init_amd_if_present();
+        let inv = GpuInventory::new(nvml.as_ref(), amd.as_ref());
         let mut c = Self {
             nvml,
+            amd,
             inv,
             query,
             dedicated,
@@ -457,7 +534,7 @@ impl GpuCollector {
     pub fn read(&mut self) -> Metric<Vec<Gpu>> {
         // Lista vazia (GPU fora do DXGI no meio de um reset, eGPU ainda não conectada): procura
         // de novo, no mesmo ritmo da nova associação.
-        match self.inv.ensure_ready(self.nvml.as_ref()) {
+        match self.inv.ensure_ready(self.nvml.as_ref(), self.amd.as_ref()) {
             Ok(true) => self.open_engines(),
             Ok(false) => {}
             Err(m) => return Err(m),
@@ -500,14 +577,30 @@ impl GpuCollector {
                 };
                 let shared_total = s.adapter.as_ref().map_or(0, |a| a.1);
                 let used_vram = vram(&dedicated);
-                let mut g = match (&s.source, self.nvml.as_ref()) {
-                    (Source::Nvml(i), Ok(n)) => read_device(n, *i),
-                    (Source::Nvml(i), Err(e)) => failed_gpu(*i, e.clone()),
+                let mut g = match (&s.source, self.nvml.as_ref(), self.amd.as_ref()) {
+                    (Source::Nvml(i), Ok(n), _) => read_device(n, *i),
+                    (Source::Nvml(i), Err(e), _) => failed_gpu(*i, e.clone()),
+                    (Source::Amd(h), _, Some(amd)) => {
+                        let mut g = amd.read(*h);
+                        let used = if lost_adapter(&used_vram) {
+                            fail(NO_PDH_INSTANCE)
+                        } else {
+                            s.adapter.as_ref().map_err(Clone::clone).and_then(|_| {
+                                engines
+                                    .as_ref()
+                                    .map(|v| v[pos].clone())
+                                    .map_err(Clone::clone)
+                            })
+                        };
+                        apply_pdh_engines(&mut g, &used);
+                        g
+                    }
+                    (Source::Amd(_), _, None) => failed_gpu(pos as u32, "AMD backend missing"),
                     // LUID trocado (reset): sem instância do prefixo, as engines dariam 0% falso.
-                    (Source::Dxgi(_, why), _) if lost_adapter(&used_vram) => {
+                    (Source::Dxgi(_, why), _, _) if lost_adapter(&used_vram) => {
                         dxgi_gpu(why, &fail(NO_PDH_INSTANCE))
                     }
-                    (Source::Dxgi(_, why), _) => {
+                    (Source::Dxgi(_, why), _, _) => {
                         let used = s.adapter.as_ref().map_err(Clone::clone).and_then(|_| {
                             engines
                                 .as_ref()
@@ -525,6 +618,11 @@ impl GpuCollector {
                         _ if lost_adapter(&used_vram) => fail(NO_PDH_INSTANCE),
                         (Ok(_), Ok(all)) => other_engine(Ok(all[pos].other.clone())),
                     };
+                    g.other_engine_2 = match (&s.adapter, &engines) {
+                        (Err(e), _) | (_, Err(e)) => Err(e.clone()),
+                        _ if lost_adapter(&used_vram) => fail(NO_PDH_INSTANCE),
+                        (Ok(_), Ok(all)) => other_engine(Ok(all[pos].other_second.clone())),
+                    };
                 }
                 g.index = pos as u32;
                 g.name.clone_from(&s.name);
@@ -538,7 +636,10 @@ impl GpuCollector {
         // LUID trocado (reset do driver), ou a associação anterior falhou (a GPU sumiu do DXGI
         // no meio do reset): associa de novo para a próxima coleta. GPUs idênticas (neutro) não.
         let lost_any = out.iter().any(|g| lost_adapter(&g.dedicated));
-        if self.inv.maybe_rematch(self.nvml.as_ref(), lost_any) {
+        if self
+            .inv
+            .maybe_rematch(self.nvml.as_ref(), self.amd.as_ref(), lost_any)
+        {
             self.open_engines();
         }
         Ok(out)
@@ -553,20 +654,38 @@ fn other_engine(m: Metric<Option<(String, f64)>>) -> Metric<(String, u32)> {
     )
 }
 
-/// GPU sem NVML: uso, encode e decode pelas engines; o resto com o motivo (`no_nvml`).
-fn dxgi_gpu(why: &Missing, used: &Metric<AdapterUse>) -> Gpu {
+/// Preenche `encoder`, `decoder` e `other_engine` a partir das engines PDH do adaptador (e
+/// serve de fallback para `usage` quando o driver AMD não informou).
+fn apply_pdh_engines(g: &mut Gpu, used: &Metric<AdapterUse>) {
     let pct = |v: f64| v.round() as u32;
     let video = |f: fn(&AdapterUse) -> Option<f64>, kind: &str| -> Metric<u32> {
         let u = used.as_ref().map_err(Clone::clone)?;
         f(u).map(pct)
             .map_or_else(|| neutral(format!("no video {kind} engine reported")), Ok)
     };
-    let mut g = missing_gpu(0, why);
-    g.no_nvml = Some(why.clone());
-    g.usage = used.as_ref().map(|u| pct(u.usage)).map_err(Clone::clone);
+    if g.usage.is_err()
+        && let Ok(u) = used
+    {
+        g.usage = Ok(pct(u.usage));
+    }
+    g.unified_video = used.as_ref().is_ok_and(|u| u.unified_video);
     g.encoder = video(|u| u.encode, "encode");
     g.decoder = video(|u| u.decode, "decode");
     g.other_engine = other_engine(used.as_ref().map(|u| u.other.clone()).map_err(Clone::clone));
+    g.other_engine_2 = other_engine(
+        used.as_ref()
+            .map(|u| u.other_second.clone())
+            .map_err(Clone::clone),
+    );
+}
+
+/// GPU sem NVML: uso, encode e decode pelas engines; o resto com o motivo (`no_nvml`).
+fn dxgi_gpu(why: &Missing, used: &Metric<AdapterUse>) -> Gpu {
+    let pct = |v: f64| v.round() as u32;
+    let mut g = missing_gpu(0, why);
+    g.no_nvml = Some(why.clone());
+    g.usage = used.as_ref().map(|u| pct(u.usage)).map_err(Clone::clone);
+    apply_pdh_engines(&mut g, used);
     g
 }
 
@@ -585,6 +704,7 @@ fn read_device(nvml: &Nvml, index: u32) -> Gpu {
     Gpu {
         index,
         no_nvml: None,
+        power_is_apu: false,
         name: fail(""),
         driver: fail(""),
         vbios: fail(""),
@@ -608,7 +728,9 @@ fn read_device(nvml: &Nvml, index: u32) -> Gpu {
             .and_then(|g| Ok((g, nv(d.current_pcie_link_width())?))),
         encoder: nv(d.encoder_utilization()).map(|u| u.utilization),
         decoder: nv(d.decoder_utilization()).map(|u| u.utilization),
+        unified_video: false,
         other_engine: fail(""),
+        other_engine_2: neutral("no other engine reported"),
         pstate: nv(d.performance_state()).map(|p| p.as_c()),
         throttle: nv(d.current_throttle_reasons()).map(throttle_names),
     }
@@ -636,6 +758,7 @@ fn missing_gpu(index: u32, m: &Missing) -> Gpu {
     Gpu {
         index,
         no_nvml: None,
+        power_is_apu: false,
         name: Err(m.clone()),
         driver: Err(m.clone()),
         vbios: Err(m.clone()),
@@ -655,7 +778,9 @@ fn missing_gpu(index: u32, m: &Missing) -> Gpu {
         pcie_link: Err(m.clone()),
         encoder: Err(m.clone()),
         decoder: Err(m.clone()),
+        unified_video: false,
         other_engine: Err(m.clone()),
+        other_engine_2: Err(m.clone()),
         pstate: Err(m.clone()),
         throttle: Err(m.clone()),
     }
@@ -677,7 +802,7 @@ const PCIE_EVERY: std::time::Duration = std::time::Duration::from_millis(1900);
 
 impl GpuSlowCollector {
     pub fn new(nvml: SharedNvml) -> Self {
-        let inv = GpuInventory::new(nvml.as_ref());
+        let inv = GpuInventory::new(nvml.as_ref(), None);
         Self {
             nvml,
             inv,
@@ -701,7 +826,7 @@ impl GpuSlowCollector {
         names: Option<&HashMap<u32, String>>,
     ) -> Metric<Vec<GpuSlow>> {
         // Como no coletor rápido: lista vazia procura de novo.
-        match self.inv.ensure_ready(self.nvml.as_ref()) {
+        match self.inv.ensure_ready(self.nvml.as_ref(), None) {
             Ok(true) => self.pcie.clear(),
             Ok(false) => {}
             Err(m) => return Err(m),
@@ -725,7 +850,7 @@ impl GpuSlowCollector {
             let device = match (&s.source, nvml.as_ref()) {
                 (Source::Nvml(i), Ok(n)) => Some(nv(n.device_by_index(*i))),
                 (Source::Nvml(_), Err(e)) => Some(fail(e.clone())),
-                (Source::Dxgi(..), _) => None,
+                (Source::Amd(_) | Source::Dxgi(..), _) => None,
             };
             let gpu_engines = engines_per_gpu
                 .as_ref()
@@ -751,6 +876,10 @@ impl GpuSlowCollector {
                     })
                 }
                 (Some(Err(e)), _) => (Err(e.clone()), Err(e.clone())),
+                (None, Source::Amd(_)) => (neutral(AMD_NO_PCIE_BW), neutral(AMD_NO_PCIE_BW)),
+                (None, Source::Dxgi(a, _)) if a.vendor == AMD_VENDOR => {
+                    (neutral(AMD_NO_PCIE_BW), neutral(AMD_NO_PCIE_BW))
+                }
                 (None, Source::Dxgi(_, why)) => (Err(why.clone()), Err(why.clone())),
                 (None, Source::Nvml(_)) => {
                     (fail("NVML device missing"), fail("NVML device missing"))
@@ -766,7 +895,7 @@ impl GpuSlowCollector {
             });
         }
         // Como no coletor rápido: LUID trocado ou associação anterior em falha.
-        if self.inv.maybe_rematch(self.nvml.as_ref(), lost_any) {
+        if self.inv.maybe_rematch(self.nvml.as_ref(), None, lost_any) {
             self.pcie.clear();
         }
         Ok(out)

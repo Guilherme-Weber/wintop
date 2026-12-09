@@ -96,6 +96,24 @@ pub(super) fn process_names() -> HashMap<u32, String> {
     out
 }
 
+/// Escolhe entre `Local Usage` e `Dedicated Usage` para a barra de VRAM dedicada:
+/// em dGPUs, `Local Usage` mede apenas VRAM residente (≤ `Dedicated Usage`); em iGPUs/UMA,
+/// o WDDM agrupa dedicada + compartilhada no segmento local (`non_local == 0` e
+/// `local_sum > dedicated_sum`), caso em que `Dedicated Usage` separa a VRAM dedicada.
+fn pick_dedicated_map(
+    local: HashMap<u32, u64>,
+    dedicated: HashMap<u32, u64>,
+    non_local_sum: u64,
+) -> HashMap<u32, u64> {
+    let local_sum = local.values().fold(0u64, |a, &v| a.saturating_add(v));
+    let ded_sum = dedicated.values().fold(0u64, |a, &v| a.saturating_add(v));
+    if non_local_sum == 0 && local_sum > ded_sum {
+        dedicated
+    } else {
+        local
+    }
+}
+
 /// Monta o detalhamento a partir das leituras (separado para teste).
 pub(super) fn breakdown(
     per_process: &[(u32, u64)],
@@ -152,8 +170,62 @@ pub(super) fn breakdown(
     }
 }
 
-/// VRAM de um processo em bytes: local, não local (spill para a RAM) e confirmada.
-type ProcMem = (u64, u64, u64);
+/// VRAM de um processo em bytes: local (ou dedicada em UMA), não local (ou compartilhada em UMA),
+/// confirmada e paginada opcional pré-calculada.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct ProcMem {
+    local: u64,
+    non_local: u64,
+    committed: u64,
+    paged_override: Option<u64>,
+}
+
+/// Monta a memória por processo para a aba GPU: em dGPUs usa `Local`/`Non Local`; em iGPUs/UMA
+/// (`non_local_sum == 0 && local_sum > ded_sum`), separa `Dedicated` e `Shared` nas duas colunas
+/// preservando o cálculo exato de `paged` a partir de `committed - wddm_local`.
+fn build_proc_mem(
+    local: &HashMap<u32, u64>,
+    non_local: &HashMap<u32, u64>,
+    committed: &HashMap<u32, u64>,
+    dedicated: Option<&HashMap<u32, u64>>,
+    shared: Option<&HashMap<u32, u64>>,
+) -> HashMap<u32, ProcMem> {
+    let non_local_sum = non_local.values().fold(0u64, |a, &v| a.saturating_add(v));
+    let local_sum = local.values().fold(0u64, |a, &v| a.saturating_add(v));
+    let ded_sum = dedicated.map_or(u64::MAX, |m| {
+        m.values().fold(0u64, |a, &v| a.saturating_add(v))
+    });
+    let uma = non_local_sum == 0 && local_sum > ded_sum;
+
+    let mut out: HashMap<u32, ProcMem> = HashMap::new();
+    for (&pid, &v) in local {
+        out.entry(pid).or_default().local = v;
+    }
+    for (&pid, &v) in non_local {
+        out.entry(pid).or_default().non_local = v;
+    }
+    for (&pid, &v) in committed {
+        out.entry(pid).or_default().committed = v;
+    }
+    if uma && let (Some(ded), Some(shr)) = (dedicated, shared) {
+        for &pid in ded.keys().chain(shr.keys()) {
+            out.entry(pid).or_default();
+        }
+        for (&pid, entry) in &mut out {
+            let wddm_local = entry.local;
+            let wddm_non_local = entry.non_local;
+            entry.paged_override = Some(
+                entry
+                    .committed
+                    .saturating_sub(wddm_local)
+                    .saturating_sub(wddm_non_local),
+            );
+            entry.local = ded.get(&pid).copied().unwrap_or(0);
+            entry.non_local = shr.get(&pid).copied().unwrap_or(0);
+        }
+    }
+    out
+}
 
 /// Resultado completo da memória de um adaptador (dedicada, compartilhada e processos da aba GPU).
 pub(super) struct AdapterMemory {
@@ -177,16 +249,17 @@ fn gpu_procs(
     pids.dedup();
     pids.into_iter()
         .map(|pid| {
-            let (local, non_local, committed) = mem.get(&pid).copied().unwrap_or_default();
+            let m = mem.get(&pid).copied().unwrap_or_default();
             GpuProc {
                 pid,
                 name: names
                     .get(&pid)
                     .cloned()
                     .unwrap_or_else(|| format!("pid {pid}")),
-                local,
-                non_local,
-                committed,
+                local: m.local,
+                non_local: m.non_local,
+                committed: m.committed,
+                paged_override: m.paged_override,
                 engines: match engines {
                     Ok(e) => Ok(e.get(&pid).cloned().unwrap_or_default()),
                     Err(err) => Err(err.clone()),
@@ -207,6 +280,9 @@ fn gpu_procs(
 /// local: a coleta custa o mesmo).
 pub(super) struct VramCollector {
     query: Query,
+    /// Dedicada por processo (`\GPU Process Memory(*)\Dedicated Usage`): em dGPU coincide com
+    /// `Local Usage`; em iGPU/UMA separa a VRAM dedicada da RAM compartilhada.
+    dedicated: Slot,
     local: Slot,
     shared: Slot,
     non_local: Slot,
@@ -226,6 +302,7 @@ pub(super) struct VramCollector {
 impl VramCollector {
     pub(super) fn new() -> Self {
         let query = Query::open();
+        let dedicated = query.add(r"\GPU Process Memory(*)\Dedicated Usage");
         let local = query.add(r"\GPU Process Memory(*)\Local Usage");
         let shared = query.add(r"\GPU Process Memory(*)\Shared Usage");
         let non_local = query.add(r"\GPU Process Memory(*)\Non Local Usage");
@@ -234,6 +311,7 @@ impl VramCollector {
         let adapter_shared = query.add(r"\GPU Adapter Memory(*)\Shared Usage");
         Self {
             query,
+            dedicated,
             local,
             shared,
             non_local,
@@ -289,29 +367,21 @@ impl VramCollector {
     }
 
     /// VRAM local, não local e confirmada por PID (aba GPU), da coleta feita pelo `begin_cycle`.
-    /// Quando `local` já foi lido no `breakdown`, reaproveita sem reler o contador PDH.
-    fn per_process_detail(
-        &self,
-        luid: &str,
-        local: Option<&[VramProc]>,
-    ) -> Result<HashMap<u32, ProcMem>, String> {
-        let mut out: HashMap<u32, ProcMem> = HashMap::new();
-        if let Some(procs) = local {
-            for p in procs {
-                out.entry(p.pid).or_default().0 = p.local;
-            }
-        } else {
-            for (pid, v) in self.per_process(&self.local, luid)? {
-                out.entry(pid).or_default().0 = v;
-            }
-        }
-        for (pid, v) in self.per_process(&self.non_local, luid)? {
-            out.entry(pid).or_default().1 = v;
-        }
-        for (pid, v) in self.per_process(&self.committed, luid)? {
-            out.entry(pid).or_default().2 = v;
-        }
-        Ok(out)
+    /// Em iGPUs/UMA (`non_local == 0 && local_sum > ded_sum`), separa `Dedicated` e `Shared`
+    /// mantendo `paged` exato via `committed - wddm_local`.
+    fn per_process_detail(&self, luid: &str) -> Result<HashMap<u32, ProcMem>, String> {
+        let local = self.per_process(&self.local, luid)?;
+        let non_local = self.per_process(&self.non_local, luid)?;
+        let committed = self.per_process(&self.committed, luid)?;
+        let dedicated = self.per_process(&self.dedicated, luid).ok();
+        let shared = self.per_process(&self.shared, luid).ok();
+        Ok(build_proc_mem(
+            &local,
+            &non_local,
+            &committed,
+            dedicated.as_ref(),
+            shared.as_ref(),
+        ))
     }
 
     /// Coleta a consulta (uma vez por ciclo, antes das leituras de cada GPU) e esquece os nomes
@@ -353,8 +423,7 @@ impl VramCollector {
                 return fail(super::gpu::NO_PDH_INSTANCE);
             }
             collected.clone().or_else(fail)?;
-            let local = dedicated.as_ref().ok().map(|b| b.processes.as_slice());
-            let mem = self.per_process_detail(&l, local).or_else(fail)?;
+            let mem = self.per_process_detail(&l).or_else(fail)?;
             if external_names.is_none() {
                 // Sem a lista de processos: o cache cobre os PIDs desta lista.
                 let engine_pids: Vec<u32> = eng.map_or_default(|e| e.keys().copied().collect());
@@ -382,10 +451,25 @@ impl VramCollector {
         total: u64,
         names: Option<&HashMap<u32, String>>,
     ) -> (Metric<VramBreakdown>, bool) {
-        let proc_slot = if is_shared { &self.shared } else { &self.local };
-        let per_process = match self.per_process(proc_slot, luid) {
-            Ok(p) => p,
-            Err(e) => return (fail(e), false),
+        let per_process = if is_shared {
+            match self.per_process(&self.shared, luid) {
+                Ok(p) => p,
+                Err(e) => return (fail(e), false),
+            }
+        } else {
+            let local = match self.per_process(&self.local, luid) {
+                Ok(p) => p,
+                Err(e) => return (fail(e), false),
+            };
+            let ded = self.per_process(&self.dedicated, luid).ok();
+            let non_local_sum = self
+                .per_process(&self.non_local, luid)
+                .ok()
+                .map_or(0, |m| m.values().fold(0u64, |a, &v| a.saturating_add(v)));
+            match ded {
+                Some(d) => pick_dedicated_map(local, d, non_local_sum),
+                None => local,
+            }
         };
         if names.is_none() {
             // Só os PIDs que de fato usam memória (os de 0 bytes nem aparecem na barra).
@@ -506,8 +590,16 @@ mod tests {
     #[test]
     fn juncoes_de_processos_na_gpu() {
         let mem = HashMap::from([
-            (10, (500, 100, 700)),
-            (20, (0, 0, 0)), // ocioso sem VRAM nem engine
+            (
+                10,
+                ProcMem {
+                    local: 500,
+                    non_local: 100,
+                    committed: 700,
+                    paged_override: None,
+                },
+            ),
+            (20, ProcMem::default()), // ocioso sem VRAM nem engine
         ]);
         let eng = Engines::from([
             (10, vec![("3D".to_string(), 40.0)]),
@@ -529,5 +621,64 @@ mod tests {
         let partial = gpu_procs(&mem, Err(&err), &names);
         assert_eq!(partial.len(), 1);
         assert_eq!(partial[0].engines, Err(err));
+    }
+
+    #[test]
+    fn escolhe_local_em_dgpu_e_dedicated_em_uma() {
+        // dGPU (ex.: RTX 5070 Ti): Local <= Dedicated -> mantém Local.
+        let local = HashMap::from([(1, 900)]);
+        let ded = HashMap::from([(1, 3800)]);
+        assert_eq!(pick_dedicated_map(local.clone(), ded, 0), local);
+        // iGPU/UMA (ex.: Radeon 680M): NonLocal == 0 e Local > Dedicated -> usa Dedicated.
+        let uma_local = HashMap::from([(1, 3300)]);
+        let uma_ded = HashMap::from([(1, 1300)]);
+        assert_eq!(
+            pick_dedicated_map(uma_local.clone(), uma_ded.clone(), 0),
+            uma_ded
+        );
+        // Com tráfego non-local (dGPU com spill para RAM), nunca troca para Dedicated.
+        assert_eq!(
+            pick_dedicated_map(uma_local.clone(), uma_ded, 100),
+            uma_local
+        );
+    }
+
+    #[test]
+    fn proc_mem_separa_dedicated_e_shared_em_uma() {
+        // dGPU: mantém Local / NonLocal e paged = committed - local - non_local.
+        let dgpu = build_proc_mem(
+            &HashMap::from([(10, 500)]),
+            &HashMap::from([(10, 100)]),
+            &HashMap::from([(10, 700)]),
+            Some(&HashMap::from([(10, 900)])),
+            Some(&HashMap::from([(10, 120)])),
+        );
+        assert_eq!(
+            dgpu[&10],
+            ProcMem {
+                local: 500,
+                non_local: 100,
+                committed: 700,
+                paged_override: None,
+            }
+        );
+
+        // UMA/iGPU: non_local == 0 e local > dedicated -> separa Dedicated/Shared preservando paged.
+        let uma = build_proc_mem(
+            &HashMap::from([(10, 2200)]),
+            &HashMap::new(),
+            &HashMap::from([(10, 2600)]),
+            Some(&HashMap::from([(10, 700)])),
+            Some(&HashMap::from([(10, 1500)])),
+        );
+        assert_eq!(
+            uma[&10],
+            ProcMem {
+                local: 700,
+                non_local: 1500,
+                committed: 2600,
+                paged_override: Some(400),
+            }
+        );
     }
 }

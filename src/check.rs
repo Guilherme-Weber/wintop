@@ -366,6 +366,7 @@ mod tests {
             disks: fail("pdh error"),
             nics: Ok(vec![]),
             gpus: Ok(vec![]),
+            battery: Ok(None),
             own: fail("own err"),
             took: Duration::from_millis(5),
         };

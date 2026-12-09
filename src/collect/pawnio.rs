@@ -63,26 +63,29 @@ const TJMAX_DEFAULT: f64 = 100.0;
 /// Espera máxima pelo mutex `Access_PCI` (outro monitor lendo o SMN).
 const PCI_WAIT_MS: u32 = 100;
 
-/// O que foi validado por família/modelo. Só entra o que foi conferido numa CPU real.
+/// Suporte a sensores de CCD por família/modelo AMD. Só entra o que foi conferido em hardware.
 #[derive(Debug, PartialEq, Eq)]
-struct CpuSupport {
-    /// Endereço SMN do CCD1 (os demais em +4); `None` = sensores de CCD não validados.
-    ccd_base: Option<u32>,
-    ccds: u32,
+enum CcdSupport {
+    /// Endereço SMN do CCD1 (os demais em +4) e quantidade de CCDs.
+    Validated { base: u32, count: u32 },
+    /// APU monolítica validada em hardware (die único, sem chiplets/CCDs).
+    MonolithicApu,
+    /// Família ainda não validada em hardware real.
+    Unvalidated,
 }
 
-fn cpu_support(family: u32, model: u32) -> Option<CpuSupport> {
+fn cpu_support(family: u32, model: u32) -> Option<CcdSupport> {
     match (family, model) {
         // Zen 3 Vermeer (Ryzen 5000 desktop): validado no 5700X3D (19h, modelo 21h).
-        (0x19, 0x20..=0x2F) => Some(CpuSupport {
-            ccd_base: Some(0x0005_9954),
-            ccds: 2,
+        (0x19, 0x20..=0x2F) => Some(CcdSupport::Validated {
+            base: 0x0005_9954,
+            count: 2,
         }),
+        // Zen 3+ Rembrandt / Rembrandt-R (Ryzen 6000/7035 mobile APU): validado no 7735HS
+        // (19h, modelo 44h); Tctl e potência validados, die monolítico sem sensores de CCD.
+        (0x19, 0x40..=0x4F) => Some(CcdSupport::MonolithicApu),
         // Tctl e potência pelo mesmo caminho em 17h-1Ah; CCD muda entre gerações.
-        (0x17..=0x1A, _) => Some(CpuSupport {
-            ccd_base: None,
-            ccds: 0,
-        }),
+        (0x17..=0x1A, _) => Some(CcdSupport::Unvalidated),
         _ => None,
     }
 }
@@ -465,7 +468,7 @@ struct IntelTopo {
 }
 
 enum Kind {
-    Amd(CpuSupport),
+    Amd(CcdSupport),
     Intel(IntelTopo),
 }
 
@@ -508,7 +511,7 @@ impl PawnIoCollector {
         Self { state }
     }
 
-    fn open_amd(support: CpuSupport) -> Result<State, String> {
+    fn open_amd(support: CcdSupport) -> Result<State, String> {
         let module = read_module_safe(&module_path(AMD_MODULE)?)?;
         let pio = PawnIo::open(&module, "AMDFamily17", true)?;
         let unit = pio.msr(MSR_PWR_UNIT)?;
@@ -635,19 +638,20 @@ impl IntelIo for &PawnIo {
 
 fn read_amd(
     io: &impl AmdIo,
-    support: &CpuSupport,
+    support: &CcdSupport,
     jpc: &Result<f64, String>,
     last_energy: &mut [Option<(Instant, u32)>],
 ) -> CpuSensors {
     let (tctl, ccds) = io.with_pci_lock(|smn| {
         let tctl = smn(SMN_THM_TCON_CUR_TMP).map(tctl_from_raw).or_else(fail);
-        let ccds = match support.ccd_base {
-            None => neutral("not validated on this CPU family"),
-            Some(base) => {
+        let ccds = match support {
+            CcdSupport::Unvalidated => neutral("not validated on this CPU family"),
+            CcdSupport::MonolithicApu => neutral("monolithic APU (no CCD sensors)"),
+            CcdSupport::Validated { base, count } => {
                 let mut list = Vec::new();
                 let mut err = None;
-                for c in 0..support.ccds {
-                    match smn(base + c * 4) {
+                for c in 0..*count {
+                    match smn(*base + c * 4) {
                         Ok(raw) => {
                             if let Some(t) = ccd_from_raw(raw) {
                                 list.push((format!("CCD{}", c + 1), t));
@@ -897,6 +901,11 @@ mod tests {
         assert!(matches!(s.package_power, Ok(w) if (w - 25.0).abs() < 2.0));
 
         // Família sem CCD validado -> neutral; erro no lock Access_PCI propaga para Tctl e CCDs.
+        let sup_rembrandt = cpu_support(0x19, 0x44).expect("Rembrandt");
+        assert_eq!(sup_rembrandt, CcdSupport::MonolithicApu);
+        let s_apu = read_amd(&amd_ok, &sup_rembrandt, &Ok(0.5), &mut last);
+        assert_eq!(s_apu.ccds, neutral("monolithic APU (no CCD sensors)"));
+
         let sup_zen4 = cpu_support(0x19, 0x61).expect("Zen 4");
         let s_zen4 = read_amd(&amd_ok, &sup_zen4, &Ok(0.5), &mut last);
         assert_eq!(s_zen4.ccds, neutral("not validated on this CPU family"));
@@ -1002,9 +1011,13 @@ mod tests {
 
     #[test]
     fn tabela_de_familias() {
-        assert!(cpu_support(0x19, 0x21).expect("Zen 3").ccd_base.is_some());
-        assert!(cpu_support(0x19, 0x61).expect("Zen 4").ccd_base.is_none());
-        assert!(cpu_support(0x17, 0x71).expect("Zen 2").ccd_base.is_none());
+        assert!(matches!(
+            cpu_support(0x19, 0x21),
+            Some(CcdSupport::Validated { .. })
+        ));
+        assert_eq!(cpu_support(0x19, 0x44), Some(CcdSupport::MonolithicApu));
+        assert_eq!(cpu_support(0x19, 0x61), Some(CcdSupport::Unvalidated));
+        assert_eq!(cpu_support(0x17, 0x71), Some(CcdSupport::Unvalidated));
         assert_eq!(cpu_support(0x16, 0x00), None);
     }
 

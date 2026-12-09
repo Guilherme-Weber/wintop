@@ -11,8 +11,8 @@
 
 use crate::fmt::{bits, bytes, num, pct};
 use crate::model::{
-    Cpu, CpuSensors, Disk, DiskTemp, Fast, Fps, FrameSource, Game, Gpu, GpuSlow, Memory, Metric,
-    Missing, Nic, OwnUsage, Slow, VramBreakdown,
+    Battery, Cpu, CpuSensors, Disk, DiskTemp, Fast, Fps, FrameSource, Game, Gpu, GpuSlow, Memory,
+    Metric, Missing, Nic, OwnUsage, Slow, VramBreakdown,
 };
 use crate::win::printable;
 
@@ -400,6 +400,34 @@ impl Disk {
 impl Nic {
     pub fn visit(&self, v: &mut dyn Visitor) {
         metric(v, "link", "Link", &self.link, |x| bits(*x as f64));
+        if let Some(w) = &self.wifi {
+            always(v, "wifi", "Wi-Fi", || {
+                let mut parts = Vec::new();
+                if !w.ssid.is_empty() {
+                    parts.push(w.ssid.clone());
+                }
+                parts.push(w.standard.to_string());
+                match (w.band, w.channel) {
+                    (Some(b), Some(ch)) => parts.push(format!("{b} ch {ch}")),
+                    (Some(b), None) => parts.push(b.to_string()),
+                    (None, Some(ch)) => parts.push(format!("ch {ch}")),
+                    (None, None) => {}
+                }
+                match w.rssi_dbm {
+                    Some(dbm) => parts.push(format!("{}% ({dbm} dBm)", w.signal_pct)),
+                    None => parts.push(format!("{}%", w.signal_pct)),
+                }
+                parts.push(w.security.to_string());
+                if w.tx_rate_bps > 0 && w.rx_rate_bps > 0 {
+                    parts.push(format!(
+                        "TX {} / RX {}",
+                        bits(w.tx_rate_bps as f64),
+                        bits(w.rx_rate_bps as f64)
+                    ));
+                }
+                parts.join(" · ")
+            });
+        }
         metric(v, "send", "Send", &self.send, |x| bits(*x));
         metric(v, "recv", "Receive", &self.recv, |x| bits(*x));
         metric(v, "errors", "Packet errors", &self.errors, |(rx, tx)| {
@@ -427,8 +455,12 @@ impl Gpu {
             used_total,
         );
         metric(v, "shared", "Shared memory", &self.shared, used_total);
-        metric(v, "encoder", "Encoder", &self.encoder, percent);
-        metric(v, "decoder", "Decoder", &self.decoder, percent);
+        if self.unified_video {
+            metric(v, "video_codec", "Video codec", &self.encoder, percent);
+        } else {
+            metric(v, "encoder", "Encoder", &self.encoder, percent);
+            metric(v, "decoder", "Decoder", &self.decoder, percent);
+        }
         metric(
             v,
             "other_engine",
@@ -436,6 +468,15 @@ impl Gpu {
             &self.other_engine,
             |(t, x)| format!("{} {x}%", printable(t)),
         );
+        if self.unified_video {
+            metric(
+                v,
+                "other_engine_2",
+                "Other engine (2nd)",
+                &self.other_engine_2,
+                |(t, x)| format!("{} {x}%", printable(t)),
+            );
+        }
         // Sem NVML, as métricas só do NVML não existem: uma linha com o motivo no lugar delas.
         if let Some(why) = &self.no_nvml {
             source_failed(v, "NVML", why);
@@ -489,7 +530,12 @@ impl Gpu {
         metric(v, "clock_sm", "SM clock", &self.clock_sm, clock);
         metric(v, "clock_mem", "Memory clock", &self.clock_mem, clock);
         metric(v, "clock_video", "Video clock", &self.clock_video, clock);
-        metric(v, "power", "Power / limit", &self.power, |(p, l)| {
+        let power_label = if self.power_is_apu {
+            "Power / limit (APU package)"
+        } else {
+            "Power / limit"
+        };
+        metric(v, "power", power_label, &self.power, |(p, l)| {
             if *l > 0.0 {
                 format!("{} / {} W", num(*p, 1), num(*l, 0))
             } else {
@@ -711,6 +757,37 @@ fn single<T>(
     }
 }
 
+impl Battery {
+    pub fn visit(&self, v: &mut dyn Visitor) {
+        always(v, "battery", "Battery", || {
+            let mut parts = Vec::with_capacity(4);
+            parts.push(if self.charging {
+                "AC (charging)".to_string()
+            } else if self.ac_online {
+                "AC".to_string()
+            } else {
+                "Battery".to_string()
+            });
+            if let Some(p) = self.percent {
+                parts.push(format!("{p}%"));
+            }
+            if let Some(w) = self.rate_w {
+                parts.push(format!("{w:+.1} W"));
+            }
+            if let Some(s) = self.remaining_secs {
+                let h = s / 3600;
+                let m = (s % 3600) / 60;
+                parts.push(if h > 0 {
+                    format!("{h}h {m:02}m remaining")
+                } else {
+                    format!("{m}m remaining")
+                });
+            }
+            parts.join(" · ")
+        });
+    }
+}
+
 impl Fast {
     pub fn visit(&self, v: &mut dyn Visitor) {
         v.section("cpu", "CPU");
@@ -737,6 +814,17 @@ impl Fast {
             v.device(&format!("gpu.{}", g.index), &format!("GPU {}", g.index));
             g.visit(v);
         });
+        match &self.battery {
+            Ok(Some(b)) => {
+                v.section("power", "Power");
+                b.visit(v);
+            }
+            Err(e) => {
+                v.section("power", "Power");
+                source_failed(v, "Battery", e);
+            }
+            Ok(None) => {}
+        }
         v.section("own", "Diagnostics");
         single(v, &self.own, "wintop usage", |v, o| o.visit(v));
     }
@@ -871,6 +959,7 @@ mod tests {
                 "disks",
                 "nics",
                 "gpus",
+                "power",
                 "own"
             ]
         );

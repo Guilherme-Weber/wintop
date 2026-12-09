@@ -8,8 +8,9 @@ use ratatui::backend::TestBackend;
 
 use super::view::{self, SortCol, State};
 use crate::model::{
-    Bus, CompressedMemory, Counts, Cpu, CpuSensors, Disk, DiskTemp, Fan, Fast, Fps, Game, Gpu,
-    GpuSlow, Memory, MemoryHardware, Missing, Nic, OwnUsage, Slow, Topology, fail, neutral,
+    Battery, Bus, CompressedMemory, Counts, Cpu, CpuSensors, Disk, DiskTemp, Fan, Fast, Fps, Game,
+    Gpu, GpuSlow, Memory, MemoryHardware, Missing, Nic, OwnUsage, Slow, Topology, WifiInfo, fail,
+    neutral,
 };
 
 const GB: u64 = 1 << 30;
@@ -76,6 +77,7 @@ fn gpu() -> Gpu {
     Gpu {
         index: 0,
         no_nvml: None,
+        power_is_apu: false,
         name: Ok("NVIDIA GeForce RTX 5070 Ti".into()),
         driver: Ok("621.01".into()),
         vbios: Ok("98.03.58.00.96".into()),
@@ -103,7 +105,9 @@ fn gpu() -> Gpu {
         ]),
         pcie_link: Ok((4, 16)),
         encoder: Ok(73),
+        unified_video: false,
         other_engine: Ok(("Copy".into(), 12)),
+        other_engine_2: neutral("no other engine reported"),
         decoder: Ok(10),
         pstate: Ok(0),
         throttle: Ok(vec![]),
@@ -169,6 +173,7 @@ pub(crate) fn fast(step: u32) -> Fast {
                 send: Ok(0.0),
                 recv: Ok(0.0),
                 errors: Ok((0, 0)),
+                wifi: None,
             },
             Nic {
                 alias: "X540-AT2 NET".into(),
@@ -177,9 +182,11 @@ pub(crate) fn fast(step: u32) -> Fast {
                 send: Ok(f64::from(step) * 1000.0),
                 recv: Ok(f64::from(step) * 50_000.0),
                 errors: Ok((0, 0)),
+                wifi: None,
             },
         ]),
         gpus: Ok(vec![g]),
+        battery: Ok(None),
         own: Ok(OwnUsage {
             cpu: Ok(0.015),
             private_ws: Ok(25 * MB),
@@ -730,6 +737,7 @@ fn gpu_list() -> Vec<crate::model::GpuProc> {
         local,
         non_local: local / 20,
         committed: local + local / 10,
+        paged_override: None,
         engines: Ok(engines
             .into_iter()
             .map(|(k, v)| (k.to_string(), v))
@@ -1276,6 +1284,7 @@ fn injections() -> Vec<(&'static str, Inject)> {
         ("game.bound", game(|g, t| g.bound = f(t))),
         ("rtss.pipe", Box::new(|_, _, fp, t| fp.pipe = f(t))),
         ("rtss.etw", Box::new(|_, _, fp, t| fp.etw = f(t))),
+        ("power.battery", Box::new(|fa, _, _, t| fa.battery = f(t))),
     ]
 }
 
@@ -1839,6 +1848,76 @@ fn pt_br_sem_texto_esquecido() {
     };
     let missed = crate::i18n::misses::record(|| {
         std::hint::black_box(screens());
+        // GPU AMD APU (ADLX + ADL2): valida que nenhum texto novo escapa sem tradução pt-BR.
+        let amd_state = |tab| {
+            let mut st = filled();
+            st.tab = tab;
+            if let Some(f) = st.fast.as_mut().map(std::sync::Arc::make_mut)
+                && let Ok(nics) = &mut f.nics
+            {
+                nics.push(Nic {
+                    alias: "Wi-Fi".into(),
+                    description: "RZ616 Wi-Fi 6E 160MHz".into(),
+                    link: Ok(1_201_000_000),
+                    send: Ok(50_000.0),
+                    recv: Ok(250_000.0),
+                    errors: Ok((0, 0)),
+                    wifi: Some(WifiInfo {
+                        ssid: "Weber".into(),
+                        standard: "Wi-Fi 6",
+                        band: Some("5 GHz"),
+                        channel: Some(149),
+                        signal_pct: 90,
+                        rssi_dbm: Some(-40),
+                        tx_rate_bps: 1_201_000_000,
+                        rx_rate_bps: 866_000_000,
+                        security: "WPA2",
+                    }),
+                });
+            }
+            if let Some(f) = st.fast.as_mut().map(std::sync::Arc::make_mut)
+                && let Ok(gpus) = &mut f.gpus
+            {
+                gpus[0] = Gpu {
+                    index: 0,
+                    no_nvml: None,
+                    power_is_apu: true,
+                    name: Ok("AMD Radeon(TM) Graphics".into()),
+                    driver: Ok("32.0.21045.29003".into()),
+                    vbios: Ok("032.017.000.055".into()),
+                    usage: Ok(24),
+                    mem_activity: neutral("not reported by AMD driver"),
+                    dedicated: Ok((915 * MB, 995 * MB)),
+                    shared: Ok((1800 * MB, 7577 * MB)),
+                    physical: neutral("not reported by AMD driver"),
+                    temp: Ok(73),
+                    temp_slowdown: neutral("not reported by AMD driver"),
+                    clock_graphics: Ok((200, 0)),
+                    clock_sm: neutral("not applicable (AMD)"),
+                    clock_mem: Ok((2400, 0)),
+                    clock_video: Ok((12, 0)),
+                    power: Ok((25.0, 0.0)),
+                    fans: neutral("integrated GPU (no dedicated fan)"),
+                    pcie_link: Ok((4, 16)),
+                    encoder: Ok(18),
+                    decoder: Ok(18),
+                    unified_video: true,
+                    other_engine: Ok(("Copy".into(), 3)),
+                    other_engine_2: Ok(("Compute 0".into(), 1)),
+                    pstate: neutral("not applicable (AMD)"),
+                    throttle: Ok(vec!["power cap"]),
+                };
+            }
+            if let Some(s) = st.slow.as_mut().map(std::sync::Arc::make_mut)
+                && let Ok(gpus) = &mut s.gpus
+            {
+                gpus[0].pcie_tx = neutral("not reported by AMD driver");
+                gpus[0].pcie_rx = neutral("not reported by AMD driver");
+            }
+            st
+        };
+        std::hint::black_box(pt_br(amd_state(view::Tab::Overview), 160, 48));
+        std::hint::black_box(pt_br(amd_state(view::Tab::Sensors), 160, 30));
     });
     let missed: Vec<&String> = missed
         .iter()
@@ -1870,7 +1949,10 @@ fn is_value_or_acronym(m: &str) -> bool {
 const SAME_IN_PT_BR: &[&str] = &[
     "/  esc",
     "Clock",
+    "Codec",
+    "codec",
     "Comp",
+    "compute",
     "Copy",
     "Dec",
     "Driver",
@@ -1972,6 +2054,128 @@ fn melhorias_v13_barra_temp_divisor_vram_ram_do_jogo_e_cores_semanticas() {
     let out = render(&mut st, 160, 48);
     assert!(out.contains("graphs scroll while idle · r resets"), "{out}");
     assert!(!out.contains("■ game 6.0G"), "{out}");
+}
+
+#[test]
+fn bateria_aba_gpu_uma_e_throttle_diferenciado() {
+    let mut st = filled();
+    let mut fa = fast(5);
+    fa.battery = Ok(Some(Battery {
+        ac_online: false,
+        percent: Some(74),
+        charging: false,
+        discharging: true,
+        rate_w: Some(-15.4),
+        remaining_secs: Some(2 * 3600 + 35 * 60),
+    }));
+    if let Ok(g) = &mut fa.gpus {
+        g[0].power_is_apu = true;
+        g[0].unified_video = true;
+        g[0].dedicated = Ok((800 * MB, GB));
+        g[0].shared = Ok((2 * GB, 7 * GB));
+        g[0].other_engine = Ok(("Copy".into(), 4));
+        g[0].other_engine_2 = Ok(("Compute 0".into(), 2));
+        g[0].throttle = Ok(vec!["power cap", "current limit"]);
+    }
+    st.push_fast(fa);
+    let mut sl = slow();
+    sl.procs = Some(Ok(proc_list()));
+    if let Ok(g) = &mut sl.gpus {
+        g[0].procs = Some(Ok(gpu_list()));
+    }
+    st.push_slow(sl);
+
+    // Aba Geral: badge de bateria no topo e throttle de APU (`power cap`) discreto (`th().label`),
+    // sem falso alarme em `th().warn`.
+    let mut t = Terminal::new(TestBackend::new(160, 48)).expect("terminal de teste");
+    t.draw(|f| view::draw(f, &mut st)).expect("desenho");
+    let out = t.backend().to_string();
+    assert!(out.contains("BAT 74% -15.4W 2h35m"), "{out}");
+    let buf = t.backend().buffer();
+    let th = super::theme::th();
+    let has_colored = |b: &ratatui::buffer::Buffer, needle: &str, color: ratatui::style::Color| {
+        let chars: Vec<char> = needle.chars().collect();
+        (0..48u16).any(|y| {
+            (0..=160u16.saturating_sub(chars.len() as u16)).any(|x| {
+                chars.iter().enumerate().all(|(k, c)| {
+                    b[(x + k as u16, y)].symbol() == c.to_string()
+                        && b[(x + k as u16, y)].fg == color
+                })
+            })
+        })
+    };
+    assert!(
+        has_colored(buf, "power cap", th.label),
+        "power cap em APU deveria usar th().label"
+    );
+
+    // Throttle térmico (`HW thermal`) destaca em `th().high`.
+    let mut fa_hot = fast(6);
+    if let Ok(g) = &mut fa_hot.gpus {
+        g[0].power_is_apu = true;
+        g[0].throttle = Ok(vec!["power cap", "HW thermal"]);
+    }
+    st.push_fast(fa_hot);
+    t.draw(|f| view::draw(f, &mut st)).expect("desenho hot");
+    assert!(
+        has_colored(t.backend().buffer(), "HW thermal", th.high),
+        "HW thermal deveria usar th().high"
+    );
+
+    // Aba GPU em APU com vídeo unificado: barra unificada + coluna `Codec` sem `Enc`/`Dec`.
+    let mut fa_uma = fast(7);
+    fa_uma.battery = Ok(Some(Battery {
+        ac_online: true,
+        percent: Some(96),
+        charging: false,
+        discharging: false,
+        rate_w: None,
+        remaining_secs: None,
+    }));
+    if let Ok(g) = &mut fa_uma.gpus {
+        g[0].power_is_apu = true;
+        g[0].unified_video = true;
+        g[0].dedicated = Ok((800 * MB, GB));
+        g[0].shared = Ok((2 * GB, 7 * GB));
+        g[0].other_engine = Ok(("Copy".into(), 4));
+        g[0].other_engine_2 = Ok(("Compute 0".into(), 2));
+    }
+    st.push_fast(fa_uma);
+    st.set_tab(view::Tab::Gpu);
+    let mut sl_gpu = slow();
+    sl_gpu.procs = Some(Ok(proc_list()));
+    if let Ok(g) = &mut sl_gpu.gpus {
+        g[0].procs = Some(Ok(gpu_list()));
+    }
+    st.push_slow(sl_gpu);
+    let gpu_out = render(&mut st, 160, 48);
+    assert!(gpu_out.contains("AC 96%"), "{gpu_out}");
+    assert!(gpu_out.contains("fixed "), "{gpu_out}");
+    assert!(gpu_out.contains("from RAM "), "{gpu_out}");
+    assert!(gpu_out.contains("Codec"), "{gpu_out}");
+    assert!(!gpu_out.contains(" Enc "), "{gpu_out}");
+    assert!(!gpu_out.contains(" Dec "), "{gpu_out}");
+
+    // Navegação por ←/→ na aba GPU pula a coluna oculta `Decode`.
+    st.gpu_table.sort = view::gpu_tab::GpuSort::Encode;
+    let _ = st.on_key(
+        ratatui::crossterm::event::KeyEvent::from(ratatui::crossterm::event::KeyCode::Right),
+        &[],
+        false,
+    );
+    assert_eq!(st.gpu_table.sort, view::gpu_tab::GpuSort::Compute);
+    let _ = st.on_key(
+        ratatui::crossterm::event::KeyEvent::from(ratatui::crossterm::event::KeyCode::Left),
+        &[],
+        false,
+    );
+    assert_eq!(st.gpu_table.sort, view::gpu_tab::GpuSort::Encode);
+
+    // Aba Sensores inclui o grupo Battery quando há bateria.
+    st.set_tab(view::Tab::Sensors);
+    let sens_out = render(&mut st, 160, 48);
+    assert!(sens_out.contains("Battery"), "{sens_out}");
+    assert!(sens_out.contains("96 %"), "{sens_out}");
 }
 
 #[test]

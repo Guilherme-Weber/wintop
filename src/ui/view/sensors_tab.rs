@@ -19,6 +19,8 @@ pub(in crate::ui) enum SensorValue {
     /// Valor, unidade, casas decimais e limite térmico opcional (para cor semântica de temp).
     Num(Metric<f64>, &'static str, usize, Option<f64>),
     Text(Metric<String>),
+    /// Motivos de throttling da GPU + flag `power_is_apu` para severidade diferenciada.
+    Throttle(Metric<Vec<&'static str>>, bool),
 }
 
 /// Identidade de um sensor numérico: a chave do mínimo e do máximo da sessão. Tipada (sem texto
@@ -33,6 +35,8 @@ pub(in crate::ui) enum SensorId {
     CpuPower,
     CpuClock,
     Gpu(u32, GpuSensor),
+    BatteryCharge,
+    BatteryPower,
     Disk {
         number: u32,
         model: u64,
@@ -223,7 +227,60 @@ pub(in crate::ui) fn walk(st: &State, out: Out<'_>) {
         }
         Err(e) => text(out, &|| "GPU".to_string(), "Sensors", &|| Err(e.clone())),
     }
+    battery(f, out);
     disks(st, out);
+}
+
+fn battery(f: &crate::model::Fast, out: Out<'_>) {
+    let grp = || "Battery".to_string();
+    match &f.battery {
+        Ok(Some(b)) => {
+            let status = {
+                let base = if b.charging {
+                    "AC (charging)"
+                } else if b.ac_online {
+                    "AC"
+                } else {
+                    "Discharging"
+                };
+                if let Some(s) = b.remaining_secs {
+                    let h = s / 3600;
+                    let m = (s % 3600) / 60;
+                    let rem = if h > 0 {
+                        format!("{h}h {m:02}m")
+                    } else {
+                        format!("{m}m")
+                    };
+                    format!("{} ({rem})", tr(base))
+                } else {
+                    tr(base).into_owned()
+                }
+            };
+            text(out, &grp, "Status", &|| Ok(status.clone()));
+            if let Some(pct) = b.percent {
+                sensor(
+                    out,
+                    SensorId::BatteryCharge,
+                    &grp,
+                    &|| "Charge".to_string(),
+                    Ok(f64::from(pct)),
+                    ("%", 0, None),
+                );
+            }
+            if let Some(w) = b.rate_w {
+                sensor(
+                    out,
+                    SensorId::BatteryPower,
+                    &grp,
+                    &|| "Power".to_string(),
+                    Ok(w),
+                    ("W", 1, None),
+                );
+            }
+        }
+        Err(e) => text(out, &grp, "Status", &|| Err(e.clone())),
+        Ok(None) => {}
+    }
 }
 
 fn gpu(st: &State, g: &crate::model::Gpu, out: Out<'_>) {
@@ -256,11 +313,16 @@ fn gpu(st: &State, g: &crate::model::Gpu, out: Out<'_>) {
         u(&g.temp_slowdown),
         ("°C", 0, None),
     );
+    let power_name = if g.power_is_apu {
+        "Power (APU pkg)"
+    } else {
+        "Power"
+    };
     sensor(
         out,
         id(GpuSensor::Power),
         &grp,
-        &n("Power"),
+        &n(power_name),
         g.power.clone().map(|(p, _)| p),
         ("W", 1, None),
     );
@@ -339,14 +401,18 @@ fn gpu(st: &State, g: &crate::model::Gpu, out: Out<'_>) {
     text(out, &grp, "P-state", &|| {
         g.pstate.clone().map(|p| format!("P{p}"))
     });
-    text(out, &grp, "Throttle", &|| {
-        g.throttle.clone().map(|t| {
-            if t.is_empty() {
-                "none".into()
-            } else {
-                t.join(", ")
-            }
-        })
+    let throttle = g.throttle.clone();
+    let is_apu = g.power_is_apu;
+    out(Reading {
+        id: None,
+        now: None,
+        row: &move || SensorRow {
+            group: grp(),
+            name: "Throttle".into(),
+            raw_tail: None,
+            value: SensorValue::Throttle(throttle.clone(), is_apu),
+            id: None,
+        },
     });
     text(out, &grp, "PCIe link", &|| {
         g.pcie_link
@@ -616,6 +682,16 @@ fn value_span(r: &SensorRow) -> Span<'static> {
             };
             metric_styled(m, color, |v| format!("{} {unit}", num(*v, *dec)))
         }
+        SensorValue::Throttle(m, is_apu) => match m {
+            Ok(v) if v.is_empty() => {
+                Span::styled(tr("none").into_owned(), super::throttle_style(v, *is_apu))
+            }
+            Ok(v) => Span::styled(
+                printable(&tr(&v.join(", "))),
+                super::throttle_style(v, *is_apu),
+            ),
+            Err(e) => missing(e),
+        },
         SensorValue::Text(m) => match m {
             Ok(v) if r.name.trim() == "SMART" && v == "OK" => {
                 Span::styled(v.clone(), Style::new().fg(th().ok))
@@ -624,12 +700,6 @@ fn value_span(r: &SensorRow) -> Span<'static> {
                 tr(v).into_owned(),
                 Style::new().fg(th().fail).add_modifier(Modifier::BOLD),
             ),
-            Ok(v) if r.name == "Throttle" && v == "none" => {
-                Span::styled(tr(v).into_owned(), Style::new().fg(th().ok))
-            }
-            Ok(v) if r.name == "Throttle" && v != "idle" => {
-                Span::styled(printable(&tr(v)), Style::new().fg(th().warn))
-            }
             Err(e) => missing(e),
             Ok(v) => text_span(printable(v)),
         },
@@ -648,7 +718,9 @@ fn sensor_lines(r: &SensorRow, cw: u16, widths: &[Option<u16>], st: &State) -> V
             let (lo, hi) = mm.map_or((String::new(), String::new()), |(a, b)| (f(a), f(b)));
             (value_span(r), lo, hi)
         }
-        SensorValue::Text(_) => (value_span(r), String::new(), String::new()),
+        SensorValue::Text(_) | SensorValue::Throttle(..) => {
+            (value_span(r), String::new(), String::new())
+        }
     };
     let mut name = printable(&tr(&r.name));
     if let Some(tail) = &r.raw_tail {

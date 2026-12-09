@@ -484,9 +484,32 @@ fn game_ram_bytes(st: &State) -> Option<u64> {
     (pid == game_pid && bytes > 0).then_some(bytes)
 }
 
-/// Partes da RAM como o Task Manager (com o jogo e a compressão separados do "in use").
+/// Memória de GPU integrada (APU): `(compartilhada na RAM do sistema, fixa reservada)`.
+/// Retorna `None` quando não há GPU integrada (ex.: só dGPU), preservando o layout padrão.
+fn apu_gpu_ram(st: &State) -> Option<(u64, u64)> {
+    let gpus = st.fast.as_ref()?.gpus.as_ref().ok()?;
+    let mut shared = 0u64;
+    let mut fixed = 0u64;
+    let mut any = false;
+    for g in gpus.iter().filter(|g| g.power_is_apu) {
+        any = true;
+        if let Ok((su, _)) = g.shared {
+            shared = shared.saturating_add(su);
+        }
+        if let Ok((_, dt)) = g.dedicated {
+            fixed = fixed.saturating_add(dt);
+        }
+    }
+    (any && (shared > 0 || fixed > 0)).then_some((shared, fixed))
+}
+
+/// Partes da RAM como o Task Manager (com jogo, GPU integrada e compressão separados do "in use").
 struct RamParts {
     game: u64,
+    /// RAM do sistema usada pela GPU integrada (`\GPU Adapter Memory(*)\Shared Usage`).
+    gpu: u64,
+    /// VRAM fixa reservada no boot (fora de `total`, informada na legenda da GPU).
+    gpu_fixed: u64,
     in_use: u64,
     compressed: u64,
     uncompressed: u64,
@@ -496,17 +519,20 @@ struct RamParts {
     total: u64,
 }
 
-fn ram_parts(m: &Memory, game_ram: Option<u64>) -> Option<RamParts> {
+fn ram_parts(m: &Memory, game_ram: Option<u64>, gpu_ram: Option<(u64, u64)>) -> Option<RamParts> {
     let (used, total, standby, modified) = (
         *m.used.as_ref().ok()?,
         *m.total.as_ref().ok()?,
         *m.standby.as_ref().ok()?,
         *m.modified.as_ref().ok()?,
     );
-    // Em uso = usado - modificada; o jogo e a memória comprimida saem do "in use".
+    // Em uso = usado - modificada; o jogo, a GPU integrada e a compressão saem do "in use".
     let active = used.saturating_sub(modified);
     let game = game_ram.unwrap_or(0).min(active);
     let rem = active.saturating_sub(game);
+    let (gpu_shared, gpu_fixed) = gpu_ram.unwrap_or((0, 0));
+    let gpu = gpu_shared.min(rem);
+    let rem = rem.saturating_sub(gpu);
     let (compressed, uncompressed) = match &m.compressed {
         Ok(c) => (c.compressed.min(rem), c.uncompressed),
         Err(_) => (0, 0),
@@ -515,6 +541,8 @@ fn ram_parts(m: &Memory, game_ram: Option<u64>) -> Option<RamParts> {
     let free = total.saturating_sub(used).saturating_sub(standby);
     Some(RamParts {
         game,
+        gpu,
+        gpu_fixed,
         in_use,
         compressed,
         uncompressed,
@@ -528,9 +556,9 @@ fn ram_parts(m: &Memory, game_ram: Option<u64>) -> Option<RamParts> {
 fn mem_text(st: &State, width: u16) -> Option<MemText> {
     let m = st.fast.as_ref()?.memory.as_ref().ok()?;
     let inner = width.saturating_sub(2);
-    let legend = match ram_parts(m, game_ram_bytes(st)) {
+    let legend = match ram_parts(m, game_ram_bytes(st), apu_gpu_ram(st)) {
         Some(p) => {
-            let mut spans = Vec::with_capacity(20);
+            let mut spans = Vec::with_capacity(24);
             let push_item =
                 |spans: &mut Vec<Span<'static>>, name: &str, v: u64, c: ratatui::style::Color| {
                     spans.extend([
@@ -541,6 +569,19 @@ fn mem_text(st: &State, width: u16) -> Option<MemText> {
                 };
             if p.game > 0 {
                 push_item(&mut spans, "game", p.game, th().game);
+            }
+            if p.gpu > 0 || p.gpu_fixed > 0 {
+                spans.extend([
+                    Span::styled("  ■ ", Style::new().fg(th().vram_browser)),
+                    label("GPU "),
+                    text(bytes(p.gpu)),
+                ]);
+                if p.gpu_fixed > 0 {
+                    spans.push(Span::styled(
+                        format!(" (+{} {})", bytes(p.gpu_fixed), tr("reserved")),
+                        Style::new().fg(th().label),
+                    ));
+                }
             }
             push_item(&mut spans, "in use", p.in_use, th().ram_in_use);
             if p.compressed > 0 {
@@ -681,7 +722,15 @@ fn draw_memory_body(frame: &mut Frame<'_>, inner: Rect, st: &State, mem_pre: Opt
     };
     let ram = m.used.clone().and_then(|u| Ok((u, m.total.clone()?)));
     let min_text_w = aligned_bar_text_w(&[&ram, &m.commit, &m.pagefile_usage]);
-    ram_bar(frame, inner, m, game_ram_bytes(st), &ram, min_text_w);
+    ram_bar(
+        frame,
+        inner,
+        m,
+        game_ram_bytes(st),
+        apu_gpu_ram(st),
+        &ram,
+        min_text_w,
+    );
     let mut y = 1u16;
     let lines = |frame: &mut Frame<'_>, ls: Vec<Line<'static>>, y: &mut u16| {
         for l in ls {
@@ -720,6 +769,7 @@ fn ram_bar(
     area: Rect,
     m: &Memory,
     game_ram: Option<u64>,
+    gpu_ram: Option<(u64, u64)>,
     ram: &Metric<(u64, u64)>,
     min_text_w: u16,
 ) {
@@ -731,11 +781,14 @@ fn ram_bar(
         Some(ram_label_w()),
         ram,
         min_text_w,
-        |frame, bar| match (ram_parts(m, game_ram), ram) {
+        |frame, bar| match (ram_parts(m, game_ram, gpu_ram), ram) {
             (Some(p), _) => {
-                let mut parts = Vec::with_capacity(5);
+                let mut parts = Vec::with_capacity(6);
                 if p.game > 0 {
                     parts.push((p.game, th().game));
+                }
+                if p.gpu > 0 {
+                    parts.push((p.gpu, th().vram_browser));
                 }
                 parts.push((p.in_use, th().ram_in_use));
                 if p.compressed > 0 {

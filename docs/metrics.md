@@ -38,6 +38,7 @@ Entries are only added to `cpu_support` in `src/collect/pawnio.rs` after verific
 | CPU family | Package temp and power | Per-CCD / per-core temp | Status |
 | --- | --- | --- | --- |
 | AMD Zen 3 Vermeer (19h, 20h–2Fh) | Yes | Yes (`0x59954 + 4·n`) | Verified on Ryzen 7 5700X3D |
+| AMD Zen 3+ Rembrandt (19h, 40h–4Fh) | Yes | Neutral (`monolithic APU (no CCD sensors)`) | Verified on Ryzen 7 7735HS |
 | AMD Zen 2 (17h, 31h/71h) | Yes | Neutral (`not validated on this CPU family`) | Same SMN base as Zen 3; awaiting hardware confirmation |
 | AMD Zen 4 (19h, 60h–7Fh) & Zen 5 (1Ah) | Yes | Neutral (`not validated on this CPU family`) | CCD base `0x59B08 + 4·n`; awaiting hardware confirmation |
 | Intel Core / Xeon with DTS + RAPL | Yes (`IntelMSR`) | Yes (all physical cores) | Verified on Xeon E5-2670 v3 (Windows 10) |
@@ -89,31 +90,32 @@ One entry per physical hardware adapter (Ethernet or Wi-Fi; virtual filter inter
 | Metric | Source | Elev. | Neutral state | Verification |
 | --- | --- | --- | --- | --- |
 | Alias and description | `GetIfTable2` (`MIB_IF_ROW2.Alias`, `Description`) | | | Verified |
-| Link speed | `MIB_IF_ROW2.ReceiveLinkSpeed` | | `disconnected` | Verified |
+| Link speed | `MIB_IF_ROW2.ReceiveLinkSpeed` (and TX/RX rates on Wi-Fi when asymmetric) | | `disconnected` | Verified |
+| Wi-Fi details (SSID, standard, band, channel, signal %, RSSI dBm, security) | Native Wi-Fi API (`wlanapi.dll`: `WlanQueryInterface` + `WlanGetNetworkBssList`, opened only when an 802.11 adapter exists, refreshed every 5 s to keep fast-thread latency low) | | Hidden on Ethernet / disconnected Wi-Fi | Verified (RZ616 Wi-Fi 6E) |
 | Send / receive rates | Δ`OutOctets` / Δ`InOctets` (bits/s by default, or bytes/s via `net_unit = "bytes"`) | | | Verified |
 | Packet errors (in / out) | `MIB_IF_ROW2.InErrors` / `OutErrors` (shown only when > 0) | | | Verified |
 
 ## GPU adapter
 
-NVIDIA GPUs use NVML plus DXGI/PDH for WDDM VRAM. Non-NVIDIA GPUs (AMD, Intel) are discovered via DXGI and monitored through DXGI and WDDM PDH counters. Press `g` to switch adapters when multiple GPUs are present; the **Sensors** tab and `--check` display all GPUs.
+NVIDIA GPUs use NVML plus DXGI/PDH for WDDM VRAM. AMD GPUs use ADLX (`amdadlx64.dll`, matched by LUID) complemented by ADL2 (`atiadlxx.dll`, `ADL2_New_QueryPMLogData_Get`) and Windows PnP (`DEVPKEY_PciDevice_CurrentLink*`), plus DXGI/PDH for WDDM VRAM and video/other engines. Other GPUs (Intel, or NVIDIA/AMD without their telemetry DLL) fall back to DXGI and WDDM PDH counters. Press `g` to switch adapters when multiple GPUs are present; the **Sensors** tab and `--check` display all GPUs.
 
-| Metric | NVIDIA (NVML) source | AMD / Intel (non-NVML) source | Neutral state | Verification |
+| Metric | NVIDIA (NVML) source | AMD (ADLX + ADL2) / Intel (DXGI+PDH) source | Neutral state | Verification |
 | --- | --- | --- | --- | --- |
-| Name, driver, VBIOS | NVML | DXGI `GetDesc1` + `CheckInterfaceSupport` (WDDM driver version; no VBIOS) | | Verified |
-| GPU utilization (%) | NVML `utilization.gpu` (3D/compute) | PDH `\GPU Engine(*)\Utilization Percentage` by LUID (max across physical engines, matching Task Manager) | `waiting for a second sample` (first tick) | Verified (NVML forced-fail test within 2 pts under load) |
-| Dedicated VRAM used / total | PDH `\GPU Adapter Memory(*)\Dedicated Usage` matched by DXGI LUID; total from NVML | Same PDH counter; total from DXGI `DedicatedVideoMemory` | `multiple identical GPUs: mapping pending` | Matches Task Manager used VRAM |
+| Name, driver, VBIOS | NVML | AMD: ADLX `Name`, `AMDWindowsDriverVersion`, `BIOSInfo`; Intel/fallback: DXGI `GetDesc1` + `CheckInterfaceSupport` (no VBIOS) | `not reported by AMD driver` | Verified (RTX 5070 Ti, Radeon 680M) |
+| GPU utilization (%) | NVML `utilization.gpu` (3D/compute) | AMD: ADLX `GPUUsage` (fallback ADL2/PDH); Intel/fallback: PDH `\GPU Engine(*)\Utilization Percentage` by LUID (max across physical engines, matching Task Manager) | `waiting for a second sample` (first tick) | Verified (NVML forced-fail test, Radeon 680M) |
+| Dedicated VRAM used / total | PDH `\GPU Adapter Memory(*)\Dedicated Usage` matched by DXGI LUID; total from NVML; per-process breakdown from `Local Usage` on discrete GPUs and `Dedicated Usage` on UMA/iGPUs | Same PDH counters; total from DXGI `DedicatedVideoMemory` | `multiple identical GPUs: mapping pending` | Matches Task Manager used VRAM |
 | Shared VRAM used / total + category breakdown | PDH `\GPU Adapter Memory(*)\Shared Usage` + `\GPU Process Memory(*)\Shared Usage`; limit from DXGI `SharedSystemMemory` | Same | | Verified |
-| Physical VRAM (used, free, reserved) | NVML `memory_info` v2 | — | `needs NVML (NVIDIA only)` | Matches `nvidia-smi` |
-| Encoder / decoder (%) | NVML | PDH `*Encode*` / `*Decode*` / `VideoCodec` engines | `no video encode/decode engine reported` | Verified on NVIDIA; AMD/Intel engine names follow WDDM docs |
-| Top other engine (Copy, Compute, OFA) | PDH `\GPU Engine(*)` (~1 ms/tick) | Same | `waiting for a second sample`; `no other engine reported` | Verified |
-| Temperature, slowdown limit, clocks, power/limit, fans (%/RPM), PCIe link & TX/RX, P-state, throttle reasons | NVML (PCIe TX/RX runs on slow thread) | — | `stopped` (0 RPM fan); `not reported by the driver` (mobile limits); `needs NVML (NVIDIA only)` | Verified on RTX 5070 Ti and RTX 3060 |
+| Physical VRAM (used, free, reserved) | NVML `memory_info` v2 | — | `not reported by AMD driver`; `needs NVML (NVIDIA only)` | Matches `nvidia-smi` |
+| Encoder / decoder (%) or unified video codec (%) | NVML | PDH `*Encode*` / `*Decode*` / `*Codec*` engines (GPUs exposing unified `*Codec*` without dedicated `*Encode*`, such as AMD VCN, display a single `codec` graph instead of duplicating encode/decode) | `no video encode/decode engine reported` | Verified on NVIDIA and AMD (`Video Codec 0` / `Video Decode 1`) |
+| Top other engine(s) (Copy, Compute, OFA) | PDH `\GPU Engine(*)` (~1 ms/tick; excludes `3D` and `* 3D` such as `High Priority 3D`); GPUs with unified video `codec` also display the 2nd busiest non-3D/non-video engine in the 3rd graph slot | Same | `waiting for a second sample`; `no other engine reported` | Verified on NVIDIA and AMD |
+| Temperature, clocks, power/limit, fans, PCIe link, throttle, mem activity | NVML (plus slowdown limit, SM clock, P-state, and slow-thread PCIe TX/RX) | AMD: ADLX (temp, gfx/mem clocks, power/TBP — labeled `APU pkg` on integrated APUs — fan RPM/duty) + ADL2 PMLog (VCN video clock, throttle reasons, mem activity, fan fallback) + PnP PCIe link; Intel/fallback: — | `stopped` (0 RPM fan); `integrated GPU (no dedicated fan)`; `not applicable (AMD)`; `not reported by AMD driver`; `not reported by the driver`; `needs NVML (NVIDIA only)` | Verified on RTX 5070 Ti, RTX 3060, and Radeon 680M |
 
 ## GPU per process (GPU tab)
 
 | Metric | Source | Elev. | Neutral state | Verification |
 | --- | --- | --- | --- | --- |
-| Local, non-local (spill), and paged VRAM | PDH `\GPU Process Memory(*)`: `Local Usage`, `Non Local Usage`, `Total Committed` (`paged = max(committed - local - non_local, 0)`) | | | Verified (`fps_probe` 256 MiB allocation → 270 MiB local) |
-| Per-engine utilization (3D, Copy, Enc, Dec, Comp) | PDH `\GPU Engine(*)\Utilization Percentage` (opened only while **GPU** tab is visible; `GPU%` = max engine, matching Task Manager) | | `waiting for a second sample` | Verified (`fps_probe`, ~800 instances in 2.4 ms) |
+| Local, non-local (spill), and paged VRAM | PDH `\GPU Process Memory(*)`: `Local Usage`, `Non Local Usage`, `Total Committed` (`paged = max(committed - local - non_local, 0)`); on UMA/iGPUs (`non_local == 0 && local > dedicated`), splits `Dedicated Usage` and `Shared Usage` across the `VRAM` and `Shared` columns while preserving exact `paged` | | | Verified (`fps_probe` 256 MiB allocation → 270 MiB local; Radeon 680M UMA) |
+| Per-engine utilization (3D, Copy, Enc/Dec or unified Codec, Comp) | PDH `\GPU Engine(*)\Utilization Percentage` (opened only while **GPU** tab is visible; `GPU%` = max engine, matching Task Manager; GPUs with unified video codec collapse `Enc`/`Dec` into `Codec`) | | `waiting for a second sample` | Verified (`fps_probe`, ~800 instances in 2.4 ms; Radeon 680M) |
 | Process CPU % and RAM | `SystemProcessInformation` | | | Verified |
 | Loaded GPU runtimes (CUDA, Vulkan, D3D9–12, OpenGL, OpenCL, ONNX, DirectML, NVENC/NVDEC) | **On demand** (`Enter` on selected row) via Toolhelp module snapshot; never runs on the active game or any RTSS-hooked PID | A | `protected`; `skipped: 3D app hooked by RTSS` | Verified |
 
@@ -143,6 +145,14 @@ RTSS identifies the foreground 3D game and provides API, resolution, and GPU fra
 ## Sensors (Sensors tab)
 
 Aggregates physical sensor metrics already collected by the fast and slow threads into a multi-column `Value / Min / Max` session table (`r` resets): CPU (Tctl, CCDs or Intel Package + all cores, package power, clock), every GPU (temperature, slowdown limit, power and limit, all four clocks, all fans in % and RPM, P-state, throttling, PCIe link and TX/RX, driver, VBIOS), and every disk's temperature and SMART status.
+
+## Power / Battery (laptops)
+
+Shown in the top bar, **Sensors** tab, and `--check` only when a system battery is present (hidden on desktops without a battery). Polled every 5 s.
+
+| Metric | Source | Elev. | Neutral state | Verification |
+| --- | --- | --- | --- | --- |
+| AC / battery status, charge %, power rate (W), remaining time | `GetSystemPowerStatus` + `CallNtPowerInformation(SystemBatteryState)` | | Hidden on desktops without battery | Verified (Lenovo Ryzen 7 7735HS laptop) |
 
 ## Diagnostics
 

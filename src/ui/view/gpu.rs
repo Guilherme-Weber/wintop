@@ -22,13 +22,18 @@ use crate::ui::widgets::{Graph, GraphColor, Segmented};
 use crate::win::printable;
 // --- GPU ---
 
-/// Engine mais usada (NVML): 3D/compute, encoder ou decoder, como o Task Manager mostra o
-/// máximo dos engines. O Copy não existe no NVML.
+/// Engine mais usada: 3D/compute, encoder/decoder (ou `codec` unificado na AMD VCN), como o
+/// Task Manager mostra o máximo dos engines.
 pub(super) fn busiest_engine(g: &Gpu) -> (&'static str, u32) {
     // Só engines com valor: uso geral em falha nunca vira um "0% 3D" falso (a falha aparece
     // na grade e nas causas da caixa).
     let mut best: Option<(&'static str, u32)> = g.usage.as_ref().ok().map(|v| (usage_name(g), *v));
-    for (name, m) in [("encode", &g.encoder), ("decode", &g.decoder)] {
+    let video: &[(&'static str, &Metric<u32>)] = if g.unified_video {
+        &[("codec", &g.encoder)]
+    } else {
+        &[("encode", &g.encoder), ("decode", &g.decoder)]
+    };
+    for &(name, m) in video {
         let Ok(v) = m else { continue };
         // Sem NVML o uso geral já é o máximo de todas as engines: no empate, a de vídeo é a
         // mais usada (com NVML a regra fica a mesma).
@@ -49,7 +54,7 @@ fn usage_name(g: &Gpu) -> &'static str {
 
 fn engine_color(name: &str) -> Color {
     match name {
-        "encode" => th().encode,
+        "encode" | "codec" => th().encode,
         "decode" => th().decode,
         _ => th().text,
     }
@@ -60,11 +65,13 @@ const PANEL_W: u16 = 30;
 
 fn gpu_causes(g: &Gpu, width: u16) -> Vec<Line<'static>> {
     let mut causes: Vec<Line<'static>> = Vec::new();
-    let mut engines = vec![
-        (usage_name(g), &g.usage),
-        ("encode", &g.encoder),
-        ("decode", &g.decoder),
-    ];
+    let mut engines = vec![(usage_name(g), &g.usage)];
+    if g.unified_video {
+        engines.push(("codec", &g.encoder));
+    } else {
+        engines.push(("encode", &g.encoder));
+        engines.push(("decode", &g.decoder));
+    }
     // Sem NVML, a causa da memória já está na linha do NVML (e ela nem entra na grade).
     if g.no_nvml.is_none() {
         engines.push(("mem act", &g.mem_activity));
@@ -80,6 +87,11 @@ fn gpu_causes(g: &Gpu, width: u16) -> Vec<Line<'static>> {
         }
     }
     if let Err(e @ Missing::Fail(_)) = &g.other_engine {
+        causes.extend(wrap(vec![label("other engine "), missing(e)], width, 0, 2));
+    }
+    if g.unified_video
+        && let Err(e @ Missing::Fail(_)) = &g.other_engine_2
+    {
         causes.extend(wrap(vec![label("other engine "), missing(e)], width, 0, 2));
     }
     // `drv` e `VBIOS` não ocupam linha na aba Geral (ficam em Sensores), mas falhas aparecem.
@@ -132,6 +144,7 @@ pub(super) struct PreparedGpu {
     inner_w: u16,
     engine: &'static str,
     engine_v: u32,
+    unified_vram: bool,
     details: GpuDetails,
     cells: Vec<EngineCell>,
     with_session: Vec<Line<'static>>,
@@ -149,16 +162,17 @@ struct GpuLayout {
 impl PreparedGpu {
     fn layout(&self, inner_h: u16) -> GpuLayout {
         let card_h = self.details.card.len() as u16;
+        let bars_h = if self.unified_vram { 1 } else { 2 };
         let legends_h = (self.details.vram_legend.len() + self.details.shared_legend.len()) as u16;
         let with_session_h = self.with_session.len() as u16;
         let phys_only_h = self.phys_only.len() as u16;
-        let use_session = inner_h >= 2 + legends_h + card_h + 1 + with_session_h + 4;
+        let use_session = inner_h >= bars_h + legends_h + card_h + 1 + with_session_h + 4;
         let vram_extra_h = if use_session {
             with_session_h
         } else {
             phys_only_h
         };
-        let vram_h = 2 + legends_h + vram_extra_h;
+        let vram_h = bars_h + legends_h + vram_extra_h;
         let div_h = u16::from(inner_h >= vram_h + card_h + 3);
         let avail_top = inner_h.saturating_sub(vram_h + card_h + div_h);
         GpuLayout {
@@ -187,10 +201,12 @@ fn prepare_gpu_inner(st: &State, g: &Gpu, inner_w: u16) -> PreparedGpu {
     let with_session = phys_and_session_lines(st, details.phys_spans.as_deref(), inner_w, true);
     let phys_only = phys_and_session_lines(st, details.phys_spans.as_deref(), inner_w, false);
     let cells = engine_cells(g, engine);
+    let unified_vram = g.power_is_apu && g.dedicated.is_ok() && g.shared.is_ok();
     PreparedGpu {
         inner_w,
         engine,
         engine_v,
+        unified_vram,
         details,
         cells,
         with_session,
@@ -274,6 +290,7 @@ pub(super) fn draw_gpu(
     let PreparedGpu {
         engine,
         engine_v,
+        unified_vram,
         details,
         cells,
         with_session,
@@ -403,67 +420,89 @@ pub(super) fn draw_gpu(
     }
 
     // VRAM por categoria, compartilhada por categoria, física (NVML) + extremos da sessão.
+    // Em APUs integradas (`unified_vram`): uma única barra unificada (fixa + da RAM).
     let slow = st.slow_of(g);
     let b = vram_area;
-    let min_text_w = aligned_bar_text_w(&[&g.dedicated, &g.shared]);
     let mut y = 0u16;
-    match (slow.map(|s| &s.vram), y < b.height) {
-        (Some(Ok(v)), true) => vram_bar(
+    if unified_vram && let (Ok((du, dt)), Ok((su, st_tot))) = (&g.dedicated, &g.shared) {
+        draw_unified_vram_bar(
             frame,
             Rect::new(b.x, b.y + y, b.width, 1),
             "VRAM",
-            (v, details.game_pid),
-            &g.dedicated,
-            min_text_w,
-        ),
-        _ => bar_line(
-            frame,
-            b,
-            y,
-            "VRAM",
             Some(vram_label_w()),
-            &g.dedicated,
-            min_text_w,
-        ),
-    }
-    y += 1;
-    for l in details.vram_legend {
-        put(
-            frame,
-            Paragraph::new(l),
-            Rect::new(b.x, b.y + y, b.width, 1),
-            b,
+            (*du, *dt),
+            (*su, *st_tot),
         );
         y += 1;
-    }
-    match (slow.map(|s| &s.shared), y < b.height) {
-        (Some(Ok(sv)), true) => vram_bar(
-            frame,
-            Rect::new(b.x, b.y + y, b.width, 1),
-            "shared",
-            (sv, details.game_pid),
-            &g.shared,
-            min_text_w,
-        ),
-        _ => bar_line(
-            frame,
-            b,
-            y,
-            "shared",
-            Some(vram_label_w()),
-            &g.shared,
-            min_text_w,
-        ),
-    }
-    y += 1;
-    for l in details.shared_legend {
-        put(
-            frame,
-            Paragraph::new(l),
-            Rect::new(b.x, b.y + y, b.width, 1),
-            b,
-        );
+        for l in details.vram_legend {
+            put(
+                frame,
+                Paragraph::new(l),
+                Rect::new(b.x, b.y + y, b.width, 1),
+                b,
+            );
+            y += 1;
+        }
+    } else {
+        let min_text_w = aligned_bar_text_w(&[&g.dedicated, &g.shared]);
+        match (slow.map(|s| &s.vram), y < b.height) {
+            (Some(Ok(v)), true) => vram_bar(
+                frame,
+                Rect::new(b.x, b.y + y, b.width, 1),
+                "VRAM",
+                (v, details.game_pid),
+                &g.dedicated,
+                min_text_w,
+            ),
+            _ => bar_line(
+                frame,
+                b,
+                y,
+                "VRAM",
+                Some(vram_label_w()),
+                &g.dedicated,
+                min_text_w,
+            ),
+        }
         y += 1;
+        for l in details.vram_legend {
+            put(
+                frame,
+                Paragraph::new(l),
+                Rect::new(b.x, b.y + y, b.width, 1),
+                b,
+            );
+            y += 1;
+        }
+        match (slow.map(|s| &s.shared), y < b.height) {
+            (Some(Ok(sv)), true) => vram_bar(
+                frame,
+                Rect::new(b.x, b.y + y, b.width, 1),
+                "shared",
+                (sv, details.game_pid),
+                &g.shared,
+                min_text_w,
+            ),
+            _ => bar_line(
+                frame,
+                b,
+                y,
+                "shared",
+                Some(vram_label_w()),
+                &g.shared,
+                min_text_w,
+            ),
+        }
+        y += 1;
+        for l in details.shared_legend {
+            put(
+                frame,
+                Paragraph::new(l),
+                Rect::new(b.x, b.y + y, b.width, 1),
+                b,
+            );
+            y += 1;
+        }
     }
     for l in vram_extra {
         put(
@@ -483,55 +522,81 @@ struct EngineCell {
     series: usize,
 }
 
-/// Séries de `gpu_video`: encoder, decoder, memória, uso geral (3D) e a outra engine.
+/// Séries de `gpu_video`: encoder/codec, decoder, memória, uso geral (3D) e as duas outras engines.
 const SERIES_3D: usize = 3;
 const SERIES_OTHER: usize = 4;
+const SERIES_OTHER_2: usize = 5;
 
 /// Nome curto de um tipo de engine do PDH ("Compute_0" → "compute 0").
 pub(super) fn engine_label(t: &str) -> String {
     printable(&t.replace('_', " ").to_lowercase())
 }
 
+fn other_cell(m: &Metric<(String, u32)>, series: usize) -> EngineCell {
+    EngineCell {
+        name: m
+            .as_ref()
+            .map_or_else(|_| "other".into(), |(t, _)| engine_label(t)),
+        value: m.as_ref().map(|(_, v)| *v).map_err(Clone::clone),
+        series,
+    }
+}
+
 /// Engines da grade: o 3D, ou a outra engine quando o 3D já é o gráfico principal; depois
-/// encoder, decoder e (com NVML) a atividade da memória.
+/// encoder e decoder (ou, em vídeo unificado AMD VCN, `codec` + a 2ª outra engine mais usada)
+/// e, quando suportada, a atividade da memória.
 fn engine_cells(g: &Gpu, main: &str) -> Vec<EngineCell> {
-    // O uso geral fica na grade quando não é o gráfico principal (vídeo dominante, ou ele em
-    // falha); senão, a outra engine.
-    let first = if matches!(main, "encode" | "decode") || g.usage.is_err() {
-        EngineCell {
-            name: usage_name(g).into(),
-            value: g.usage.clone(),
-            series: SERIES_3D,
+    let video_is_main = matches!(main, "encode" | "decode" | "codec");
+    let mut cells = if g.unified_video {
+        if video_is_main || g.usage.is_err() {
+            vec![
+                EngineCell {
+                    name: usage_name(g).into(),
+                    value: g.usage.clone(),
+                    series: SERIES_3D,
+                },
+                other_cell(&g.other_engine, SERIES_OTHER),
+                other_cell(&g.other_engine_2, SERIES_OTHER_2),
+            ]
+        } else {
+            vec![
+                other_cell(&g.other_engine, SERIES_OTHER),
+                EngineCell {
+                    name: "codec".into(),
+                    value: g.encoder.clone(),
+                    series: 0,
+                },
+                other_cell(&g.other_engine_2, SERIES_OTHER_2),
+            ]
         }
     } else {
-        EngineCell {
-            name: g
-                .other_engine
-                .as_ref()
-                .map_or_else(|_| "other".into(), |(t, _)| engine_label(t)),
-            value: g
-                .other_engine
-                .as_ref()
-                .map(|(_, v)| *v)
-                .map_err(Clone::clone),
-            series: SERIES_OTHER,
-        }
+        // O uso geral fica na grade quando não é o gráfico principal (vídeo dominante, ou ele em
+        // falha); senão, a outra engine.
+        let first = if video_is_main || g.usage.is_err() {
+            EngineCell {
+                name: usage_name(g).into(),
+                value: g.usage.clone(),
+                series: SERIES_3D,
+            }
+        } else {
+            other_cell(&g.other_engine, SERIES_OTHER)
+        };
+        vec![
+            first,
+            EngineCell {
+                name: "encode".into(),
+                value: g.encoder.clone(),
+                series: 0,
+            },
+            EngineCell {
+                name: "decode".into(),
+                value: g.decoder.clone(),
+                series: 1,
+            },
+        ]
     };
-    let mut cells = vec![
-        first,
-        EngineCell {
-            name: "encode".into(),
-            value: g.encoder.clone(),
-            series: 0,
-        },
-        EngineCell {
-            name: "decode".into(),
-            value: g.decoder.clone(),
-            series: 1,
-        },
-    ];
-    // Sem NVML a atividade da memória nunca tem valor (o motivo está na linha do NVML).
-    if g.no_nvml.is_none() {
+    // Sem NVML ou quando o driver não informa atividade da memória (ex.: iGPU AMD), não entra.
+    if g.no_nvml.is_none() && !matches!(g.mem_activity, Err(Missing::Neutral(_))) {
         cells.push(EngineCell {
             name: "mem act".into(),
             value: g.mem_activity.clone(),
@@ -548,7 +613,7 @@ fn draw_engine_cells(
     frame: &mut Frame<'_>,
     area: Rect,
     cells: &[EngineCell],
-    series: Option<&[Series; 5]>,
+    series: Option<&[Series; 6]>,
 ) {
     let n = cells.len() as u16;
     if n == 0 || area.width == 0 || area.height == 0 {
@@ -556,7 +621,7 @@ fn draw_engine_cells(
     }
     let name_span = |c: &EngineCell, txt: String| -> Span<'static> {
         let color = match c.name.as_str() {
-            "encode" => th().encode,
+            "encode" | "codec" => th().encode,
             "decode" => th().decode,
             _ => th().label,
         };
@@ -669,6 +734,51 @@ fn draw_engine_cells(
     }
 }
 
+/// Barra unificada de VRAM para APUs integradas (`fixed` + `from RAM` numa única barra).
+pub(super) fn draw_unified_vram_bar(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    name: &str,
+    label_w: Option<u16>,
+    dedicated: (u64, u64),
+    shared: (u64, u64),
+) {
+    let (du, dt) = dedicated;
+    let (su, st_tot) = shared;
+    let total = dt.saturating_add(st_tot);
+    let combined: Metric<(u64, u64)> = Ok((du.saturating_add(su), total));
+    draw_bar_row(frame, area, 0, name, label_w, &combined, 0, |frame, bar| {
+        let parts = [(du, th().vram_app), (su, th().vram_browser)];
+        frame.render_widget(
+            Segmented {
+                parts: &parts,
+                total,
+            },
+            bar,
+        );
+    });
+}
+
+/// Legenda da barra unificada de VRAM em APUs integradas (`■ fixed ... ■ from RAM ...`).
+pub(super) fn unified_vram_legend(
+    dedicated: (u64, u64),
+    shared: (u64, u64),
+    width: u16,
+    indent: u16,
+) -> Vec<Line<'static>> {
+    let (du, dt) = dedicated;
+    let (su, st_tot) = shared;
+    let spans = vec![
+        Span::styled("  ■ ", Style::new().fg(th().vram_app)),
+        label("fixed "),
+        text(format!("{} / {}", bytes(du), bytes(dt))),
+        Span::styled("  ■ ", Style::new().fg(th().vram_browser)),
+        label("from RAM "),
+        text(format!("{} / {}", bytes(su), bytes(st_tot))),
+    ];
+    wrap(spans, width, indent, indent)
+}
+
 /// Linhas de detalhe da caixa da GPU, separadas entre placa (acima do divisor) e VRAM/shared
 /// (abaixo), já quebradas na largura (nada é cortado).
 struct GpuDetails {
@@ -690,8 +800,19 @@ fn gpu_details(st: &State, g: &Gpu, width: u16) -> GpuDetails {
         .as_ref()
         .and_then(|f| f.game.as_ref().ok())
         .map(|g| g.pid);
-    let vram_leg = vram_legend(slow.map(|s| &s.vram), game_pid, width);
-    let shared_leg = vram_legend(slow.map(|s| &s.shared), game_pid, width);
+    let (vram_leg, shared_leg) = if g.power_is_apu
+        && let (Ok(ded), Ok(shr)) = (&g.dedicated, &g.shared)
+    {
+        (
+            unified_vram_legend(*ded, *shr, width, vram_label_w()),
+            Vec::new(),
+        )
+    } else {
+        (
+            vram_legend(slow.map(|s| &s.vram), game_pid, width),
+            vram_legend(slow.map(|s| &s.shared), game_pid, width),
+        )
+    };
     // GPU sem NVML: os campos só dele numa linha, com o motivo (não repetido em cada um).
     let (card_rows, phys_spans): (Vec<Vec<Span<'static>>>, Option<Vec<Span<'static>>>) =
         if let Some(m) = &g.no_nvml {
@@ -744,113 +865,138 @@ fn nvml_rows(
         })
     };
     let slowdown = f64::from(g.temp_slowdown.as_ref().copied().unwrap_or(95));
-    let phys = match &g.physical {
-        Ok([u, f, r, t]) => vec![
-            // O total físico é o mesmo da barra da VRAM: só aparece se diferir.
-            col_label("phys", vram_label_w()),
-            text(format!("{} ", bytes(*u))),
-            label("used"),
-            sep(),
-            text(format!("{} ", bytes(*f))),
-            label("free"),
-            sep(),
-            text(format!("{} ", bytes(*r))),
-            label("reserved"),
-            label(&if g.dedicated.as_ref().is_ok_and(|(_, tot)| tot == t) {
-                " (NVML)".to_string()
-            } else {
-                format!("  {} total (NVML)", bytes(*t))
-            }),
-        ],
-        Err(e) => vec![col_label("phys", vram_label_w()), missing(e)],
+    fn is_neutral<T>(m: &Metric<T>) -> bool {
+        matches!(m, Err(Missing::Neutral(_)))
+    }
+    let phys = if is_neutral(&g.physical) {
+        None
+    } else {
+        Some(match &g.physical {
+            Ok([u, f, r, t]) => vec![
+                // O total físico é o mesmo da barra da VRAM: só aparece se diferir.
+                col_label("phys", vram_label_w()),
+                text(format!("{} ", bytes(*u))),
+                label("used"),
+                sep(),
+                text(format!("{} ", bytes(*f))),
+                label("free"),
+                sep(),
+                text(format!("{} ", bytes(*r))),
+                label("reserved"),
+                label(&if g.dedicated.as_ref().is_ok_and(|(_, tot)| tot == t) {
+                    " (NVML)".to_string()
+                } else {
+                    format!("  {} total (NVML)", bytes(*t))
+                }),
+            ],
+            Err(e) => vec![col_label("phys", vram_label_w()), missing(e)],
+        })
     };
     let throttle_span = match &g.throttle {
-        Ok(v) if v.is_empty() => Span::styled(tr("none").into_owned(), Style::new().fg(th().ok)),
-        Ok(v) => Span::styled(printable(&tr(&v.join(", "))), Style::new().fg(th().warn)),
+        Ok(v) if v.is_empty() => Span::styled(
+            tr("none").into_owned(),
+            super::throttle_style(v, g.power_is_apu),
+        ),
+        Ok(v) => Span::styled(
+            printable(&tr(&v.join(", "))),
+            super::throttle_style(v, g.power_is_apu),
+        ),
         Err(e) => missing(e),
     };
-    let card = vec![
-        vec![
-            col_label("clk", GPU_LABEL_W),
-            label("gfx "),
-            clk(&g.clock_graphics),
-            max(session.gfx_clock),
-            label("  SM "),
-            clk(&g.clock_sm),
-            label("  mem "),
-            clk(&g.clock_mem),
-            label("  video "),
-            clk(&g.clock_video),
-        ],
-        vec![
-            col_label("temp", GPU_LABEL_W),
-            metric_styled(
-                &g.temp,
-                g.temp
-                    .as_ref()
-                    .map_or(th().text, |v| temp_color(f64::from(*v), slowdown)),
-                |v| format!("{v} °C"),
-            ),
-            max(session.gpu_temp),
+    let mut clk_row = vec![
+        col_label("clk", GPU_LABEL_W),
+        label("gfx "),
+        clk(&g.clock_graphics),
+        max(session.gfx_clock),
+    ];
+    if !is_neutral(&g.clock_sm) {
+        clk_row.extend([label("  SM "), clk(&g.clock_sm)]);
+    }
+    clk_row.extend([label("  mem "), clk(&g.clock_mem)]);
+    if !is_neutral(&g.clock_video) {
+        clk_row.extend([label("  video "), clk(&g.clock_video)]);
+    }
+    let mut temp_row = vec![
+        col_label("temp", GPU_LABEL_W),
+        metric_styled(
+            &g.temp,
+            g.temp
+                .as_ref()
+                .map_or(th().text, |v| temp_color(f64::from(*v), slowdown)),
+            |v| format!("{v} °C"),
+        ),
+        max(session.gpu_temp),
+    ];
+    if !is_neutral(&g.temp_slowdown) {
+        temp_row.extend([
             Span::raw(" "),
             metric_styled(&g.temp_slowdown, th().label, |v| {
                 format!("({} {v} °C)", tr("slowdown"))
             }),
-            sep(),
-            label("power "),
-            metric_styled(&g.power, th().accent, |(p, l)| {
-                if *l > 0.0 {
-                    format!("{}/{} W", num(*p, 0), num(*l, 0))
-                } else {
-                    format!("{} W", num(*p, 0))
-                }
-            }),
-            max(session.gpu_power),
+        ]);
+    }
+    temp_row.extend([
+        sep(),
+        label("power "),
+        metric_styled(&g.power, th().accent, |(p, l)| {
+            if *l > 0.0 {
+                format!("{}/{} W", num(*p, 0), num(*l, 0))
+            } else {
+                format!("{} W", num(*p, 0))
+            }
+        }),
+    ]);
+    if g.power_is_apu {
+        temp_row.push(label(" (APU pkg)"));
+    }
+    temp_row.push(max(session.gpu_power));
+    if !is_neutral(&g.pstate) {
+        temp_row.extend([
             sep(),
             metric_styled(&g.pstate, th().title, |v| format!("P{v}")),
-            sep(),
-            label("throttle "),
-            throttle_span,
-        ],
-        {
-            let mut v = vec![col_label("fans", GPU_LABEL_W)];
-            match &g.fans {
-                Ok(list) => {
-                    for (i, f) in list.iter().enumerate() {
-                        if i > 0 {
-                            v.push(sep());
-                        }
-                        v.extend([
-                            label(&format!("fan{i} ")),
-                            faded(metric(&f.percent, |p| format!("{p}%")), f.percent == Ok(0)),
-                            Span::raw(" "),
-                            metric(&f.rpm, |r| format!("{r} rpm")),
-                        ]);
+        ]);
+    }
+    temp_row.extend([sep(), label("throttle "), throttle_span]);
+    let card = vec![clk_row, temp_row, {
+        let mut v = vec![col_label("fans", GPU_LABEL_W)];
+        match &g.fans {
+            Ok(list) => {
+                for (i, f) in list.iter().enumerate() {
+                    if i > 0 {
+                        v.push(sep());
                     }
+                    v.extend([
+                        label(&format!("fan{i} ")),
+                        faded(metric(&f.percent, |p| format!("{p}%")), f.percent == Ok(0)),
+                        Span::raw(" "),
+                        metric(&f.rpm, |r| format!("{r} rpm")),
+                    ]);
                 }
-                Err(e) => v.push(missing(e)),
             }
-            v.extend([
-                bar_sep(),
-                label("PCIe "),
-                metric_styled(&g.pcie_link, th().accent, |(gen_, w)| {
-                    format!("Gen{gen_} x{w}")
-                }),
-            ]);
-            if let Some(s) = &slow {
+            Err(e) => v.push(missing(e)),
+        }
+        v.extend([
+            bar_sep(),
+            label("PCIe "),
+            metric_styled(&g.pcie_link, th().accent, |(gen_, w)| {
+                format!("Gen{gen_} x{w}")
+            }),
+        ]);
+        if let Some(s) = &slow {
+            if !(is_neutral(&s.pcie_tx) && is_neutral(&s.pcie_rx)) {
                 v.extend([
                     label("  tx "),
                     metric(&s.pcie_tx, |x| format!("{}/s", bytes(*x))),
                     label("  rx "),
                     metric(&s.pcie_rx, |x| format!("{}/s", bytes(*x))),
                 ]);
-            } else if let Some(e) = &slow_err {
-                v.extend([label("  tx/rx "), missing(e)]);
             }
-            v
-        },
-    ];
-    (card, Some(phys))
+        } else if let Some(e) = &slow_err {
+            v.extend([label("  tx/rx "), missing(e)]);
+        }
+        v
+    }];
+    (card, phys)
 }
 
 /// Legenda da barra da VRAM por categoria (aba Geral e aba GPU), quebrada em `width`.

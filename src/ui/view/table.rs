@@ -255,7 +255,8 @@ const FLEX_MAX: u16 = 60;
 /// Larguras das colunas que cabem em `avail` (`None` = coluna fora). Uma coluna de folga
 /// entre cada par.
 pub(super) fn fit(cols: &[Col], avail: u16) -> Vec<Option<u16>> {
-    let mut on: Vec<bool> = vec![true; cols.len()];
+    // Colunas com largura 0 ficam ocultas preservando os índices de ordenação das demais.
+    let mut on: Vec<bool> = cols.iter().map(|c| c.w > 0).collect();
     let need = |on: &[bool]| -> u16 {
         let n = on.iter().filter(|x| **x).count() as u16;
         cols.iter()

@@ -10,10 +10,10 @@ use ratatui::widgets::Paragraph;
 
 use super::state::{MinMax, Series, State};
 use super::{
-    boxed, empty_box, faded, failed, label, line, metric_styled, missing, put, text, wrap,
+    boxed, empty_box, faded, failed, label, line, metric_styled, missing, put, sep, text, wrap,
 };
 use crate::fmt::{bits, bytes};
-use crate::model::{Missing, Nic};
+use crate::model::{Missing, Nic, WifiInfo};
 use crate::ui::theme::th;
 use crate::ui::widgets::{Graph, GraphColor};
 use crate::win::printable;
@@ -31,9 +31,45 @@ fn net_rate(st: &State, bits_per_s: f64) -> String {
     }
 }
 
-/// Rede compacta: por placa, 1 linha de identificação (nome, descrição, link, erros) e 1 de
-/// taxas (↑/↓ com o máximo da sessão e a escala comum); o gráfico espelhado só entra com altura
-/// sobrando (upload em cima, download embaixo). Placas desconectadas numa linha só.
+/// Linha(s) de detalhes Wi-Fi (SSID, padrão, banda/canal, sinal/RSSI, segurança), quebradas em
+/// `width`. Só aparece em interfaces Wi-Fi conectadas.
+fn wifi_lines(w: &WifiInfo, width: u16) -> Vec<Line<'static>> {
+    let mut spans = Vec::new();
+    if !w.ssid.is_empty() {
+        spans.extend([label("SSID "), text(printable(&w.ssid)), sep()]);
+    }
+    spans.push(Span::styled(w.standard, Style::new().fg(th().accent)));
+    match (w.band, w.channel) {
+        (Some(b), Some(ch)) => {
+            spans.extend([sep(), text(b), label(" ch "), text(ch.to_string())]);
+        }
+        (Some(b), None) => spans.extend([sep(), text(b)]),
+        (None, Some(ch)) => spans.extend([sep(), label("ch "), text(ch.to_string())]),
+        (None, None) => {}
+    }
+    let sig_color = if w.signal_pct >= 70 {
+        th().ok
+    } else if w.signal_pct >= 40 {
+        th().warn
+    } else {
+        th().fail
+    };
+    spans.extend([
+        sep(),
+        label("signal "),
+        Span::styled(format!("{}%", w.signal_pct), Style::new().fg(sig_color)),
+    ]);
+    if let Some(dbm) = w.rssi_dbm {
+        spans.push(label(&format!(" ({dbm} dBm)")));
+    }
+    spans.extend([sep(), label(w.security)]);
+    wrap(spans, width, 0, 2)
+}
+
+/// Rede compacta: por placa, 1 linha de identificação (nome, descrição, link, erros), detalhes
+/// Wi-Fi (quando 802.11 conectada) e 1 de taxas (↑/↓ com o máximo da sessão e a escala comum); o
+/// gráfico espelhado só entra com altura sobrando (upload em cima, download embaixo). Placas
+/// desconectadas numa linha só.
 pub(super) fn draw_net(frame: &mut Frame<'_>, area: Rect, st: &State) {
     let nics = st.fast.as_ref().map(|f| &f.nics);
     let Some(Ok(list)) = nics else {
@@ -70,12 +106,21 @@ pub(super) fn draw_net(frame: &mut Frame<'_>, area: Rect, st: &State) {
         }
         wrap(spans, inner.width, 0, 2)
     };
-    let fixed: Vec<(usize, Vec<Line<'static>>)> = up.iter().map(|n| (1, rate_lines(n))).collect();
+    let fixed: Vec<(Vec<Line<'static>>, Vec<Line<'static>>)> = up
+        .iter()
+        .map(|n| {
+            let wifi = n
+                .wifi
+                .as_ref()
+                .map_or_else(Vec::new, |w| wifi_lines(w, inner.width));
+            (wifi, rate_lines(n))
+        })
+        .collect();
     let need = |k: usize| -> u16 {
         fixed
             .iter()
             .take(k)
-            .map(|(h, r)| (*h + r.len()) as u16)
+            .map(|(w, r)| (1 + w.len() + r.len()) as u16)
             .sum()
     };
     let reserved = u16::from(!down.is_empty());
@@ -99,7 +144,7 @@ pub(super) fn draw_net(frame: &mut Frame<'_>, area: Rect, st: &State) {
         0
     };
     let mut y = inner.y;
-    for (k, (n, (_, rates))) in up.iter().zip(fixed).take(shown).enumerate() {
+    for (k, (n, (wifi, rates))) in up.iter().zip(fixed).take(shown).enumerate() {
         if gap && k > 0 {
             y += 1;
         }
@@ -113,10 +158,24 @@ pub(super) fn draw_net(frame: &mut Frame<'_>, area: Rect, st: &State) {
             )),
             Err(e) => right.extend([label("errors "), missing(e), Span::raw("  ")]),
         }
-        right.extend([
-            label("link "),
-            metric_styled(&n.link, th().ok, |v| bits(*v as f64)),
-        ]);
+        right.push(label("link "));
+        // Em Wi-Fi com TX ≠ RX, mostra os dois; senão o link único (como Ethernet).
+        if let Some(w) = &n.wifi
+            && w.tx_rate_bps > 0
+            && w.rx_rate_bps > 0
+            && w.tx_rate_bps != w.rx_rate_bps
+        {
+            right.push(Span::styled(
+                format!(
+                    "↑{} ↓{}",
+                    bits(w.tx_rate_bps as f64),
+                    bits(w.rx_rate_bps as f64)
+                ),
+                Style::new().fg(th().ok),
+            ));
+        } else {
+            right.push(metric_styled(&n.link, th().ok, |v| bits(*v as f64)));
+        }
         let right = Line::from(right);
         let rw = (right.width() as u16).min(inner.width);
         line(
@@ -140,6 +199,15 @@ pub(super) fn draw_net(frame: &mut Frame<'_>, area: Rect, st: &State) {
             inner,
         );
         y += 1;
+        for l in wifi {
+            put(
+                frame,
+                Paragraph::new(l),
+                Rect::new(inner.x, y, inner.width, 1),
+                inner,
+            );
+            y += 1;
+        }
         for l in rates {
             put(
                 frame,

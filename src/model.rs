@@ -203,6 +203,28 @@ pub struct Disk {
     pub queue: Metric<u32>,
 }
 
+/// Detalhes de uma interface Wi-Fi conectada (Native Wi-Fi API / `wlanapi.dll`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WifiInfo {
+    /// Nome da rede (SSID); vazio quando oculto.
+    pub ssid: String,
+    /// Padrão Wi-Fi ("Wi-Fi 4", "Wi-Fi 5", "Wi-Fi 6", "Wi-Fi 6E", "Wi-Fi 7" ou "802.11...").
+    pub standard: &'static str,
+    /// Banda ("2.4 GHz", "5 GHz", "6 GHz"), quando conhecida pelo canal/frequência.
+    pub band: Option<&'static str>,
+    /// Número do canal (ex.: 149).
+    pub channel: Option<u32>,
+    /// Qualidade do sinal (0–100%).
+    pub signal_pct: u32,
+    /// RSSI em dBm (ex.: -40), quando informado pelo driver.
+    pub rssi_dbm: Option<i32>,
+    /// Taxas negociadas (TX, RX) em bits/s.
+    pub tx_rate_bps: u64,
+    pub rx_rate_bps: u64,
+    /// Segurança ("WPA2", "WPA3", "Open", ...).
+    pub security: &'static str,
+}
+
 #[derive(Clone, Debug)]
 pub struct Nic {
     pub alias: String,
@@ -214,9 +236,11 @@ pub struct Nic {
     pub recv: Metric<f64>,
     /// Pacotes com erro desde que a interface subiu: (entrada, saída).
     pub errors: Metric<(u64, u64)>,
+    /// Detalhes do Wi-Fi quando é interface 802.11 conectada; `None` em Ethernet/desconectada.
+    pub wifi: Option<WifiInfo>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Fan {
     pub percent: Metric<u32>,
     pub rpm: Metric<u32>,
@@ -226,10 +250,13 @@ pub struct Fan {
 pub struct Gpu {
     /// Posição na lista do wintop (as GPUs do NVML, na ordem dele, e depois as só do DXGI).
     pub index: u32,
-    /// GPU sem NVML (AMD, Intel, ou NVIDIA com o NVML em falha): o motivo, que vale para todos
-    /// os campos só do NVML (a interface mostra uma linha em vez de repetir em cada um). Uso,
-    /// encode, decode e VRAM vêm do DXGI e do PDH.
+    /// GPU sem NVML (AMD sem ADLX, Intel, ou NVIDIA com o NVML em falha): o motivo, que vale
+    /// para todos os campos de telemetria (a interface mostra uma linha em vez de repetir em
+    /// cada um). Uso, encode, decode e VRAM vêm do DXGI e do PDH.
     pub no_nvml: Option<Missing>,
+    /// `true` em APUs integradas da AMD, onde a leitura de potência do driver corresponde ao
+    /// pacote inteiro da APU (CPU + GPU + SoC), não apenas à GPU.
+    pub power_is_apu: bool,
     pub name: Metric<String>,
     pub driver: Metric<String>,
     pub vbios: Metric<String>,
@@ -255,9 +282,15 @@ pub struct Gpu {
     pub pcie_link: Metric<(u32, u32)>,
     pub encoder: Metric<u32>,
     pub decoder: Metric<u32>,
+    /// `true` quando o driver expõe uma engine de vídeo unificada (`Video Codec`, caso da AMD VCN)
+    /// em vez de encode e decode separados.
+    pub unified_video: bool,
     /// Engine mais usada fora o 3D e as de vídeo (PDH do adaptador): tipo ("Copy",
     /// "Compute_0"...) e uso, 0-100.
     pub other_engine: Metric<(String, u32)>,
+    /// Segunda engine mais usada fora o 3D e as de vídeo (usada no 3º gráfico quando o vídeo é
+    /// unificado).
+    pub other_engine_2: Metric<(String, u32)>,
     pub pstate: Metric<u32>,
     pub throttle: Metric<Vec<&'static str>>,
 }
@@ -285,6 +318,9 @@ pub struct GpuProc {
     pub local: u64,
     pub non_local: u64,
     pub committed: u64,
+    /// Paginada pré-calculada em GPUs UMA (onde `local`/`non_local` exibem `Dedicated`/`Shared`,
+    /// mas `paged` continua sendo `committed - wddm_local - wddm_non_local`).
+    pub paged_override: Option<u64>,
     /// Uso por tipo de engine ("3D", "Copy", "VideoEncode", "Compute_0"...), 0-100; `Err` =
     /// ainda sem taxa (aba recém-aberta) ou falha do contador.
     pub engines: Metric<Vec<(String, f64)>>,
@@ -293,9 +329,11 @@ pub struct GpuProc {
 impl GpuProc {
     /// Memória paginada: o confirmado que não está nem na VRAM nem na RAM compartilhada.
     pub fn paged(&self) -> u64 {
-        self.committed
-            .saturating_sub(self.local)
-            .saturating_sub(self.non_local)
+        self.paged_override.unwrap_or_else(|| {
+            self.committed
+                .saturating_sub(self.local)
+                .saturating_sub(self.non_local)
+        })
     }
 }
 
@@ -512,6 +550,21 @@ pub struct Fps {
     pub hooked: Vec<u32>,
 }
 
+/// Estado da bateria e fonte de energia (notebooks; `None` em desktops sem bateria).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Battery {
+    /// `true` quando ligado na tomada (AC).
+    pub ac_online: bool,
+    /// Carga atual em 0–100%.
+    pub percent: Option<u8>,
+    pub charging: bool,
+    pub discharging: bool,
+    /// Taxa em Watts (positiva = carregando, negativa = descarregando); `None` quando indisponível.
+    pub rate_w: Option<f64>,
+    /// Tempo estimado restante em segundos (na bateria); `None` no AC ou desconhecido.
+    pub remaining_secs: Option<u32>,
+}
+
 /// Consumo do próprio wintop.
 #[derive(Clone, Debug)]
 pub struct OwnUsage {
@@ -532,6 +585,8 @@ pub struct Fast {
     pub disks: Metric<Vec<Disk>>,
     pub nics: Metric<Vec<Nic>>,
     pub gpus: Metric<Vec<Gpu>>,
+    /// Bateria / AC (`Ok(None)` em desktops sem bateria).
+    pub battery: Metric<Option<Battery>>,
     pub own: Metric<OwnUsage>,
     /// Quanto a coleta levou.
     pub took: Duration,
@@ -560,6 +615,7 @@ impl Fast {
             disks: Err(m.clone()),
             nics: Err(m.clone()),
             gpus: Err(m.clone()),
+            battery: Err(m.clone()),
             own: Err(m),
             took: Duration::ZERO,
         }

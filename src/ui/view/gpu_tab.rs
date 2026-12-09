@@ -17,10 +17,10 @@ use super::{
     RuntimeStatus, State, bar_sep, boxed_subject, empty_box_block, label, metric, missing, put,
     text, vram_bar,
 };
-use crate::collect::{is_decode, is_encode};
+use crate::collect::{is_3d, is_decode, is_encode};
 use crate::fmt::{bytes, num};
 use crate::i18n::tr;
-use crate::model::{GpuProc, Metric, Proc};
+use crate::model::{GpuProc, Metric, Missing, Proc};
 use crate::ui::theme::th;
 use crate::win::printable;
 
@@ -54,6 +54,23 @@ const GPU_COLS: [Col; 12] = [
     col("CPU% · RAM", 18, true, 2),
 ];
 
+/// Colunas para GPUs com vídeo unificado (ex.: AMD VCN): `Enc` vira `Codec` e `Dec` fica oculta
+/// (`w = 0`), preservando os índices de ordenação de todas as demais colunas.
+const GPU_COLS_UNIFIED: [Col; 12] = [
+    col("PID", 7, true, 0),
+    flex("Name", 16),
+    col("GPU%", 5, true, 0),
+    col("3D", 5, true, 0),
+    col("Copy", 5, true, 6),
+    col("Codec", 6, true, 4),
+    col("", 0, true, 0),
+    col("Comp", 5, true, 7),
+    col("VRAM", 10, true, 0),
+    col("Shared", 10, true, 3),
+    col("Paged", 10, true, 8),
+    col("CPU% · RAM", 18, true, 2),
+];
+
 /// Coluna da ordem da aba GPU (←→ percorre na ordem da tabela; `CPU% · RAM` vem da lista de
 /// processos e não ordena).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -74,16 +91,17 @@ pub enum GpuSort {
 
 impl GpuSort {
     /// Valor numérico da coluna (engine sem taxa = 0).
-    fn key(self, p: &GpuProc) -> f64 {
+    fn key(self, p: &GpuProc, unified_video: bool) -> f64 {
         let e = |pred: fn(&str) -> bool| engine(p, pred).unwrap_or(0.0);
         match self {
             Self::Pid | Self::Name => 0.0,
             Self::Gpu => gpu_pct(p).unwrap_or(0.0),
-            Self::ThreeD => e(|k| k == "3D"),
+            Self::ThreeD => e(is_3d),
             Self::Copy => e(|k| k.starts_with("Copy")),
+            Self::Encode if unified_video => e(|k| is_encode(k) || is_decode(k)),
             Self::Encode => e(is_encode),
             Self::Decode => e(is_decode),
-            Self::Compute => e(|k| k.starts_with("Compute") || k.starts_with("Cuda")),
+            Self::Compute => e(|k| k.contains("Compute") || k.starts_with("Cuda")),
             Self::Vram => p.local as f64,
             Self::Shared => p.non_local as f64,
             Self::Paged => p.paged() as f64,
@@ -113,11 +131,22 @@ impl SortCol for GpuSort {
 
 /// Lista filtrada (nome ou PID, como na aba Processos) e ordenada pela coluna; empate pela
 /// VRAM local e depois pelo PID (a lista não pula entre coletas iguais).
+#[cfg(test)]
 pub(in crate::ui) fn sorted_gpu<'a>(
     list: &'a [GpuProc],
     sort: GpuSort,
     reverse: bool,
     filter: &str,
+) -> Vec<&'a GpuProc> {
+    sorted_gpu_with(list, sort, reverse, filter, false)
+}
+
+pub(in crate::ui) fn sorted_gpu_with<'a>(
+    list: &'a [GpuProc],
+    sort: GpuSort,
+    reverse: bool,
+    filter: &str,
+    unified_video: bool,
 ) -> Vec<&'a GpuProc> {
     let f = filter.to_lowercase();
     let mut v: Vec<&GpuProc> = list
@@ -129,7 +158,7 @@ pub(in crate::ui) fn sorted_gpu<'a>(
         let o = match sort {
             GpuSort::Pid => a.pid.cmp(&b.pid),
             GpuSort::Name => cmp_name_ascii(&a.name, &b.name),
-            s => s.key(a).total_cmp(&s.key(b)),
+            s => s.key(a, unified_video).total_cmp(&s.key(b, unified_video)),
         };
         let o = if desc { o.reverse() } else { o };
         o.then(b.local.cmp(&a.local)).then(a.pid.cmp(&b.pid))
@@ -161,7 +190,17 @@ pub(super) fn draw_gpu_tab(frame: &mut Frame<'_>, area: Rect, st: &mut State) {
         );
         return;
     };
-    let rows = sorted_gpu(list, st.gpu_table.sort, st.gpu_table.reverse, &st.filter);
+    let unified_video = gpu.is_some_and(|g| g.unified_video);
+    if unified_video && st.gpu_table.sort == GpuSort::Decode {
+        st.gpu_table.sort = GpuSort::Encode;
+    }
+    let rows = sorted_gpu_with(
+        list,
+        st.gpu_table.sort,
+        st.gpu_table.reverse,
+        &st.filter,
+        unified_video,
+    );
     let right = if !st.filter.is_empty() || st.is_filtering() {
         filter_header(rows.len(), list.len(), &st.filter, st.is_filtering())
     } else {
@@ -185,21 +224,30 @@ pub(super) fn draw_gpu_tab(frame: &mut Frame<'_>, area: Rect, st: &mut State) {
         .map(|g| &g.vram);
     let r0 = Rect::new(inner.x, inner.y, inner.width, 1);
     let fast_gpu_err = st.fast.as_ref().and_then(|f| f.gpus.as_ref().err());
-    match (vram, gpu, fast_gpu_err) {
-        (Some(Ok(b)), Some(g), _) => vram_bar(frame, r0, "VRAM  ", (b, game), &g.dedicated, 0),
-        (Some(Err(e)), _, _) | (_, _, Some(e)) => {
-            note(frame, r0, label("VRAM "));
-            note(
-                frame,
-                Rect::new(inner.x + 5, inner.y, inner.width.saturating_sub(5), 1),
-                missing(e),
-            );
+    let unified_vram = gpu.and_then(|g| match (&g.dedicated, &g.shared) {
+        (Ok(ded), Ok(shr)) if g.power_is_apu => Some((*ded, *shr)),
+        _ => None,
+    });
+    let mut head_lines = if let Some((ded, shr)) = unified_vram {
+        super::draw_unified_vram_bar(frame, r0, "VRAM  ", None, ded, shr);
+        super::unified_vram_legend(ded, shr, inner.width, 6)
+    } else {
+        match (vram, gpu, fast_gpu_err) {
+            (Some(Ok(b)), Some(g), _) => vram_bar(frame, r0, "VRAM  ", (b, game), &g.dedicated, 0),
+            (Some(Err(e)), _, _) | (_, _, Some(e)) => {
+                note(frame, r0, label("VRAM "));
+                note(
+                    frame,
+                    Rect::new(inner.x + 5, inner.y, inner.width.saturating_sub(5), 1),
+                    missing(e),
+                );
+            }
+            _ => note(frame, r0, label("VRAM: waiting")),
         }
-        _ => note(frame, r0, label("VRAM: waiting")),
-    }
-    // Embaixo da barra: a legenda das cores da VRAM (a mesma da aba Geral) e as engines do
-    // adaptador, quebradas em quantas linhas precisarem; a tabela começa depois delas.
-    let mut head_lines = super::vram_legend(vram, game, inner.width);
+        // Embaixo da barra: a legenda das cores da VRAM (a mesma da aba Geral) e as engines do
+        // adaptador, quebradas em quantas linhas precisarem; a tabela começa depois delas.
+        super::vram_legend(vram, game, inner.width)
+    };
     if let Some(g) = gpu {
         let pctm = |m: &Metric<u32>| metric(m, |v| format!("{v}%"));
         // Sem NVML o uso é a engine mais ocupada (como o Gerenciador de Tarefas), e a atividade
@@ -211,14 +259,24 @@ pub(super) fn draw_gpu_tab(frame: &mut Frame<'_>, area: Rect, st: &mut State) {
                 "adapter  3D/compute "
             }),
             pctm(&g.usage),
-            bar_sep(),
-            Span::styled(tr("encoder ").into_owned(), Style::new().fg(th().encode)),
-            pctm(&g.encoder),
-            bar_sep(),
-            Span::styled(tr("decoder ").into_owned(), Style::new().fg(th().decode)),
-            pctm(&g.decoder),
         ];
-        if g.no_nvml.is_none() {
+        if g.unified_video {
+            spans.extend([
+                bar_sep(),
+                Span::styled(tr("codec ").into_owned(), Style::new().fg(th().encode)),
+                pctm(&g.encoder),
+            ]);
+        } else {
+            spans.extend([
+                bar_sep(),
+                Span::styled(tr("encoder ").into_owned(), Style::new().fg(th().encode)),
+                pctm(&g.encoder),
+                bar_sep(),
+                Span::styled(tr("decoder ").into_owned(), Style::new().fg(th().decode)),
+                pctm(&g.decoder),
+            ]);
+        }
+        if g.no_nvml.is_none() && !matches!(g.mem_activity, Err(Missing::Neutral(_))) {
             spans.extend([bar_sep(), label("memory activity "), pctm(&g.mem_activity)]);
         }
         spans.extend([
@@ -228,6 +286,14 @@ pub(super) fn draw_gpu_tab(frame: &mut Frame<'_>, area: Rect, st: &mut State) {
                 format!("{} {v}%", tr(&super::engine_label(t)))
             }),
         ]);
+        if g.unified_video
+            && let Ok((t, v)) = &g.other_engine_2
+        {
+            spans.extend([
+                bar_sep(),
+                text(format!("{} {v}%", tr(&super::engine_label(t)))),
+            ]);
+        }
         head_lines.extend(super::wrap(spans, inner.width, 0, 9));
     }
     // Sem altura, a tabela fica com pelo menos o cabeçalho e 3 linhas.
@@ -270,12 +336,17 @@ pub(super) fn draw_gpu_tab(frame: &mut Frame<'_>, area: Rect, st: &mut State) {
             plain(bytes(v))
         }
     };
+    let cols = if unified_video {
+        &GPU_COLS_UNIFIED
+    } else {
+        &GPU_COLS
+    };
     render_table(
         frame,
         Rect::new(inner.x, table_y, inner.width, table_h),
         &mut st.gpu_table,
         &mut st.hits.list,
-        &GPU_COLS,
+        cols,
         &rows,
         |p| p.pid,
         |p| {
@@ -288,16 +359,24 @@ pub(super) fn draw_gpu_tab(frame: &mut Frame<'_>, area: Rect, st: &mut State) {
                 || dim("-".into()),
                 |r| plain(format!("{}% · {}", num(r.cpu, 1), bytes(r.mem))),
             );
+            let (enc_cell, dec_cell) = if unified_video {
+                (
+                    e(engine(p, |k| is_encode(k) || is_decode(k))),
+                    dim(String::new()),
+                )
+            } else {
+                (e(engine(p, is_encode)), e(engine(p, is_decode)))
+            };
             vec![
                 dim(p.pid.to_string()),
                 (printable(&p.name), name_style),
                 e(gpu_pct(p)),
-                e(engine(p, |k| k == "3D")),
+                e(engine(p, is_3d)),
                 e(engine(p, |k| k.starts_with("Copy"))),
-                e(engine(p, is_encode)),
-                e(engine(p, is_decode)),
+                enc_cell,
+                dec_cell,
                 e(engine(p, |k| {
-                    k.starts_with("Compute") || k.starts_with("Cuda")
+                    k.contains("Compute") || k.starts_with("Cuda")
                 })),
                 b(p.local),
                 b(p.non_local),

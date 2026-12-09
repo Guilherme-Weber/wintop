@@ -239,7 +239,8 @@ pub struct State {
     pub(super) gpu: Vec<Series>,
     /// Encoder, decoder, atividade da memória, uso geral e a outra engine de cada GPU (grade
     /// ao lado do gráfico).
-    pub(super) gpu_video: Vec<[Series; 5]>,
+    /// Séries das engines por GPU: `[encoder/codec, decoder, memória, uso 3D, outra 1, outra 2]`.
+    pub(super) gpu_video: Vec<[Series; 6]>,
     pub(super) disks: HashMap<u32, Series>,
     pub(super) send: HashMap<String, Series>,
     pub(super) recv: HashMap<String, Series>,
@@ -599,6 +600,15 @@ impl State {
         Some(v)
     }
 
+    /// `true` quando a GPU atualmente selecionada expõe vídeo unificado (ex.: AMD VCN).
+    pub(super) fn active_gpu_unified_video(&self) -> bool {
+        let Some(Ok(list)) = self.fast.as_ref().map(|f| &f.gpus) else {
+            return false;
+        };
+        list.get(self.gpu_index(list.len()))
+            .is_some_and(|g| g.unified_video)
+    }
+
     /// Enter na aba GPU: pedido de leitura dos runtimes do processo selecionado (aplicando
     /// antes as teclas de seleção ainda pendentes, sobre a lista exibida). A leitura em si roda
     /// fora da thread da interface (`RuntimeJob::run`); até lá, "reading modules".
@@ -606,11 +616,13 @@ impl State {
         let Some(Ok(list)) = &self.gpu_procs else {
             return None;
         };
-        let rows = gpu_tab::sorted_gpu(
+        let unified_video = self.active_gpu_unified_video();
+        let rows = gpu_tab::sorted_gpu_with(
             list,
             self.gpu_table.sort,
             self.gpu_table.reverse,
             &self.filter,
+            unified_video,
         );
         let pids: Vec<u32> = rows.iter().map(|p| p.pid).collect();
         let page = self.gpu_table.cursor.page();
@@ -728,7 +740,19 @@ impl State {
                     .as_ref()
                     .map(|(_, v)| *v)
                     .map_err(Clone::clone);
-                let all = [&g.encoder, &g.decoder, &g.mem_activity, &g.usage, &other];
+                let other2 = g
+                    .other_engine_2
+                    .as_ref()
+                    .map(|(_, v)| *v)
+                    .map_err(Clone::clone);
+                let all = [
+                    &g.encoder,
+                    &g.decoder,
+                    &g.mem_activity,
+                    &g.usage,
+                    &other,
+                    &other2,
+                ];
                 for (s, m) in s.iter_mut().zip(all) {
                     s.push(m.as_ref().map_or(f64::NAN, |v| f64::from(*v) / 100.0));
                 }
@@ -757,7 +781,14 @@ impl State {
                 self.session.gpu_power.update(*p);
             }
             if let Ok((u, _)) = &g.dedicated {
-                self.session.vram.update(*u as f64);
+                let used = if g.power_is_apu
+                    && let Ok((su, _)) = &g.shared
+                {
+                    u.saturating_add(*su)
+                } else {
+                    *u
+                };
+                self.session.vram.update(used as f64);
             }
             if let Ok((c, _)) = &g.clock_graphics {
                 self.session.gfx_clock.update(f64::from(*c));
