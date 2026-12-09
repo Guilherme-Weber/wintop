@@ -17,7 +17,10 @@ Primary development and benchmark system:
 | OS | Windows 11 Pro for Workstations (64-bit) |
 | Optional components | PawnIO 2.2.0 (`PawnIO.Modules` 0.2.12), RTSS 7.3.7 (Shared Memory v2.21) |
 
-Secondary Intel / Windows 10 verification system (v1.4.5+): Intel Xeon E5-2670 v3 (Haswell-EP) with NVIDIA RTX 3060 on Windows 10 (classic `conhost` with Consolas font).
+Secondary verification systems:
+
+- **Intel / Windows 10 (v1.4.5+):** Intel Xeon E5-2670 v3 (Haswell-EP) with NVIDIA RTX 3060 on Windows 10 (classic `conhost` with Consolas font).
+- **AMD APU / laptop (v1.5.0+):** Lenovo laptop with AMD Ryzen 7 7735HS (Zen 3+ Rembrandt-R monolithic APU, family 19h model 44h), AMD Radeon 680M iGPU (ADLX + ADL2 + PnP PCIe Gen4 x16, 1 GB carveout + 7.4 GB shared), 16 GiB DDR5-4800 SODIMM, SKHynix 512 GB NVMe, MediaTek RZ616 Wi-Fi 6E, and battery on Windows 11 (`4.5 ms` fast collection, `12.0 MiB` private WS).
 
 ## Runtime overhead
 
@@ -130,9 +133,9 @@ cargo test --release -- --ignored --test-threads=1 --nocapture carga_conhecida m
 
 ## Automated test and fuzz coverage
 
-Counts verified at v1.4.11:
+Counts verified at v1.5.0:
 
-- **Library tests (`cargo test --lib -- --list`):** 299 total (273 active unit/snapshot/fuzz tests + 26 `#[ignore]`: 25 hardware and live integration tests and the documentation screenshot generator).
+- **Library tests (`cargo test --lib -- --list`):** 310 total (284 active unit/snapshot/fuzz tests + 26 `#[ignore]`: 25 hardware and live integration tests and the documentation screenshot generator).
 - **Zero-allocation checks (`src/alloc_count.rs`):** a counting global allocator in the test build asserts that PDH array reads, braille graph rendering, `pt-BR` translation lookups, and RTSS game selection allocate nothing on the hot path, and that the footer failure scan allocates only per device, never per metric.
 - **Architecture lints (`clippy.toml`):** `disallowed-methods` blocks localized PDH counters, Shared Memory mapping outside `shm`, `LoadLibrary*`, raw registry reads, `OpenProcess`, `ReadProcessMemory`, and `CreateToolhelp32Snapshot`; each allowed call site carries `#[expect(..., reason)]`.
 - **Example parser tests (`cargo test --examples --locked -- --list`):** 15 active unit tests.
@@ -151,6 +154,6 @@ cargo test --profile fuzz --locked fuzz_
 
 To keep claims accurate, these paths are implemented and unit-tested against specifications and binary fixtures, but have not yet been tested on the physical hardware listed:
 
-- **Physical AMD and Intel GPUs:** the non-NVML path (DXGI + PDH) was verified by forcing NVML failure on an NVIDIA RTX 5070 Ti; AMD and Intel video engine names (`VideoCodec`, `VideoEncode`) follow WDDM documentation.
+- **Physical Intel GPUs and discrete AMD GPUs:** AMD telemetry (ADLX + ADL2 + PnP PCIe + WDDM UMA/VCN) is verified on a physical Radeon 680M iGPU (v1.5.0); discrete AMD GPUs (multi-fan, memory activity) and physical Intel GPUs (DXGI + PDH fallback) remain unverified on physical silicon.
 - **AMD Zen 2, Zen 4, and Zen 5 CCD offsets:** Tctl and package power work across families 17h–1Ah, while per-CCD temperatures remain neutral until verified on physical silicon for each family.
 - **Legacy AMD FSR 3.0/3.1 Frame Generation without `Intel-PresentMon` or Reflex:** titles that emit neither `Intel-PresentMon` (`{ECAA4712-4644-442F-B94C-A32F6CF8A499}`) nor NVIDIA Reflex `PCL` markers report presented FPS only.

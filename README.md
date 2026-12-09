@@ -20,7 +20,7 @@
   <img src="docs/images/overview.png" alt="wintop Overview tab showing CPU, RAM, GPU, VRAM, disks, network, and live ETW game FPS with DLSS 4x frame generation" width="100%" />
 </p>
 
-`wintop` puts per-thread CPU graphs, AMD and Intel package temperatures and power, compressed RAM breakdown, per-disk I/O and temperatures (including Windows Storage Spaces), mirrored network traffic, WDDM + NVML GPU telemetry, per-process VRAM, and real-time game FPS/frametime with DLSS, FSR, and XeSS Frame Generation into a single 3.15 MiB native executable.
+`wintop` puts per-thread CPU graphs, AMD and Intel package temperatures and power, compressed RAM breakdown, per-disk I/O and temperatures (including Windows Storage Spaces), mirrored network traffic with Wi-Fi details, native NVIDIA (NVML) and AMD (ADLX + ADL2) GPU telemetry, unified APU VRAM, laptop battery status, per-process VRAM, and real-time game FPS/frametime with DLSS, FSR, and XeSS Frame Generation into a single 3.28 MiB native executable.
 
 Every metric follows one rule: when running elevated, nothing fails silently. A broken sensor appears in red with its exact error message; expected empty states (such as a spun-down HDD or disconnected NIC) appear in gray.
 
@@ -61,7 +61,7 @@ Numbers below were measured on an AMD Ryzen 7 5700X3D (16 threads), NVIDIA RTX 5
 - **Memory footprint:** `12.4 MiB` working set / `38.8 MiB` private commit after 3 hours (`nvml.dll` accounts for ~26 MiB; replacing disk PDH with `IOCTL_DISK_PERFORMANCE` saved ~54 MiB).
 - **Anticheat-safe design:** process listing uses a single `NtQuerySystemInformation` call without opening process handles; on-demand GPU runtime inspection refuses to open the active game or any RTSS-hooked PID.
 - **Hardened elevated execution:** static and dynamic DLL loading locked to `System32`, ACL-verified `<Program Files>\wintop` install with native COM `ITaskService` no-UAC launch, anti-symlink/junction user file boundary, and Ed25519-signed in-place updates. Full details in [docs/architecture.md](docs/architecture.md).
-- **Verified parsers:** 299 library tests (273 active + 26 ignored: hardware integration tests and the screenshot generator), 15 example tests, and 18 fuzz targets verified at 2,000,000 iterations each with overflow checks enabled.
+- **Verified parsers:** 310 library tests (284 active + 26 ignored: hardware integration tests and the screenshot generator), 15 example tests, and 18 fuzz targets verified at 2,000,000 iterations each with overflow checks enabled.
 
 ## Installation
 
@@ -110,8 +110,9 @@ The release ZIP is reproducible from source: running `.\scripts\package.ps1` at 
 | --- | --- | --- |
 | OS | Windows 10 or 11 (64-bit) | Requires Administrator elevation (`requireAdministrator` manifest). |
 | GPU (NVIDIA) | Recent NVIDIA driver (`nvml.dll`) | Full NVML + WDDM PDH metrics (utilization, clocks, power, fans, PCIe, physical + dedicated + shared VRAM). |
-| GPU (AMD / Intel) | WDDM driver (DXGI + PDH) | Name, driver, GPU %, video encode/decode %, dedicated & shared VRAM, and per-process GPU tab. Press `g` to switch GPUs. |
-| CPU sensors | [PawnIO](https://pawnio.eu) (`winget install namazso.PawnIO`) | AMD Ryzen (17h–1Ah Tctl + package power; CCD verified on Zen 3) and Intel Core/Xeon (package, per-core temps, RAPL power). |
+| GPU (AMD) | Recent AMD Adrenalin driver (`amdadlx64.dll` + `atiadlxx.dll`) | Native ADLX + ADL2 + PnP + WDDM PDH metrics (utilization, clocks, VCN video clock, temp, power / APU package, fans, PCIe link, throttle reasons, unified APU VRAM and VCN `codec`, and UMA-aware GPU tab). Falls back to DXGI + PDH without ADLX. |
+| GPU (Intel / fallback) | WDDM driver (DXGI + PDH) | Name, driver, GPU %, video encode/decode %, dedicated & shared VRAM, and per-process GPU tab. Press `g` to switch GPUs. |
+| CPU sensors | [PawnIO](https://pawnio.eu) (`winget install namazso.PawnIO`) | AMD Ryzen (17h–1Ah Tctl + package power; CCD verified on Zen 3 Vermeer; monolithic APU verified on Zen 3+ Rembrandt) and Intel Core/Xeon (package, per-core temps, RAPL power). |
 | Game FPS / frametime | [RTSS](https://www.guru3d.com/download/rtss-rivatuner-statistics-server-download/) (optional) | Identifies the foreground game (API, resolution, GPU time) and provides pipe fallback. D3D10–12 frames and real FPS under DLSS, FSR, and XeSS Frame Gen come from Windows ETW. |
 | Classic console (`conhost`) | Windows 10/11 console | If the default font (Consolas) lacks braille glyphs, `wintop` temporarily switches to an installed braille-capable monospace font (Cascadia Mono, DejaVu Sans Mono) and restores Consolas on exit, or draws half-blocks (`graph_symbols`). |
 

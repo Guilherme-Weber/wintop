@@ -20,7 +20,7 @@
   <img src="docs/images/overview.png" alt="Aba Overview do wintop mostrando CPU, RAM, GPU, VRAM, discos, rede e FPS ao vivo via ETW com DLSS Frame Generation 4x" width="100%" />
 </p>
 
-O `wintop` concentra num único executável nativo de 3,15 MiB o uso de CPU por thread, temperatura e potência de processadores AMD e Intel, detalhamento de RAM comprimida, I/O e temperatura de cada disco (incluindo Windows Storage Spaces), gráfico espelhado de rede, telemetria NVML + WDDM de GPU, VRAM por processo e FPS/frametime de jogos com DLSS, FSR e XeSS Frame Generation.
+O `wintop` concentra num único executável nativo de 3,28 MiB o uso de CPU por thread, temperatura e potência de processadores AMD e Intel, detalhamento de RAM comprimida, I/O e temperatura de cada disco (incluindo Windows Storage Spaces), gráfico espelhado de rede com detalhes de Wi-Fi, telemetria nativa de GPU NVIDIA (NVML) e AMD (ADLX + ADL2), VRAM unificada para APUs, status de bateria em notebooks, VRAM por processo e FPS/frametime de jogos com DLSS, FSR e XeSS Frame Generation.
 
 Todas as métricas seguem uma regra direta: aberto como administrador, nada falha em silêncio. Uma fonte com problema aparece em vermelho com a causa exata; estados vazios esperados (como um HDD em repouso ou placa de rede desconectada) aparecem em cinza.
 
@@ -61,7 +61,7 @@ Os números abaixo foram medidos num AMD Ryzen 7 5700X3D (16 threads), NVIDIA RT
 - **Memória:** `12,4 MiB` de working set e `38,8 MiB` de commit privado após 3 horas (`nvml.dll` responde por ~26 MiB; trocar o PDH de disco por `IOCTL_DISK_PERFORMANCE` economizou ~54 MiB).
 - **Seguro para anticheats:** a listagem de processos usa uma única chamada `NtQuerySystemInformation` sem abrir handles de processo; a inspeção sob demanda de runtimes da GPU recusa abrir o jogo ativo ou qualquer PID com o hook do RTSS.
 - **Execução elevada endurecida:** carregamento de DLLs travado em `System32`, instalação em `<Program Files>\wintop` com verificação de ACL por lista branca e tarefa agendada via COM `ITaskService` sem UAC, fronteira anti-symlink/junction para arquivos do usuário e atualização automática assinada com Ed25519. Detalhes em [docs/architecture.md](docs/architecture.md).
-- **Parsers verificados:** 299 testes na biblioteca (273 ativos + 26 ignorados: integração em hardware e o gerador das capturas), 15 testes nos `examples/` e 18 alvos de fuzzing executados por 2.000.000 de iterações cada com checagem de overflow ativada.
+- **Parsers verificados:** 310 testes na biblioteca (284 ativos + 26 ignorados: integração em hardware e o gerador das capturas), 15 testes nos `examples/` e 18 alvos de fuzzing executados por 2.000.000 de iterações cada com checagem de overflow ativada.
 
 ## Instalação
 
@@ -110,8 +110,9 @@ O ZIP da release é reproduzível a partir do código: rodar `.\scripts\package.
 | --- | --- | --- |
 | Sistema operacional | Windows 10 ou 11 (64 bits) | Exige elevação de administrador (manifesto `requireAdministrator`). |
 | GPU (NVIDIA) | Driver NVIDIA recente (`nvml.dll`) | Telemetria completa via NVML + WDDM PDH (uso, clocks, potência, fans, PCIe, VRAM física, dedicada e compartilhada). |
-| GPU (AMD / Intel) | Driver WDDM (DXGI + PDH) | Nome, driver, uso de GPU %, encode/decode %, VRAM dedicada e compartilhada e aba GPU por processo. Tecla `g` alterna entre GPUs. |
-| Sensores de CPU | [PawnIO](https://pawnio.eu) (`winget install namazso.PawnIO`) | AMD Ryzen (Tctl e potência em 17h–1Ah; CCD validado no Zen 3) e Intel Core/Xeon (pacote, cada núcleo e potência RAPL). |
+| GPU (AMD) | Driver AMD Adrenalin recente (`amdadlx64.dll` + `atiadlxx.dll`) | Telemetria nativa via ADLX + ADL2 + PnP + WDDM PDH (uso, clocks, vídeo VCN, temperatura, potência / pacote APU, fans, link PCIe, limitação, VRAM unificada e `codec` em APUs, e aba GPU adaptada para UMA). Sem ADLX, usa fallback DXGI + PDH. |
+| GPU (Intel / fallback) | Driver WDDM (DXGI + PDH) | Nome, driver, uso de GPU %, encode/decode %, VRAM dedicada e compartilhada e aba GPU por processo. Tecla `g` alterna entre GPUs. |
+| Sensores de CPU | [PawnIO](https://pawnio.eu) (`winget install namazso.PawnIO`) | AMD Ryzen (Tctl e potência em 17h–1Ah; CCD validado no Zen 3 Vermeer; APU monolítica validada no Zen 3+ Rembrandt) e Intel Core/Xeon (pacote, cada núcleo e potência RAPL). |
 | FPS / frametime de jogos | [RTSS](https://www.guru3d.com/download/rtss-rivatuner-statistics-server-download/) (opcional) | Identifica o jogo em primeiro plano (API, resolução, tempo de GPU) e fornece fallback via pipe. Frames D3D10–12 e FPS real de DLSS, FSR e XeSS Frame Gen vêm do ETW do Windows. |
 | Console clássico (`conhost`) | Console do Windows 10/11 | Se a fonte padrão (Consolas) não tiver braille, o `wintop` troca temporariamente para uma fonte monoespaçada instalada com braille (Cascadia Mono, DejaVu Sans Mono) e restaura na saída, ou desenha com meios-blocos (`graph_symbols`). |
 

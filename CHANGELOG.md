@@ -6,6 +6,63 @@ Todas as mudanças relevantes do projeto. Formato baseado em
 
 ## [Não lançado]
 
+## [1.5.0] - 2026-12-09
+
+### Adicionado
+
+- Telemetria nativa para GPUs AMD via ADLX (`amdadlx64.dll`), complementada por ADL2
+  (`atiadlxx.dll`, `ADL2_New_QueryPMLogData_Get`) e propriedades PCIe do Windows PnP
+  (`DEVPKEY_PciDevice_CurrentLinkSpeed`/`Width`), carregada sob demanda apenas quando há adaptador
+  AMD (`0x1002`) e associada ao DXGI por LUID (fallback por PCI): nome, driver, VBIOS, uso,
+  temperatura, clocks (gráfico, memória, vídeo VCN), potência (identificada como `APU pkg` /
+  `pacote APU` em APUs integradas), ventoinhas (com estado neutro dedicado em iGPUs), link PCIe,
+  atividade de memória (dGPUs) e motivos de limitação (`power cap`, `HW thermal`, `current limit`).
+- Suporte a CPUs AMD Zen 3+ Rembrandt (`19h`, `40h–4Fh`, validado no Ryzen 7 7735HS): Tctl e
+  potência do pacote via PawnIO + estado neutro `monolithic APU (no CCD sensors)` para CCDs.
+- Telemetria nativa de Wi-Fi (`wlanapi.dll`, aberta apenas com interface 802.11 presente, com
+  cache de 5 s para manter baixa latência na thread rápida): SSID, padrão (`Wi-Fi 4/5/6/6E/7`),
+  banda e canal, sinal em % e RSSI em dBm, segurança e taxas negociadas TX/RX na caixa de rede e
+  no `--check`.
+- Telemetria de bateria e energia AC para notebooks (`GetSystemPowerStatus` +
+  `CallNtPowerInformation(SystemBatteryState)`, cache de 5 s): indicador compacto na barra
+  superior (`AC 97%`, `BAT 74% -15.4W 2h35m`), grupo `Battery` na aba Sensores (mín/máx de carga e
+  potência) e seção `Power` no `--check`. Oculto automaticamente em desktops sem bateria.
+- Modo unificado para APUs integradas: barra única de VRAM (`fixed` + `from RAM`) nas abas Geral e
+  GPU, e segmento `GPU` na barra de RAM mostrando a RAM compartilhada alocada pela iGPU (mais a
+  VRAM fixa reservada na legenda).
+- Unificação de vídeo em GPUs AMD VCN (`*Codec*` sem engine `*Encode*` dedicada): exibe um único
+  gráfico `codec` em vez de duplicar `encode`/`decode`, libera o 3º gráfico da grade para a 2ª
+  engine mais usada da GPU (fora 3D e vídeo) e substitui `Enc`/`Dec` por `Codec` na aba GPU.
+
+### Alterado
+
+- Severidade visual diferenciada nos motivos de throttling da GPU (abas Geral e Sensores):
+  limitações térmicas/HW (`HW thermal`, `SW thermal`, `HW slowdown`, `HW power brake`) destacam em
+  `high` + negrito; `power cap`/`current limit` em APUs móveis (envelope normal de TDP) e `idle`
+  ficam em tom discreto (`label`), mantendo `warn` (amarelo) para `power cap` em dGPUs.
+- Aba GPU em arquiteturas UMA/iGPU separa `Dedicated Usage` (coluna `VRAM`) e `Shared Usage`
+  (coluna `Shared`) por processo quando `Non Local Usage == 0 && Local > Dedicated`, preservando o
+  cálculo exato de `Paged` a partir de `Total Committed - Local Usage`.
+- Cor do segmento `standby` na barra de RAM escurecida em todos os 5 temas (`default`, `nord`,
+  `gruvbox`, `dracula`, `mono`) para destacar visualmente a memória ativa em uso.
+
+### Corrigido
+
+- SMBIOS Type 17 (`src/collect/memory.rs`): corrigido erro de deslocamento no `FormFactor`
+  (`0x0C` = RIMM, `0x0D` = SODIMM, `0x0E` = SRIMM), que fazia módulos SODIMM aparecerem como RIMM.
+- PDH VRAM dedicada em iGPUs/UMA (`src/collect/vram.rs`): `pick_dedicated_map` usa `Dedicated
+  Usage` em UMA (onde `Local Usage` inclui RAM compartilhada) mantendo `Local Usage` em dGPUs.
+- Engines 3D/Compute em GPUs AMD (`src/collect/gpu_engine.rs`, `src/ui/view/gpu_tab.rs`):
+  `High Priority 3D` e `High Priority Compute` são reconhecidas como 3D/Compute em vez de poluir
+  `other_engine`.
+
+### Testes
+
+- Novos testes unitários para ADLX/ADL2/PnP PCIe, decodificação de Wi-Fi (`wlanapi`), bateria/AC,
+  separação dGPU/UMA em `vram`, vídeo unificado `codec` + 2ª outra engine, barra unificada de VRAM
+  em APU, aba GPU UMA/VCN e severidade diferenciada de throttling (310 testes na biblioteca: 284
+  ativos + 26 ignorados; 15 testes nos exemplos).
+
 ## [1.4.11] - 2026-12-09
 
 ### Alterado
