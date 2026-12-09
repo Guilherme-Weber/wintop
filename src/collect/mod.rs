@@ -17,6 +17,7 @@ mod pawnio;
 mod power;
 #[cfg(test)]
 mod probe_tests;
+pub mod proc_ctl;
 pub mod procs;
 pub mod rtss;
 mod vram;

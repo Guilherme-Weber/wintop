@@ -198,7 +198,17 @@ pub fn identity_of(pid: u32) -> Result<Option<(String, u64)>, String> {
     Ok(raw_of(pid)?.map(|r| (r.name, r.create)))
 }
 
-/// Processos do sistema cujo fim derruba o Windows (tela azul) ou a sessão: nunca encerrados.
+/// Mapa `pid -> (nome, instante de criação)` da lista atual (uma única consulta ao kernel, sem
+/// abrir nenhum processo). Usado para validar a identidade de vários processos em lote.
+pub(super) fn identities_now() -> Result<HashMap<u32, (String, u64)>, String> {
+    let mut c = ProcCollector::new();
+    Ok(c.query()?
+        .into_iter()
+        .map(|r| (r.pid, (r.name, r.create)))
+        .collect())
+}
+
+/// Processos do sistema cujo fim ou alteração derruba o Windows (tela azul) ou a sessão.
 const CRITICAL: [&str; 8] = [
     "csrss.exe",
     "wininit.exe",
@@ -210,6 +220,11 @@ const CRITICAL: [&str; 8] = [
     "registry",
 ];
 
+/// `true` para processos críticos do sistema (Idle/System ou serviços vitais da sessão).
+pub(super) fn is_critical(pid: u32, name: &str) -> bool {
+    pid <= 4 || CRITICAL.contains(&name.to_ascii_lowercase().as_str())
+}
+
 /// Encerra o processo `pid` (aba Processos, depois da confirmação). Confere antes que ainda é
 /// o mesmo processo (nome e instante de criação: o PID pode ter sido reaproveitado), e recusa
 /// os críticos do sistema, o Idle/System e o próprio wintop. Abre só com `PROCESS_TERMINATE`.
@@ -217,7 +232,7 @@ pub fn end_process(pid: u32, name: &str, create: u64) -> Result<(), String> {
     use std::os::windows::io::AsRawHandle;
     use windows::Win32::Foundation::HANDLE;
     use windows::Win32::System::Threading::{OpenProcess, PROCESS_TERMINATE, TerminateProcess};
-    if pid <= 4 || CRITICAL.contains(&name.to_ascii_lowercase().as_str()) {
+    if is_critical(pid, name) {
         return Err(format!("{name} is a critical system process (not ended)"));
     }
     if pid == std::process::id() {

@@ -10,6 +10,7 @@ use super::gpu::busiest_engine;
 use super::gpu_tab::{self, GpuSort};
 use super::procs_tab::{self, ProcSort};
 use super::table::{TableOps, TableState};
+use crate::collect::proc_ctl::{AffinityInfo, Priority, ProcTarget, subtree_targets};
 use crate::model::{Disk, DiskTemp, Fast, Fps, Gpu, GpuProc, GpuSlow, Metric, Proc, Slow, View};
 
 /// Preferências que a interface muda e grava no `config.toml` (o resto do config só é lido).
@@ -45,6 +46,304 @@ fn same_disk(t: &DiskTemp, d: &Disk) -> bool {
 }
 /// Amostras guardadas por série (cobre ~500 colunas de braille).
 pub(super) const HISTORY: usize = 1000;
+/// Intervalo de cada balde do histórico de longo prazo das temperaturas (5 s por ponto).
+pub(super) const TEMP_STEP_MS: u64 = 5_000;
+/// Quantidade máxima de baldes por sensor de temperatura (720 × 5 s = 1 hora).
+pub(super) const TEMP_HISTORY: usize = 720;
+
+/// Modo de exibição da aba Sensores (tecla `z` alterna, `Esc` volta ao padrão).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SensorsView {
+    /// Tabela de sensores em cima + gráficos de temperaturas embaixo (quando há altura).
+    #[default]
+    Split,
+    /// Gráficos de temperaturas ocupando toda a aba.
+    GraphsOnly,
+    /// Só a tabela de sensores (sem gráficos).
+    TableOnly,
+}
+
+impl SensorsView {
+    pub fn next(self) -> Self {
+        match self {
+            Self::Split => Self::GraphsOnly,
+            Self::GraphsOnly => Self::TableOnly,
+            Self::TableOnly => Self::Split,
+        }
+    }
+}
+
+/// Histórico de longo prazo de um sensor de temperatura em °C (5 s/balde, até 1 hora).
+/// Guarda o máximo observado dentro de cada balde para preservar picos curtos.
+#[derive(Clone, Default)]
+pub(super) struct TempSeries(VecDeque<f64>);
+
+impl TempSeries {
+    fn push_bucket(&mut self, v: f64) {
+        if self.0.len() == TEMP_HISTORY {
+            self.0.pop_front();
+        }
+        self.0.push_back(if v.is_finite() { v } else { f64::NAN });
+    }
+
+    fn update_current(&mut self, v: f64) {
+        if !v.is_finite() {
+            return;
+        }
+        match self.0.back_mut() {
+            Some(last) if last.is_finite() => *last = last.max(v),
+            Some(last) => *last = v,
+            None => self.push_bucket(v),
+        }
+    }
+
+    pub(super) fn has_finite(&self) -> bool {
+        self.0.iter().any(|v| v.is_finite())
+    }
+
+    /// Normaliza os valores em `20 °C..=limit` para `0..=1`, reduzindo por max-pooling quando há
+    /// mais amostras do que `max_points` (ex.: `2 * largura` em braille) para caber toda a janela
+    /// acumulada (até 1 h) sem perder picos.
+    pub(super) fn sample_normalized(&self, limit: f64, max_points: usize) -> Vec<f64> {
+        let n = self.0.len();
+        if n == 0 || max_points == 0 {
+            return Vec::new();
+        }
+        let span = (limit - 20.0).max(1.0);
+        let norm = |t: f64| {
+            if t.is_finite() {
+                ((t - 20.0) / span).clamp(0.0, 1.0)
+            } else {
+                f64::NAN
+            }
+        };
+        if n <= max_points {
+            return self.0.iter().copied().map(norm).collect();
+        }
+        let mut out = Vec::with_capacity(max_points);
+        for i in 0..max_points {
+            let start = i * n / max_points;
+            let end = ((i + 1) * n / max_points).max(start + 1).min(n);
+            let mut best = f64::NAN;
+            for &v in self.0.range(start..end) {
+                if v.is_finite() {
+                    best = if best.is_finite() { best.max(v) } else { v };
+                }
+            }
+            out.push(norm(best));
+        }
+        out
+    }
+}
+
+/// Escopo de alteração de afinidade ou prioridade: só o processo selecionado ou toda a subárvore.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ApplyScope {
+    #[default]
+    Single,
+    Tree,
+}
+
+/// Estado do balão de afinidade de CPU (grid interativo de processadores lógicos / threads).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AffinityUi {
+    /// Processo selecionado (`[0]`) seguido de toda a sua subárvore de descendentes.
+    pub targets: Vec<ProcTarget>,
+    /// Se a alteração vai só para o processo selecionado ou para toda a subárvore.
+    pub scope: ApplyScope,
+    /// Máscara editada pelo usuário (bits 0..63).
+    pub mask: u64,
+    /// Máscara original lida do processo.
+    pub initial_mask: u64,
+    /// Máscara de threads disponíveis ao sistema neste grupo.
+    pub system_mask: u64,
+    /// Índices dos processadores lógicos disponíveis (em ordem crescente).
+    pub cpus: Vec<u8>,
+    /// Verdadeiro quando a CPU tem SMT (`logical == cores * 2`): habilita atalho de núcleos físicos (pares).
+    pub has_smt: bool,
+    /// Índice do cursor dentro de `cpus`.
+    pub cursor: usize,
+    /// Quantidade de colunas do grid no último desenho (para ↑/↓ pularem exatamente uma linha).
+    pub cols: usize,
+    /// Aviso dentro do balão (ex.: tentativa de aplicar sem nenhuma thread marcada).
+    pub warn: Option<&'static str>,
+}
+
+impl AffinityUi {
+    pub fn new(targets: Vec<ProcTarget>, info: AffinityInfo, has_smt: bool) -> Self {
+        let cpus: Vec<u8> = (0..64u8)
+            .filter(|&i| (info.system_mask & (1u64 << i)) != 0)
+            .collect();
+        let cols = default_grid_cols(cpus.len(), 8);
+        Self {
+            targets,
+            scope: ApplyScope::Single,
+            mask: info.process_mask & info.system_mask,
+            initial_mask: info.process_mask & info.system_mask,
+            system_mask: info.system_mask,
+            cpus,
+            has_smt,
+            cursor: 0,
+            cols,
+            warn: None,
+        }
+    }
+
+    pub fn root(&self) -> &ProcTarget {
+        &self.targets[0]
+    }
+
+    pub fn active_targets(&self) -> &[ProcTarget] {
+        match self.scope {
+            ApplyScope::Single => &self.targets[..1],
+            ApplyScope::Tree => &self.targets,
+        }
+    }
+
+    pub fn selected_count(&self) -> u32 {
+        (self.mask & self.system_mask).count_ones()
+    }
+
+    pub fn total_count(&self) -> u32 {
+        self.cpus.len() as u32
+    }
+
+    pub fn is_selected(&self, idx: usize) -> bool {
+        self.cpus
+            .get(idx)
+            .is_some_and(|&bit| (self.mask & (1u64 << bit)) != 0)
+    }
+
+    pub fn toggle_idx(&mut self, idx: usize) {
+        if let Some(&bit) = self.cpus.get(idx) {
+            self.cursor = idx;
+            self.mask ^= 1u64 << bit;
+            self.warn = None;
+        }
+    }
+
+    pub fn toggle_current(&mut self) {
+        self.toggle_idx(self.cursor);
+    }
+
+    pub fn select_all(&mut self) {
+        self.mask = self.system_mask;
+        self.warn = None;
+    }
+
+    pub fn clear_all(&mut self) {
+        self.mask = 0;
+        self.warn = None;
+    }
+
+    pub fn invert(&mut self) {
+        self.mask = (!self.mask) & self.system_mask;
+        self.warn = None;
+    }
+
+    pub fn select_even(&mut self) {
+        const EVEN_BITS: u64 = 0x5555_5555_5555_5555;
+        let even = EVEN_BITS & self.system_mask;
+        if even != 0 {
+            self.mask = even;
+            self.warn = None;
+        }
+    }
+
+    pub fn toggle_scope(&mut self) {
+        if self.targets.len() > 1 {
+            self.scope = match self.scope {
+                ApplyScope::Single => ApplyScope::Tree,
+                ApplyScope::Tree => ApplyScope::Single,
+            };
+        }
+    }
+
+    pub fn move_cursor(&mut self, dx: isize, dy: isize) {
+        let len = self.cpus.len();
+        if len == 0 {
+            return;
+        }
+        let cols = self.cols.max(1);
+        let row = (self.cursor / cols) as isize;
+        let col = (self.cursor % cols) as isize;
+        let rows = len.div_ceil(cols) as isize;
+        let nr = (row + dy).clamp(0, rows - 1) as usize;
+        let nc = (col + dx).clamp(0, cols as isize - 1) as usize;
+        let next = (nr * cols + nc).min(len - 1);
+        self.cursor = next;
+    }
+}
+
+/// Número equilibrado de colunas para o grid de threads (até `max_cols`, no máximo 8).
+pub(super) fn default_grid_cols(count: usize, max_cols: usize) -> usize {
+    let cap = max_cols.clamp(1, 8);
+    if count <= 4 {
+        return count.max(1).min(cap);
+    }
+    if count <= 8 {
+        return if cap >= 4 { 4 } else { cap };
+    }
+    if count == 12 && cap >= 6 {
+        return 6;
+    }
+    cap
+}
+
+/// Estado do balão de prioridade do processo (ou da árvore).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PriorityUi {
+    /// Processo selecionado (`[0]`) seguido de toda a sua subárvore de descendentes.
+    pub targets: Vec<ProcTarget>,
+    /// Se a alteração vai só para o processo selecionado ou para toda a subárvore.
+    pub scope: ApplyScope,
+    /// Prioridade atual lida do processo.
+    pub current: Priority,
+    /// Índice selecionado em `Priority::ALL`.
+    pub selected: usize,
+    /// Aguardando confirmação explícita `y` para aplicar `Realtime`.
+    pub confirm_realtime: bool,
+}
+
+impl PriorityUi {
+    pub fn new(targets: Vec<ProcTarget>, current: Priority) -> Self {
+        let selected = Priority::ALL
+            .iter()
+            .position(|&p| p == current)
+            .unwrap_or(3);
+        Self {
+            targets,
+            scope: ApplyScope::Single,
+            current,
+            selected,
+            confirm_realtime: false,
+        }
+    }
+
+    pub fn root(&self) -> &ProcTarget {
+        &self.targets[0]
+    }
+
+    pub fn active_targets(&self) -> &[ProcTarget] {
+        match self.scope {
+            ApplyScope::Single => &self.targets[..1],
+            ApplyScope::Tree => &self.targets,
+        }
+    }
+
+    pub fn chosen(&self) -> Priority {
+        Priority::ALL[self.selected]
+    }
+
+    pub fn toggle_scope(&mut self) {
+        if self.targets.len() > 1 {
+            self.scope = match self.scope {
+                ApplyScope::Single => ApplyScope::Tree,
+                ApplyScope::Tree => ApplyScope::Single,
+            };
+        }
+    }
+}
 
 /// Sobreposição ativa que captura o teclado (exclusivas por construção).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -57,6 +356,10 @@ pub enum Modal {
     Help { offset: usize, max: usize },
     /// Encerrar processo pedido (tecla Del na aba Processos), à espera da confirmação.
     ConfirmEnd { pid: u32, name: String, create: u64 },
+    /// Balão de afinidade de CPU (tecla `a` na aba Processos).
+    Affinity(AffinityUi),
+    /// Balão de prioridade do processo (tecla `n` na aba Processos).
+    Priority(PriorityUi),
     /// Pergunta de atualização (versão nova encontrada) ou atualização em andamento.
     Update(UpdateUi),
 }
@@ -216,6 +519,11 @@ pub(super) struct Session {
     pub(super) ft: MinMax,
     /// Aba Sensores: extremos de cada sensor numérico, pela chave "grupo/nome".
     pub(super) sensors: HashMap<super::sensors_tab::SensorId, MinMax>,
+    /// Aba Sensores: histórico de longo prazo (5 s/ponto, até 1 h) de cada temperatura.
+    pub(super) temps: HashMap<super::sensors_tab::SensorId, TempSeries>,
+    /// Tempo acumulado no balde atual de temperatura (ms) e quantidade de baldes registrados.
+    pub(super) temp_bucket_ms: u64,
+    pub(super) temp_buckets: usize,
 }
 
 /// Estado da interface: os últimos dados, o histórico dos gráficos e os extremos da sessão.
@@ -265,6 +573,8 @@ pub struct State {
     hide_game: bool,
     /// Aba Sensores: deslocamento e estado de rolagem do último desenho.
     pub sensors: SensorScroll,
+    /// Aba Sensores: divisão tabela+gráficos, só gráficos ou só tabela (tecla `z`).
+    pub sensors_view: SensorsView,
     pub filter: String,
     /// Aba GPU: processos da GPU exibida, cursor, ordem e runtimes pedidos (Enter), por PID.
     pub gpu_procs: Option<Metric<Vec<GpuProc>>>,
@@ -331,6 +641,22 @@ impl State {
         id: super::sensors_tab::SensorId,
     ) -> Option<(f64, f64)> {
         self.session.sensors.get(&id).copied().and_then(MinMax::get)
+    }
+
+    /// Histórico de longo prazo de um sensor de temperatura (aba Sensores).
+    pub(super) fn temp_series(&self, id: super::sensors_tab::SensorId) -> Option<&TempSeries> {
+        self.session.temps.get(&id)
+    }
+
+    /// Janela de tempo acumulada nos gráficos de temperatura, em segundos.
+    pub(super) fn temp_span_secs(&self) -> u64 {
+        self.session.temp_buckets as u64 * (TEMP_STEP_MS / 1000)
+    }
+
+    /// Tecla `z` na aba Sensores: cicla entre dividido, só gráficos e só tabela.
+    pub fn cycle_sensors_view(&mut self) {
+        self.sensors_view = self.sensors_view.next();
+        self.sensors = SensorScroll::default();
     }
 
     /// Tecla `d`: inverte o recolhimento do pool que está na tela (no automático com mais de 12
@@ -584,7 +910,7 @@ impl State {
             }
         }
         self.slow = Some(s);
-        self.update_sensors();
+        self.update_sensors(0);
     }
 
     /// PIDs que a leitura de módulos nunca abre: o jogo e os apps com o hook do RTSS.
@@ -670,6 +996,39 @@ impl State {
         if self.runtimes.get(&pid).is_some_and(|(n, _)| *n == name) {
             self.runtimes.insert(pid, (name, RuntimeStatus::Ready(r)));
         }
+    }
+
+    /// PIDs que não devem ser abertos por segurança anticheat (jogo ativo + apps com hook do RTSS),
+    /// mesmo quando o RTSS não está instalado/rodando (devolve vazio se não houver jogo conhecido).
+    pub fn anticheat_pids(&self) -> Vec<u32> {
+        let Some(f) = &self.fps else {
+            return Vec::new();
+        };
+        let mut v = f.hooked.clone();
+        if let Ok(g) = &f.game {
+            v.push(g.pid);
+        }
+        v
+    }
+
+    /// `true` quando a CPU tem SMT/Hyper-Threading (`logical == cores * 2`).
+    pub fn cpu_has_smt(&self) -> bool {
+        self.fast
+            .as_ref()
+            .and_then(|f| f.cpu.as_ref().ok())
+            .and_then(|c| c.topology.as_ref().ok())
+            .is_some_and(|t| t.cores > 0 && t.logical == t.cores * 2)
+    }
+
+    /// Processo selecionado na aba Processos seguido de toda a sua subárvore de descendentes.
+    pub fn selected_proc_tree(&self) -> Option<Vec<ProcTarget>> {
+        let Some(Ok(list)) = &self.procs else {
+            return None;
+        };
+        let rows = procs_tab::proc_rows(self, list);
+        let pids: Vec<u32> = rows.iter().map(|(p, _)| p.pid).collect();
+        let i = self.proc_table.cursor.peek(&pids)?;
+        Some(subtree_targets(list, rows[i].0))
     }
 
     /// Processo da linha selecionada na aba Processos (na ordem e com o filtro da tela).
@@ -869,7 +1228,8 @@ impl State {
             }
         }
         self.fast = Some(f);
-        self.update_sensors();
+        let step = self.interval_ms.max(100);
+        self.update_sensors(step);
     }
 
     /// Novo estado do RTSS (a cada 250 ms com jogo): o número de FPS atualiza na hora; os
@@ -893,16 +1253,48 @@ impl State {
         self.fps = Some(s);
     }
 
-    /// Mínimo e máximo da sessão de cada sensor, pelo mesmo percurso da aba Sensores
-    /// (`sensors_tab::walk`): só a identidade e o valor, sem montar as linhas de texto.
-    fn update_sensors(&mut self) {
+    /// Mínimo, máximo e histórico de longo prazo (5 s/ponto, até 1 h) de cada sensor, pelo mesmo
+    /// percurso da aba Sensores (`sensors_tab::walk`): só a identidade e o valor, sem montar texto.
+    /// `advance_ms > 0` (coleta rápida) avança o relógio dos baldes de temperatura; `0` (coleta
+    /// lenta) apenas atualiza min/max e o balde corrente.
+    fn update_sensors(&mut self, advance_ms: u64) {
         let mut map = std::mem::take(&mut self.session.sensors);
+        let mut temps = std::mem::take(&mut self.session.temps);
+        let mut bucket_ms = self.session.temp_bucket_ms;
+        let mut buckets = self.session.temp_buckets;
+
+        let mut new_bucket = false;
+        if buckets > 0 && advance_ms > 0 {
+            bucket_ms = bucket_ms.saturating_add(advance_ms);
+            if bucket_ms >= TEMP_STEP_MS {
+                bucket_ms %= TEMP_STEP_MS;
+                buckets = (buckets + 1).min(TEMP_HISTORY);
+                new_bucket = true;
+                for series in temps.values_mut() {
+                    series.push_bucket(f64::NAN);
+                }
+            }
+        }
+
+        let mut saw_temp = false;
         super::sensors_tab::walk(self, &mut |r| {
             if let (Some(id), Some(v)) = (r.id, r.now) {
                 map.entry(id).or_default().update(v);
+                if r.temp_limit.is_some() {
+                    saw_temp = true;
+                    temps.entry(id).or_default().update_current(v);
+                }
             }
         });
+        if buckets == 0 && saw_temp {
+            buckets = 1;
+            bucket_ms = 0;
+        }
+        let _ = new_bucket;
         self.session.sensors = map;
+        self.session.temps = temps;
+        self.session.temp_bucket_ms = bucket_ms;
+        self.session.temp_buckets = buckets;
     }
 }
 
@@ -968,6 +1360,23 @@ pub struct Hits {
     pub tabs: Vec<(u16, u16, Tab)>,
     /// Lista da aba Processos ou GPU.
     pub list: Option<ListHit>,
+    /// Áreas clicáveis do balão ativo (afinidade ou prioridade).
+    pub modal: Option<ModalHit>,
+}
+
+/// Áreas clicáveis nos balões interativos da aba Processos.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ModalHit {
+    Affinity {
+        scope_single: Option<Rect>,
+        scope_tree: Option<Rect>,
+        cells: Vec<(Rect, usize)>,
+    },
+    Priority {
+        scope_single: Option<Rect>,
+        scope_tree: Option<Rect>,
+        rows: Vec<(Rect, usize)>,
+    },
 }
 
 pub struct ListHit {
@@ -990,4 +1399,43 @@ pub enum UpdateUi {
     Offer(String),
     /// Baixando, conferindo e trocando.
     Applying(String),
+}
+
+#[cfg(test)]
+mod temp_history_tests {
+    use super::*;
+
+    #[test]
+    fn temp_series_preserva_pico_no_balde_e_no_max_pooling_de_1h() {
+        let mut s = TempSeries::default();
+        // 800 baldes (> TEMP_HISTORY = 720): descarta os mais antigos e mantém 720.
+        for i in 0..800usize {
+            s.push_bucket(40.0);
+            if i == 500 {
+                // Pico curto dentro do balde 500: deve prevalecer sobre 40.0 e sobre 55.0.
+                s.update_current(90.0);
+                s.update_current(55.0);
+            }
+        }
+        assert_eq!(s.0.len(), TEMP_HISTORY);
+        // Comprime 720 baldes em 60 pontos (como num gráfico de 30 colunas em braille):
+        // o pico de 90 °C (normalizado = 1.0 para limite 90 °C) não pode sumir.
+        let pts = s.sample_normalized(90.0, 60);
+        assert_eq!(pts.len(), 60);
+        assert!(
+            pts.iter().any(|&v| (v - 1.0).abs() < 1e-6),
+            "pico de 90 °C deveria ser preservado no max-pooling: {pts:?}"
+        );
+    }
+
+    #[test]
+    fn temp_series_mantem_lacuna_nan() {
+        let mut s = TempSeries::default();
+        s.push_bucket(50.0);
+        s.push_bucket(f64::NAN);
+        s.push_bucket(60.0);
+        let pts = s.sample_normalized(100.0, 10);
+        assert_eq!(pts.len(), 3);
+        assert!(pts[0].is_finite() && pts[1].is_nan() && pts[2].is_finite());
+    }
 }

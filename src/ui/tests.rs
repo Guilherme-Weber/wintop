@@ -794,6 +794,61 @@ fn aba_sensores() {
 }
 
 #[test]
+fn sensores_graficos_de_temperatura_historico_e_zoom() {
+    let mut st = State::new(1000);
+    // Simula 60 segundos de coleta (12 baldes de 5 s) com um pico curto de 88 °C no meio do balde.
+    for tick in 0..60u32 {
+        let mut f = fast(tick);
+        let tctl = if tick == 27 {
+            88.0
+        } else {
+            45.0 + f64::from(tick % 10)
+        };
+        if let Ok(s) = &mut f.cpu_sensors {
+            s.tctl = Ok(tctl);
+        }
+        st.push_fast(f);
+        if tick == 0 {
+            st.push_slow(slow());
+        }
+    }
+    st.set_tab(view::Tab::Sensors);
+    // Modo dividido (padrão) em 160x30: mostra tabela + painel `temperatures` com todas as temps.
+    let split = render(&mut st, 160, 30);
+    assert!(split.contains("╭ temperatures "), "{split}");
+    assert!(
+        split.contains("CPU Tctl") && split.contains("GPU 0"),
+        "{split}"
+    );
+    assert!(
+        split.contains("Disk 0") && split.contains("Disk 7"),
+        "{split}"
+    );
+    assert!(split.contains("5s/pt · 1m / 1h"), "{split}");
+
+    // Modo gráficos em tela cheia (`z`): mostra escala `90°` e `20°` e dica `z table · esc back`.
+    st.cycle_sensors_view();
+    assert_eq!(st.sensors_view, view::SensorsView::GraphsOnly);
+    let full = render(&mut st, 160, 30);
+    assert!(full.contains("z table · esc back"), "{full}");
+    assert!(full.contains("90°") && full.contains("20°"), "{full}");
+    assert!(!full.contains("╭ sensors "), "{full}");
+
+    // Modo só tabela (`z` de novo): esconde painel `temperatures`.
+    st.cycle_sensors_view();
+    assert_eq!(st.sensors_view, view::SensorsView::TableOnly);
+    let table_only = render(&mut st, 160, 30);
+    assert!(!table_only.contains("╭ temperatures "), "{table_only}");
+
+    // Volta para Split e verifica que `r` zera o histórico de temperaturas junto com min/max.
+    st.cycle_sensors_view();
+    assert_eq!(st.sensors_view, view::SensorsView::Split);
+    st.reset_session();
+    let after_reset = render(&mut st, 160, 30);
+    assert!(after_reset.contains("max 1h"), "{after_reset}");
+}
+
+#[test]
 fn sensores_em_colunas_quando_nao_cabem() {
     let mut st = tab_state(view::Tab::Sensors);
     let out = render(&mut st, 160, 16);
@@ -1450,6 +1505,89 @@ fn falha_prevista_do_smart_aparece_em_vermelho() {
 }
 
 #[test]
+fn baloes_de_afinidade_e_prioridade_desenham_em_varios_tamanhos() {
+    use crate::collect::proc_ctl::{AffinityInfo, Priority, ProcTarget};
+    let targets = vec![
+        ProcTarget {
+            pid: 9120,
+            name: "firefox.exe".into(),
+            create: 100,
+        },
+        ProcTarget {
+            pid: 9121,
+            name: "firefox.exe".into(),
+            create: 200,
+        },
+        ProcTarget {
+            pid: 9122,
+            name: "firefox.exe".into(),
+            create: 300,
+        },
+    ];
+    let mut st = tab_state(view::Tab::Processes);
+    st.modal = view::Modal::Affinity(view::AffinityUi::new(
+        targets.clone(),
+        AffinityInfo {
+            process_mask: 0x00FF,
+            system_mask: 0xFFFF,
+            group_count: 1,
+        },
+        true,
+    ));
+    let out = render(&mut st, 120, 30);
+    assert!(
+        out.contains("CPU affinity · firefox.exe (PID 9120)"),
+        "{out}"
+    );
+    assert!(out.contains("8/16 threads"), "{out}");
+    assert!(out.contains("Process tree (3)"), "{out}");
+    assert!(out.contains("[x] 00") && out.contains("[ ] 15"), "{out}");
+    assert!(matches!(
+        st.hits.modal,
+        Some(view::ModalHit::Affinity { .. })
+    ));
+    insta::assert_snapshot!("balao_afinidade", out);
+
+    // 64 threads em terminal mínimo (60x12) e normal (80x24): nunca entra em pânico nem vaza.
+    st.modal = view::Modal::Affinity(view::AffinityUi::new(
+        targets.clone(),
+        AffinityInfo {
+            process_mask: u64::MAX,
+            system_mask: u64::MAX,
+            group_count: 1,
+        },
+        true,
+    ));
+    for (w, h) in [(60, 12), (80, 24), (120, 30), (160, 48)] {
+        let out = render(&mut st, w, h);
+        assert!(out.contains("64/64 threads"), "{w}x{h}\n{out}");
+    }
+
+    // Prioridade + confirmação Realtime.
+    let mut pri = view::PriorityUi::new(targets, Priority::Normal);
+    st.modal = view::Modal::Priority(pri.clone());
+    let out = render(&mut st, 120, 30);
+    assert!(
+        out.contains("process priority · firefox.exe (PID 9120)"),
+        "{out}"
+    );
+    assert!(out.contains("Normal") && out.contains("(current)"), "{out}");
+    assert!(out.contains("Process tree (3)"), "{out}");
+    assert!(matches!(
+        st.hits.modal,
+        Some(view::ModalHit::Priority { .. })
+    ));
+    insta::assert_snapshot!("balao_prioridade", out);
+
+    pri.selected = 0;
+    pri.confirm_realtime = true;
+    st.modal = view::Modal::Priority(pri);
+    let out = render(&mut st, 80, 24);
+    assert!(out.contains("Realtime can freeze the system"), "{out}");
+    assert!(out.contains("y apply realtime"), "{out}");
+}
+
+#[test]
 fn confirmacao_de_encerrar_processo() {
     let mut st = tab_state(view::Tab::Processes);
     let _ = render(&mut st, 160, 48);
@@ -1836,6 +1974,52 @@ fn pt_br_sem_texto_esquecido() {
             };
             out.push(pt_br(st, 160, 48));
         }
+        // Balões de afinidade (com aviso e árvore) e prioridade (com confirmação Realtime) em pt-BR.
+        let targets = vec![
+            crate::collect::proc_ctl::ProcTarget {
+                pid: 9120,
+                name: "firefox.exe".into(),
+                create: 100,
+            },
+            crate::collect::proc_ctl::ProcTarget {
+                pid: 9121,
+                name: "firefox.exe".into(),
+                create: 200,
+            },
+        ];
+        {
+            let mut st = tab_state(view::Tab::Processes);
+            let mut ui = view::AffinityUi::new(
+                targets.clone(),
+                crate::collect::proc_ctl::AffinityInfo {
+                    process_mask: 0x00FF,
+                    system_mask: 0xFFFF,
+                    group_count: 1,
+                },
+                true,
+            );
+            ui.warn = Some("select at least one CPU thread");
+            st.modal = view::Modal::Affinity(ui);
+            out.push(pt_br(st, 120, 30));
+        }
+        {
+            let mut st = tab_state(view::Tab::Processes);
+            let mut ui = view::PriorityUi::new(targets, crate::collect::proc_ctl::Priority::Normal);
+            st.modal = view::Modal::Priority(ui.clone());
+            out.push(pt_br(st, 120, 30));
+
+            let mut st2 = tab_state(view::Tab::Processes);
+            ui.selected = 0;
+            ui.confirm_realtime = true;
+            st2.modal = view::Modal::Priority(ui);
+            out.push(pt_br(st2, 120, 30));
+        }
+        // Aba Sensores nos modos de gráficos ampliados e só tabela em pt-BR.
+        for mode in [view::SensorsView::GraphsOnly, view::SensorsView::TableOnly] {
+            let mut st = tab_state(view::Tab::Sensors);
+            st.sensors_view = mode;
+            out.push(pt_br(st, 160, 30));
+        }
         for u in [
             view::UpdateUi::Offer("9.0.0".into()),
             view::UpdateUi::Applying("9.0.0".into()),
@@ -1960,6 +2144,7 @@ const SAME_IN_PT_BR: &[&str] = &[
     "Enc",
     "FT, lows",
     "Handles",
+    "Normal",
     "P-state",
     "PCIe",
     "PCIe RX",
@@ -1977,9 +2162,11 @@ const SAME_IN_PT_BR: &[&str] = &[
     "decode",
     "decoder",
     "del",
+    "e, del",
     "encode",
     "encoder",
     "enter",
+    "esc",
     "frametime",
     "gpu",
     "handles",
@@ -1988,11 +2175,14 @@ const SAME_IN_PT_BR: &[&str] = &[
     "link",
     "mem",
     "mouse",
+    "n / esc",
     "proc",
     "real",
     "runtimes",
+    "tab",
     "temp",
     "thr",
+    "threads",
     "virt",
     "vram",
     "zoom",

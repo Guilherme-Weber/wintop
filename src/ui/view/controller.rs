@@ -6,7 +6,8 @@ use ratatui::crossterm::event::{
 };
 
 use super::table::{TableInput, TableOps};
-use super::{Modal, Prefs, RuntimeJob, State, Tab, UpdateUi};
+use super::{ApplyScope, Modal, ModalHit, Prefs, RuntimeJob, SensorsView, State, Tab, UpdateUi};
+use crate::collect::proc_ctl::{Priority, ProcTarget};
 use crate::config::Config;
 use crate::engine::{Engine, STEP_MS, Seen, clamp_interval};
 use crate::ui::theme;
@@ -31,6 +32,27 @@ pub(in crate::ui) enum Effect {
         pid: u32,
         name: String,
         create: u64,
+    },
+    OpenAffinity {
+        targets: Vec<ProcTarget>,
+        protected: Vec<u32>,
+        has_smt: bool,
+    },
+    ApplyAffinity {
+        targets: Vec<ProcTarget>,
+        mask: u64,
+        selected_cpus: u32,
+        total_cpus: u32,
+        protected: Vec<u32>,
+    },
+    OpenPriority {
+        targets: Vec<ProcTarget>,
+        protected: Vec<u32>,
+    },
+    ApplyPriority {
+        targets: Vec<ProcTarget>,
+        priority: Priority,
+        protected: Vec<u32>,
     },
     RunRuntimes(RuntimeJob),
     StartUpdate(String),
@@ -263,6 +285,105 @@ impl State {
                 }
                 return (true, effects);
             }
+            // Balão de afinidade de CPU: setas/hjkl movem no grid, Espaço alterna, atalhos em
+            // lote (a/c/v/e), Tab alterna processo vs árvore, Enter aplica, Esc cancela.
+            Modal::Affinity(ui) => {
+                if ctrl_c {
+                    effects.push(Effect::Quit);
+                    return (true, effects);
+                }
+                let mut dirty = true;
+                match lower(k.code) {
+                    KeyCode::Esc => self.modal = Modal::None,
+                    KeyCode::Left | KeyCode::Char('h') => ui.move_cursor(-1, 0),
+                    KeyCode::Right | KeyCode::Char('l') => ui.move_cursor(1, 0),
+                    KeyCode::Up | KeyCode::Char('k') => ui.move_cursor(0, -1),
+                    KeyCode::Down | KeyCode::Char('j') => ui.move_cursor(0, 1),
+                    KeyCode::Home => ui.cursor = 0,
+                    KeyCode::End => ui.cursor = ui.cpus.len().saturating_sub(1),
+                    KeyCode::Char(' ') => ui.toggle_current(),
+                    KeyCode::Char('a') => ui.select_all(),
+                    KeyCode::Char('c') => ui.clear_all(),
+                    KeyCode::Char('v' | 'i') => ui.invert(),
+                    KeyCode::Char('e') if ui.has_smt => ui.select_even(),
+                    KeyCode::Tab | KeyCode::BackTab => ui.toggle_scope(),
+                    KeyCode::Enter => {
+                        let mask = ui.mask & ui.system_mask;
+                        if mask == 0 {
+                            ui.warn = Some("select at least one CPU thread");
+                        } else {
+                            let targets = ui.active_targets().to_vec();
+                            let selected_cpus = ui.selected_count();
+                            let total_cpus = ui.total_count();
+                            let protected = self.anticheat_pids();
+                            self.modal = Modal::None;
+                            effects.push(Effect::ApplyAffinity {
+                                targets,
+                                mask,
+                                selected_cpus,
+                                total_cpus,
+                                protected,
+                            });
+                        }
+                    }
+                    _ => dirty = false,
+                }
+                return (dirty, effects);
+            }
+            // Balão de prioridade: ↑↓/jk escolhem o nível, Tab alterna processo vs árvore,
+            // Enter aplica (Realtime exige confirmação extra com `y`), Esc cancela.
+            Modal::Priority(ui) => {
+                if ctrl_c {
+                    effects.push(Effect::Quit);
+                    return (true, effects);
+                }
+                if ui.confirm_realtime {
+                    if lower(k.code) == KeyCode::Char('y') {
+                        let targets = ui.active_targets().to_vec();
+                        let priority = ui.chosen();
+                        let protected = self.anticheat_pids();
+                        self.modal = Modal::None;
+                        effects.push(Effect::ApplyPriority {
+                            targets,
+                            priority,
+                            protected,
+                        });
+                    } else {
+                        ui.confirm_realtime = false;
+                    }
+                    return (true, effects);
+                }
+                let mut dirty = true;
+                match lower(k.code) {
+                    KeyCode::Esc => self.modal = Modal::None,
+                    KeyCode::Up | KeyCode::Char('k') => {
+                        ui.selected = ui.selected.saturating_sub(1);
+                    }
+                    KeyCode::Down | KeyCode::Char('j') => {
+                        ui.selected = (ui.selected + 1).min(Priority::ALL.len() - 1);
+                    }
+                    KeyCode::Home => ui.selected = 0,
+                    KeyCode::End => ui.selected = Priority::ALL.len() - 1,
+                    KeyCode::Tab | KeyCode::BackTab => ui.toggle_scope(),
+                    KeyCode::Enter => {
+                        let priority = ui.chosen();
+                        if priority == Priority::Realtime {
+                            ui.confirm_realtime = true;
+                        } else {
+                            let targets = ui.active_targets().to_vec();
+                            let protected = self.anticheat_pids();
+                            self.modal = Modal::None;
+                            effects.push(Effect::ApplyPriority {
+                                targets,
+                                priority,
+                                protected,
+                            });
+                        }
+                    }
+                    _ => dirty = false,
+                }
+                return (dirty, effects);
+            }
             // Ajuda aberta: setas/PgUp/PgDn/Home/End rolam; qualquer outra tecla fecha (Ctrl+C sai).
             Modal::Help { offset, max } => {
                 if ctrl_c {
@@ -299,12 +420,19 @@ impl State {
                     dirty = false;
                 }
             }
-            // Uma caixa ampliada: Esc volta ao normal.
+            // Uma caixa ampliada (Geral) ou modo de visão dos Sensores: Esc volta ao normal.
             KeyCode::Esc if self.zoom().is_some() && self.tab == Tab::Overview => {
                 self.set_zoom(None);
             }
+            KeyCode::Esc if self.tab == Tab::Sensors && self.sensors_view != SensorsView::Split => {
+                self.sensors_view = SensorsView::Split;
+                self.sensors = super::state::SensorScroll::default();
+            }
             KeyCode::Char('z') if self.tab == Tab::Overview => {
                 self.cycle_zoom();
+            }
+            KeyCode::Char('z') if self.tab == Tab::Sensors => {
+                self.cycle_sensors_view();
             }
             KeyCode::Char('f') if self.tab == Tab::Overview => {
                 self.toggle_game();
@@ -419,6 +547,27 @@ impl State {
         }
         match code {
             KeyCode::Char('e') if self.tab == Tab::Processes => self.proc_tree = !self.proc_tree,
+            KeyCode::Char('a') if self.tab == Tab::Processes => {
+                if let Some(targets) = self.selected_proc_tree() {
+                    effects.push(Effect::OpenAffinity {
+                        targets,
+                        protected: self.anticheat_pids(),
+                        has_smt: self.cpu_has_smt(),
+                    });
+                } else {
+                    return false;
+                }
+            }
+            KeyCode::Char('n') if self.tab == Tab::Processes => {
+                if let Some(targets) = self.selected_proc_tree() {
+                    effects.push(Effect::OpenPriority {
+                        targets,
+                        protected: self.anticheat_pids(),
+                    });
+                } else {
+                    return false;
+                }
+            }
             // O filtro (nome ou PID) vale para as listas das duas abas.
             KeyCode::Char('/') if matches!(self.tab, Tab::Processes | Tab::Gpu) => {
                 self.modal = Modal::Filter;
@@ -453,6 +602,61 @@ impl State {
                 _ => false,
             };
             return (moved, Vec::new());
+        }
+        if let Modal::Affinity(ui) = &mut self.modal {
+            if matches!(m.kind, MouseEventKind::Down(MouseButton::Left))
+                && let Some(ModalHit::Affinity {
+                    scope_single,
+                    scope_tree,
+                    cells,
+                }) = &self.hits.modal
+            {
+                let in_rect = |r: ratatui::layout::Rect| {
+                    (r.x..r.x + r.width).contains(&m.column)
+                        && (r.y..r.y + r.height).contains(&m.row)
+                };
+                if scope_single.is_some_and(in_rect) {
+                    ui.scope = ApplyScope::Single;
+                    return (true, Vec::new());
+                }
+                if scope_tree.is_some_and(in_rect) && ui.targets.len() > 1 {
+                    ui.scope = ApplyScope::Tree;
+                    return (true, Vec::new());
+                }
+                if let Some(&(_, idx)) = cells.iter().find(|(r, _)| in_rect(*r)) {
+                    ui.toggle_idx(idx);
+                    return (true, Vec::new());
+                }
+            }
+            return (false, Vec::new());
+        }
+        if let Modal::Priority(ui) = &mut self.modal {
+            if matches!(m.kind, MouseEventKind::Down(MouseButton::Left))
+                && !ui.confirm_realtime
+                && let Some(ModalHit::Priority {
+                    scope_single,
+                    scope_tree,
+                    rows,
+                }) = &self.hits.modal
+            {
+                let in_rect = |r: ratatui::layout::Rect| {
+                    (r.x..r.x + r.width).contains(&m.column)
+                        && (r.y..r.y + r.height).contains(&m.row)
+                };
+                if scope_single.is_some_and(in_rect) {
+                    ui.scope = ApplyScope::Single;
+                    return (true, Vec::new());
+                }
+                if scope_tree.is_some_and(in_rect) && ui.targets.len() > 1 {
+                    ui.scope = ApplyScope::Tree;
+                    return (true, Vec::new());
+                }
+                if let Some(&(_, idx)) = rows.iter().find(|(r, _)| in_rect(*r)) {
+                    ui.selected = idx;
+                    return (true, Vec::new());
+                }
+            }
+            return (false, Vec::new());
         }
         if !matches!(self.modal, Modal::None) {
             return (false, Vec::new());

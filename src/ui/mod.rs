@@ -253,6 +253,60 @@ impl LoopRuntime<'_> {
                 };
                 st.show_toast(msg, err, Instant::now());
             }
+            Effect::OpenAffinity {
+                targets,
+                protected,
+                has_smt,
+            } => {
+                if let Some(root) = targets.first() {
+                    match crate::collect::proc_ctl::read_affinity(root, &protected) {
+                        Ok(info) => {
+                            st.modal = view::Modal::Affinity(view::AffinityUi::new(
+                                targets, info, has_smt,
+                            ));
+                        }
+                        Err(e) => st.show_toast(e, true, Instant::now()),
+                    }
+                }
+            }
+            Effect::ApplyAffinity {
+                targets,
+                mask,
+                selected_cpus,
+                total_cpus,
+                protected,
+            } => {
+                let outcome = crate::collect::proc_ctl::apply_affinity(&targets, mask, &protected);
+                let single = (targets.len() == 1)
+                    .then(|| targets.first().map(|t| (t.name.as_str(), t.pid)))
+                    .flatten();
+                let detail = format!("{selected_cpus}/{total_cpus} threads");
+                let (msg, err) = outcome.toast("affinity updated", &detail, single);
+                st.show_toast(msg, err, Instant::now());
+            }
+            Effect::OpenPriority { targets, protected } => {
+                if let Some(root) = targets.first() {
+                    match crate::collect::proc_ctl::read_priority(root, &protected) {
+                        Ok(cur) => {
+                            st.modal = view::Modal::Priority(view::PriorityUi::new(targets, cur));
+                        }
+                        Err(e) => st.show_toast(e, true, Instant::now()),
+                    }
+                }
+            }
+            Effect::ApplyPriority {
+                targets,
+                priority,
+                protected,
+            } => {
+                let outcome =
+                    crate::collect::proc_ctl::apply_priority(&targets, priority, &protected);
+                let single = (targets.len() == 1)
+                    .then(|| targets.first().map(|t| (t.name.as_str(), t.pid)))
+                    .flatten();
+                let (msg, err) = outcome.toast("priority updated", priority.label(), single);
+                st.show_toast(msg, err, Instant::now());
+            }
             Effect::RunRuntimes(job) => {
                 let (pid, name) = (job.pid, job.name.clone());
                 let tx = self.jobs_tx.clone();
@@ -818,5 +872,131 @@ mod controller_tests {
             }
         )));
         theme::set(prev);
+    }
+
+    #[test]
+    fn balao_afinidade_e_prioridade_teclado_e_mouse() {
+        use crate::collect::proc_ctl::{AffinityInfo, Priority, ProcTarget};
+        let mut st = view::State::new(1000);
+        st.set_tab(view::Tab::Processes);
+        st.procs = Some(Ok(vec![
+            crate::model::Proc {
+                pid: 100,
+                parent: 4,
+                name: "app.exe".into(),
+                create: 10,
+                cpu: 12.0,
+                mem: 1024,
+                commit: 2048,
+                threads: 4,
+                handles: 20,
+                io_read: 0.0,
+                io_write: 0.0,
+            },
+            crate::model::Proc {
+                pid: 200,
+                parent: 100,
+                name: "worker.exe".into(),
+                create: 20,
+                cpu: 2.0,
+                mem: 512,
+                commit: 1024,
+                threads: 2,
+                handles: 10,
+                io_read: 0.0,
+                io_write: 0.0,
+            },
+        ]));
+
+        // `a` emite OpenAffinity com o processo + descendente.
+        let (dirty, eff) = st.on_key(key(KeyCode::Char('a')), &[], false);
+        assert!(dirty);
+        assert!(matches!(
+            eff.as_slice(),
+            [Effect::OpenAffinity { targets, .. }] if targets.len() == 2 && targets[0].pid == 100 && targets[1].pid == 200
+        ));
+
+        // Abre o modal de afinidade (16 threads, SMT ativo).
+        let targets = vec![
+            ProcTarget {
+                pid: 100,
+                name: "app.exe".into(),
+                create: 10,
+            },
+            ProcTarget {
+                pid: 200,
+                name: "worker.exe".into(),
+                create: 20,
+            },
+        ];
+        st.modal = view::Modal::Affinity(view::AffinityUi::new(
+            targets.clone(),
+            AffinityInfo {
+                process_mask: 0xFFFF,
+                system_mask: 0xFFFF,
+                group_count: 1,
+            },
+            true,
+        ));
+        // `c` limpa tudo; `Enter` com máscara 0 mostra aviso e não fecha.
+        let (_, eff) = st.on_key(key(KeyCode::Char('c')), &[], false);
+        assert!(eff.is_empty());
+        let (_, eff) = st.on_key(key(KeyCode::Enter), &[], false);
+        assert!(eff.is_empty());
+        assert!(matches!(
+            &st.modal,
+            view::Modal::Affinity(ui) if ui.warn.is_some()
+        ));
+        // `e` seleciona threads pares (núcleos físicos), `Space` desmarca a 0, `Tab` muda para árvore.
+        let _ = st.on_key(key(KeyCode::Char('e')), &[], false);
+        let _ = st.on_key(key(KeyCode::Char(' ')), &[], false);
+        let _ = st.on_key(key(KeyCode::Tab), &[], false);
+        let (_, eff) = st.on_key(key(KeyCode::Enter), &[], false);
+        assert_eq!(st.modal, view::Modal::None);
+        assert!(matches!(
+            eff.as_slice(),
+            [Effect::ApplyAffinity {
+                targets,
+                mask,
+                selected_cpus: 7,
+                total_cpus: 16,
+                ..
+            }] if targets.len() == 2 && *mask == 0x5554
+        ));
+
+        // `n` emite OpenPriority; Realtime pede confirmação extra com `y`.
+        let (_, eff) = st.on_key(key(KeyCode::Char('n')), &[], false);
+        assert!(matches!(
+            eff.as_slice(),
+            [Effect::OpenPriority { targets, .. }] if targets.len() == 2
+        ));
+        st.modal = view::Modal::Priority(view::PriorityUi::new(targets, Priority::Normal));
+        // `Home` vai para Realtime (índice 0); 1º Enter pede confirmação; `n` cancela confirmação;
+        // 2º Enter + `y` aplica à árvore (`Tab`).
+        let _ = st.on_key(key(KeyCode::Home), &[], false);
+        let _ = st.on_key(key(KeyCode::Tab), &[], false);
+        let (_, eff) = st.on_key(key(KeyCode::Enter), &[], false);
+        assert!(eff.is_empty());
+        assert!(matches!(
+            &st.modal,
+            view::Modal::Priority(ui) if ui.confirm_realtime
+        ));
+        let (_, eff) = st.on_key(key(KeyCode::Char('n')), &[], false);
+        assert!(eff.is_empty());
+        assert!(matches!(
+            &st.modal,
+            view::Modal::Priority(ui) if !ui.confirm_realtime
+        ));
+        let _ = st.on_key(key(KeyCode::Enter), &[], false);
+        let (_, eff) = st.on_key(key(KeyCode::Char('y')), &[], false);
+        assert_eq!(st.modal, view::Modal::None);
+        assert!(matches!(
+            eff.as_slice(),
+            [Effect::ApplyPriority {
+                targets,
+                priority: Priority::Realtime,
+                ..
+            }] if targets.len() == 2
+        ));
     }
 }

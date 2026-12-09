@@ -7,12 +7,17 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
+use super::state::{SensorsView, TEMP_HISTORY, TEMP_STEP_MS};
 use super::table::{Col, cell, col, dim, fit, flex, header, note, row};
-use super::{State, boxed, label, metric_styled, missing, put, temp_color, text as text_span};
+use super::{
+    State, boxed, label, line, metric_styled, missing, put, temp_color, text as text_span,
+    v_divider,
+};
 use crate::fmt::num;
 use crate::i18n::tr;
 use crate::model::{Metric, Missing};
 use crate::ui::theme::th;
+use crate::ui::widgets::{Graph, GraphColor};
 use crate::win::printable;
 
 pub(in crate::ui) enum SensorValue {
@@ -74,6 +79,8 @@ pub(in crate::ui) struct SensorRow {
 pub(in crate::ui) struct Reading<'a> {
     pub id: Option<SensorId>,
     pub now: Option<f64>,
+    /// Limite térmico (°C) quando a leitura é uma temperatura medida (alimenta o gráfico over time).
+    pub temp_limit: Option<f64>,
     pub row: &'a dyn Fn() -> SensorRow,
 }
 
@@ -108,6 +115,7 @@ fn sensor_with_tail(
     out(Reading {
         id: Some(id),
         now,
+        temp_limit: limit,
         row: &move || SensorRow {
             group: group(),
             name: name(),
@@ -123,6 +131,7 @@ fn text(out: Out<'_>, group: &dyn Fn() -> String, name: &str, m: &dyn Fn() -> Me
     out(Reading {
         id: None,
         now: None,
+        temp_limit: None,
         row: &|| SensorRow {
             group: group(),
             name: name.into(),
@@ -145,6 +154,7 @@ fn failed_num(
     out(Reading {
         id: None,
         now: None,
+        temp_limit: None,
         row: &|| SensorRow {
             group: group(),
             name: name.into(),
@@ -406,6 +416,7 @@ fn gpu(st: &State, g: &crate::model::Gpu, out: Out<'_>) {
     out(Reading {
         id: None,
         now: None,
+        temp_limit: None,
         row: &move || SensorRow {
             group: grp(),
             name: "Throttle".into(),
@@ -517,9 +528,362 @@ const SENSOR_COLS: [Col; 4] = [
     col("Max", 11, true, 1),
 ];
 
+/// Temperatura coletada para o painel de gráficos over-time da aba Sensores.
+struct TempCard {
+    id: SensorId,
+    title: String,
+    /// Rótulo curto sem modelo de disco (usado quando o nome completo não cabe sem cortar).
+    short_title: String,
+    now: Option<f64>,
+    state_text: Option<String>,
+    dec: usize,
+    limit: f64,
+}
+
+fn temp_cards(rows: &[SensorRow], st: &State) -> Vec<TempCard> {
+    let mut out = Vec::new();
+    for r in rows {
+        let Some(id) = r.id else {
+            continue;
+        };
+        let SensorValue::Num(m, _, dec, Some(limit)) = &r.value else {
+            continue;
+        };
+        let has_hist = st
+            .temp_series(id)
+            .is_some_and(super::state::TempSeries::has_finite);
+        let (now, state_text) = match m {
+            Ok(v) => (Some(*v), None),
+            Err(Missing::Neutral(s)) if has_hist => (None, Some(tr(s).into_owned())),
+            Err(_) if has_hist => (None, Some(tr("! failed").into_owned())),
+            Err(_) => continue,
+        };
+        let (title, short_title) = if r.group == "CPU" {
+            let t = format!("CPU {}", printable(&tr(&r.name)));
+            (t.clone(), t)
+        } else if r.group.starts_with("GPU ") {
+            (r.group.clone(), r.group.clone())
+        } else {
+            let short = printable(&tr(&r.name));
+            let mut full = short.clone();
+            if let Some(tail) = &r.raw_tail {
+                full.push_str(&printable(tail));
+            }
+            (full, short)
+        };
+        out.push(TempCard {
+            id,
+            title,
+            short_title,
+            now,
+            state_text,
+            dec: *dec,
+            limit: *limit,
+        });
+    }
+    out
+}
+
+fn format_span(secs: u64) -> String {
+    if secs >= 3600 {
+        format!("{}h", secs / 3600)
+    } else if secs >= 60 {
+        let m = secs / 60;
+        let s = secs % 60;
+        if s == 0 {
+            format!("{m}m")
+        } else {
+            format!("{m}m{s:02}s")
+        }
+    } else {
+        format!("{secs}s")
+    }
+}
+
+fn temp_grid_cols(count: usize, inner_w: u16) -> usize {
+    const MIN_CELL_W: u16 = 28;
+    let max_cols = usize::from((inner_w + 1) / (MIN_CELL_W + 1)).clamp(1, 4);
+    if count <= max_cols {
+        return count.max(1);
+    }
+    if count <= 6 && max_cols >= 3 {
+        return 3;
+    }
+    if count <= 8 && max_cols >= 4 {
+        return 4;
+    }
+    max_cols
+}
+
+fn draw_temp_graphs(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    cards: &[TempCard],
+    st: &mut State,
+    full_screen: bool,
+) {
+    let step_s = TEMP_STEP_MS / 1000;
+    let max_span = format_span(TEMP_HISTORY as u64 * step_s);
+    let span_s = st.temp_span_secs();
+    let span_part = if span_s > 0 {
+        format!("{} / {max_span}", format_span(span_s))
+    } else {
+        format!("max {max_span}")
+    };
+    let zoom_hint = if full_screen {
+        "z table · esc back"
+    } else {
+        "z zoom"
+    };
+    let right = format!("{step_s}s/pt · {span_part} · {zoom_hint}");
+    let block = boxed("temperatures", &right);
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+
+    if cards.is_empty() || inner.width < 12 || inner.height < 2 {
+        note(
+            frame,
+            inner,
+            Span::styled(
+                tr("waiting for the first reading").into_owned(),
+                Style::new().fg(th().neutral),
+            ),
+        );
+        if full_screen {
+            st.sensors.record(0);
+        }
+        return;
+    }
+
+    let ncols = temp_grid_cols(cards.len(), inner.width);
+    let total_rows = cards.len().div_ceil(ncols);
+
+    // Cada linha de gráficos precisa de pelo menos 3 linhas (1 título + 2 de gráfico), ou 2 em
+    // terminais muito baixos. Entre duas linhas de gráficos entra 1 linha divisória horizontal.
+    let min_card_h: u16 = if inner.height >= 4 { 3 } else { 2 };
+    let max_vis_rows =
+        usize::from((inner.height.saturating_add(1)) / (min_card_h + 1)).clamp(1, total_rows);
+
+    let (row_offset, vis_rows) = if full_screen {
+        let off = st.sensors.clamp(total_rows);
+        let vis = max_vis_rows.min(total_rows.saturating_sub(off)).max(1);
+        let beyond = total_rows.saturating_sub(off + vis);
+        st.sensors.record(beyond);
+        (off, vis)
+    } else {
+        (0, max_vis_rows)
+    };
+
+    let sep_rows = vis_rows.saturating_sub(1) as u16;
+    let usable_h = inner.height.saturating_sub(sep_rows);
+    let base_h = (usable_h / vis_rows as u16).max(2);
+    let extra_h = usize::from(usable_h % vis_rows as u16);
+
+    let sep_cols = ncols.saturating_sub(1) as u16;
+    let usable_w = inner.width.saturating_sub(sep_cols);
+    let base_w = (usable_w / ncols as u16).max(1);
+    let extra_w = usize::from(usable_w % ncols as u16);
+
+    let mut cur_y = inner.y;
+    for vr in 0..vis_rows {
+        let row_idx = row_offset + vr;
+        let ch = base_h + u16::from(vr < extra_h);
+        if cur_y >= inner.bottom() {
+            break;
+        }
+        let ch = ch.min(inner.bottom().saturating_sub(cur_y));
+        let mut cur_x = inner.x;
+        for c in 0..ncols {
+            let cw = base_w + u16::from(c < extra_w);
+            if c > 0 {
+                v_divider(frame, cur_x, cur_y, ch, inner);
+                cur_x = cur_x.saturating_add(1);
+            }
+            if let Some(card) = cards.get(row_idx * ncols + c) {
+                let cell_rect = Rect::new(cur_x, cur_y, cw, ch).intersection(inner);
+                draw_temp_card(frame, cell_rect, card, st);
+            }
+            cur_x = cur_x.saturating_add(cw);
+        }
+        cur_y = cur_y.saturating_add(ch);
+        if vr + 1 < vis_rows && cur_y < inner.bottom() {
+            // Divisor horizontal entre fileiras de gráficos, com cruzamento `┼` nas colunas.
+            let fg = th().border;
+            let buf = frame.buffer_mut();
+            let mut sep_x = inner.x;
+            for c in 0..ncols {
+                let cw = base_w + u16::from(c < extra_w);
+                if c > 0 {
+                    if let Some(cell) = buf.cell_mut((sep_x, cur_y)) {
+                        cell.set_symbol("┼").set_fg(fg);
+                    }
+                    sep_x = sep_x.saturating_add(1);
+                }
+                for dx in 0..cw {
+                    if let Some(cell) = buf.cell_mut((sep_x + dx, cur_y)) {
+                        cell.set_symbol("─").set_fg(fg);
+                    }
+                }
+                sep_x = sep_x.saturating_add(cw);
+            }
+            cur_y = cur_y.saturating_add(1);
+        }
+    }
+
+    // Se no modo dividido sobraram temperaturas fora da grade, indica discretamente na borda
+    // inferior (ou o usuário aperta `z` para ver todos em tela cheia).
+    let shown = vis_rows * ncols;
+    if !full_screen && cards.len() > shown && area.height >= 2 {
+        let hidden = cards.len() - shown;
+        let msg = format!(" +{hidden} {} (z) ", tr("more"));
+        let w = Span::raw(msg.as_str()).width() as u16;
+        if w + 4 < area.width {
+            let x = area.right().saturating_sub(w + 2);
+            let y = area.bottom().saturating_sub(1);
+            line(
+                frame,
+                vec![Span::styled(msg, Style::new().fg(th().label))],
+                x,
+                y,
+                w,
+                area,
+            );
+        }
+    }
+}
+
+fn draw_temp_card(frame: &mut Frame<'_>, area: Rect, card: &TempCard, st: &State) {
+    if area.width < 8 || area.height < 2 {
+        return;
+    }
+    // Linha de cabeçalho: título à esquerda, leitura atual + (min–max) à direita.
+    let val_span = match (card.now, &card.state_text) {
+        (Some(v), _) => Span::styled(
+            format!("{} °C", num(v, card.dec)),
+            Style::new()
+                .fg(temp_color(v, card.limit))
+                .add_modifier(Modifier::BOLD),
+        ),
+        (None, Some(s)) => Span::styled(s.clone(), Style::new().fg(th().neutral)),
+        (None, None) => Span::styled("-", Style::new().fg(th().neutral)),
+    };
+    let range_span = st.session_sensor(card.id).map(|(lo, hi)| {
+        Span::styled(
+            format!(" ({}–{})", num(lo, 0), num(hi, 0)),
+            Style::new().fg(th().label),
+        )
+    });
+
+    let avail_w = usize::from(area.width.saturating_sub(2));
+    let val_w = val_span.width();
+    let range_w = range_span.as_ref().map_or(0, Span::width);
+    let show_range = range_span.is_some() && val_w + range_w + 10 <= avail_w;
+    let right_w = val_w + if show_range { range_w } else { 0 };
+    let title_room = avail_w.saturating_sub(right_w + 1);
+    let chosen = if Span::raw(card.title.as_str()).width() <= title_room {
+        card.title.as_str()
+    } else {
+        card.short_title.as_str()
+    };
+    let mut title_txt = String::new();
+    let mut tw = 0usize;
+    for ch in chosen.chars() {
+        let cw = Span::raw(ch.to_string()).width();
+        if tw + cw > title_room {
+            break;
+        }
+        title_txt.push(ch);
+        tw += cw;
+    }
+    if tw < title_room {
+        title_txt.push_str(&" ".repeat(title_room - tw));
+    }
+    let mut header_spans = vec![
+        Span::raw(" "),
+        Span::styled(title_txt, Style::new().fg(th().title)),
+        Span::raw(" "),
+        val_span,
+    ];
+    if show_range && let Some(rs) = range_span {
+        header_spans.push(rs);
+    }
+    line(frame, header_spans, area.x, area.y, area.width, area);
+
+    // Área do gráfico + rótulo de escala à direita (`90°` no topo, `20°` na base).
+    let graph_y = area.y + 1;
+    let graph_h = area.height.saturating_sub(1);
+    if graph_h == 0 {
+        return;
+    }
+    let scale_w: u16 = if area.width >= 16 { 4 } else { 0 };
+    let graph_w = area.width.saturating_sub(2 + scale_w);
+    if graph_w > 0 {
+        let g_rect = Rect::new(area.x + 1, graph_y, graph_w, graph_h).intersection(area);
+        let max_pts = usize::from(g_rect.width) * 2;
+        let samples = st
+            .temp_series(card.id)
+            .map_or_default(|s| s.sample_normalized(card.limit, max_pts));
+        let color = if g_rect.height >= 2 {
+            GraphColor::Height
+        } else {
+            GraphColor::Value
+        };
+        frame.render_widget(Graph::new(&samples, color).with_baseline(th().dim), g_rect);
+    }
+    if scale_w > 0 {
+        let sx = area.x + 1 + graph_w;
+        let hi_lbl = Span::styled(
+            format!("{:>3}°", card.limit.round() as i32),
+            Style::new().fg(th().label),
+        );
+        line(frame, vec![hi_lbl], sx, graph_y, scale_w, area);
+        if graph_h >= 2 {
+            let lo_lbl = Span::styled(" 20°", Style::new().fg(th().label));
+            line(
+                frame,
+                vec![lo_lbl],
+                sx,
+                graph_y + graph_h - 1,
+                scale_w,
+                area,
+            );
+        }
+    }
+}
+
 pub(super) fn draw_sensors(frame: &mut Frame<'_>, area: Rect, st: &mut State) {
-    // Rolagem (↑↓, PgUp/PgDn, rodinha) só quando nem com colunas tudo cabe.
     let all = sensor_rows(st);
+    let cards = temp_cards(&all, st);
+    match st.sensors_view {
+        SensorsView::GraphsOnly => {
+            draw_temp_graphs(frame, area, &cards, st, true);
+        }
+        SensorsView::TableOnly => {
+            draw_sensor_table(frame, area, all, st);
+        }
+        SensorsView::Split => {
+            if cards.is_empty() || area.height < 22 {
+                draw_sensor_table(frame, area, all, st);
+                return;
+            }
+            let ncols = temp_grid_cols(cards.len(), area.width.saturating_sub(2));
+            let grows = cards.len().div_ceil(ncols);
+            // Altura do painel de temperaturas: compacta (3 linhas por cartão + divisores + bordas),
+            // limitada a ~40% da aba para preservar espaço para a tabela de sensores.
+            let ideal_h = (grows as u16) * 3 + (grows.saturating_sub(1) as u16) + 2;
+            let max_h = (area.height * 40 / 100).max(6);
+            let graphs_h = ideal_h.min(max_h).min(area.height.saturating_sub(10));
+            let table_h = area.height.saturating_sub(graphs_h);
+            let table_area = Rect::new(area.x, area.y, area.width, table_h);
+            let graphs_area = Rect::new(area.x, area.y + table_h, area.width, graphs_h);
+            draw_sensor_table(frame, table_area, all, st);
+            draw_temp_graphs(frame, graphs_area, &cards, st, false);
+        }
+    }
+}
+
+fn draw_sensor_table(frame: &mut Frame<'_>, area: Rect, all: Vec<SensorRow>, st: &mut State) {
+    // Rolagem (↑↓, PgUp/PgDn, rodinha) só quando nem com colunas tudo cabe.
     let offset = st.sensors.clamp(all.len());
     let rows: Vec<SensorRow> = all.into_iter().skip(offset).collect();
     let title = if offset > 0 {

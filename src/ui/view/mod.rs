@@ -27,6 +27,7 @@ mod game;
 mod gpu;
 pub(super) mod gpu_tab;
 mod net;
+mod proc_modals;
 pub(super) mod procs_tab;
 pub(super) mod sensors_tab;
 mod state;
@@ -46,7 +47,8 @@ use net::draw_net;
 pub use procs_tab::ProcSort;
 use state::MinMax;
 pub use state::{
-    Hits, ListHit, Modal, Prefs, RuntimeJob, RuntimeStatus, State, Tab, UpdateUi, Zoom,
+    AffinityUi, ApplyScope, Hits, ListHit, Modal, ModalHit, Prefs, PriorityUi, RuntimeJob,
+    RuntimeStatus, SensorsView, State, Tab, UpdateUi, Zoom,
 };
 #[cfg(test)]
 pub use state::{SensorScroll, TOAST_FOR, Toast};
@@ -462,12 +464,24 @@ pub fn draw(frame: &mut Frame<'_>, st: &mut State) {
         Tab::Gpu => gpu_tab::draw_gpu_tab(frame, body, st),
         Tab::Sensors => sensors_tab::draw_sensors(frame, body, st),
     }
-    match &mut st.modal {
-        Modal::None | Modal::Filter => {}
-        Modal::Help { offset, max } => draw_help(frame, body, offset, max),
-        Modal::Update(u) => draw_update(frame, body, u),
-        Modal::ConfirmEnd { pid, name, .. } => draw_confirm_end(frame, body, *pid, name),
-    }
+    let modal_hit = match &mut st.modal {
+        Modal::None | Modal::Filter => None,
+        Modal::Help { offset, max } => {
+            draw_help(frame, body, offset, max);
+            None
+        }
+        Modal::Update(u) => {
+            draw_update(frame, body, u);
+            None
+        }
+        Modal::ConfirmEnd { pid, name, .. } => {
+            draw_confirm_end(frame, body, *pid, name);
+            None
+        }
+        Modal::Affinity(ui) => proc_modals::draw_affinity(frame, body, ui),
+        Modal::Priority(ui) => proc_modals::draw_priority(frame, body, ui),
+    };
+    st.hits.modal = modal_hit;
 }
 
 fn draw_update(frame: &mut Frame<'_>, area: Rect, u: &UpdateUi) {
@@ -561,7 +575,7 @@ const HELP: &[(&str, &str)] = &[
     ("p, space", "pause the screen (collection keeps running)"),
     (
         "z",
-        "Overview: enlarge one box to the whole tab (z next, esc back)",
+        "Overview/Sensors: zoom box or temperature graphs (esc back)",
     ),
     (
         "f",
@@ -582,10 +596,13 @@ const HELP: &[(&str, &str)] = &[
         "GPU tab: GPU runtimes of the selected process (on demand)",
     ),
     (
-        "del",
-        "Processes tab: end the selected process (asks to confirm)",
+        "e, del",
+        "Processes tab: process tree / end selected process (confirms)",
     ),
-    ("e", "Processes tab: tree of parent and child processes"),
+    (
+        "a, n",
+        "Processes tab: CPU affinity grid / priority (process or tree)",
+    ),
     (
         "mouse",
         "click tabs/rows/headers; Shift+drag to select text",
@@ -934,11 +951,17 @@ fn draw_footer(frame: &mut Frame<'_>, area: Rect, st: &State) {
         overview.push(("d", fold));
     }
     overview.push(("t", " theme  "));
-    let sensors: Vec<(&str, &str)> = if st.sensors.overflow || st.sensors.offset > 0 {
-        vec![("↑↓", " scroll  "), ("r", " reset min/max  ")]
-    } else {
-        vec![("r", " reset min/max  ")]
+    let sensors_zoom = match st.sensors_view {
+        SensorsView::Split => " graphs  ",
+        SensorsView::GraphsOnly => " table  ",
+        SensorsView::TableOnly => " split  ",
     };
+    let mut sensors: Vec<(&str, &str)> = Vec::new();
+    if st.sensors.overflow || st.sensors.offset > 0 {
+        sensors.push(("↑↓", " scroll  "));
+    }
+    sensors.push(("z", sensors_zoom));
+    sensors.push(("r", " reset min/max  "));
     let pairs: &[(&str, &str)] = match st.tab {
         Tab::Overview => &overview,
         Tab::Processes | Tab::Gpu if filtering => &[
@@ -953,6 +976,8 @@ fn draw_footer(frame: &mut Frame<'_>, area: Rect, st: &State) {
             ("/", " filter  "),
             ("esc", " clear filter  "),
             ("e", " tree  "),
+            ("a", " affinity  "),
+            ("n", " priority  "),
             ("del", " end process  "),
         ],
         Tab::Processes => &[
@@ -961,6 +986,8 @@ fn draw_footer(frame: &mut Frame<'_>, area: Rect, st: &State) {
             ("i", " invert  "),
             ("/", " filter  "),
             ("e", " tree  "),
+            ("a", " affinity  "),
+            ("n", " priority  "),
             ("del", " end process  "),
         ],
         Tab::Gpu if !st.filter.is_empty() => &[

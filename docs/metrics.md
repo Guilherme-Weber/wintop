@@ -141,10 +141,11 @@ RTSS identifies the foreground 3D game and provides API, resolution, and GPU fra
 | Metric | Source | Elev. | Neutral state | Verification |
 | --- | --- | --- | --- | --- |
 | PID, name, parent tree, CPU %, private working set, private commit, threads, handles, disk read/write B/s | `NtQuerySystemInformation(SystemProcessInformation)` (single call, opens no process handles; slow thread, only active when **Processes** or **GPU** tab is visible) | | `waiting for the first collection` | Verified (`carga_conhecida`, `memoria_conhecida`, `escrita_conhecida`) |
+| CPU affinity & priority (on demand, keys `a` / `n`, single process or full subtree) | `OpenProcess` (`PROCESS_QUERY_LIMITED_INFORMATION` / `PROCESS_SET_INFORMATION`), `GetProcessAffinityMask` / `SetProcessAffinityMask`, `GetPriorityClass` / `SetPriorityClass`; never opens critical system processes, active game, or RTSS-hooked PIDs | | `protected`, `skipped: 3D app hooked by RTSS (anticheat safety)` | Verified (`roundtrip_afinidade_e_prioridade_em_processo_filho`) |
 
 ## Sensors (Sensors tab)
 
-Aggregates physical sensor metrics already collected by the fast and slow threads into a multi-column `Value / Min / Max` session table (`r` resets): CPU (Tctl, CCDs or Intel Package + all cores, package power, clock), every GPU (temperature, slowdown limit, power and limit, all four clocks, all fans in % and RPM, P-state, throttling, PCIe link and TX/RX, driver, VBIOS), and every disk's temperature and SMART status.
+Aggregates physical sensor metrics already collected by the fast and slow threads into a multi-column `Value / Min / Max` session table (`r` resets): CPU (Tctl, CCDs or Intel Package + all cores, package power, clock), every GPU (temperature, slowdown limit, power and limit, all four clocks, all fans in % and RPM, P-state, throttling, PCIe link and TX/RX, driver, VBIOS), and every disk's temperature and SMART status. Also renders a `temperatures` panel with long-term over-time graphs for all measured temperatures (5 s buckets preserving peaks, up to 1 h of history with max-pooling; `z` cycles Split / Graphs / Table, `Esc` returns to Split).
 
 ## Power / Battery (laptops)
 

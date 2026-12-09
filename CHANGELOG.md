@@ -6,6 +6,28 @@ Todas as mudanças relevantes do projeto. Formato baseado em
 
 ## [Não lançado]
 
+### Adicionado
+
+- Aba **Sensores**: painel `temperatures` com gráficos temporais (*over time*) para **todas as
+  temperaturas medidas** (CPU Tctl/Package, CCDs/Cores, todas as GPUs e todos os discos), com
+  amostragem de baixa frequência (baldes de 5 s preservando o pico máximo de cada intervalo, até
+  1 hora de histórico contínuo com *max-pooling* automático para não perder picos passados). A
+  tecla `z` alterna entre visão dividida, gráficos em tela cheia e só tabela (`Esc` volta ao
+  padrão; `r` zera o histórico junto com mín/máx).
+- Aba **Processos**: balão interativo de **afinidade de CPU** (tecla `a`) com grade selecionável
+  de threads (navegação `↑↓←→`/`hjkl` e mouse, `Espaço` alterna, `a` todas, `c` limpar, `v`
+  inverter, `e` threads pares/núcleos físicos em CPUs com SMT) e alternância `Tab` entre **só este
+  processo** e **toda a árvore de processos** (`parent + create`).
+- Aba **Processos**: balão interativo de **prioridade de processo** (tecla `n`) para o processo
+  selecionado ou toda a subárvore (`Low`, `Below normal`, `Normal`, `Above normal`, `High`,
+  `Realtime`), com confirmação explícita (`y`) ao escolher `Realtime` e tradução completa em
+  `pt-BR`.
+- Controle de afinidade e prioridade (`src/collect/proc_ctl.rs`) estritamente sob demanda (mantendo
+  a listagem contínua 100% sem handles), com privilégio mínimo
+  (`PROCESS_QUERY_LIMITED_INFORMATION` / `PROCESS_SET_INFORMATION`), validação de identidade
+  (`pid + name + create`), bloqueio de processos críticos do sistema e proteção anticheat (nunca
+  abre o jogo ativo nem PIDs com hook do RTSS).
+
 ## [1.5.0] - 2026-12-09
 
 ### Adicionado
