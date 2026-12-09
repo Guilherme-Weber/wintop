@@ -133,9 +133,9 @@ cargo test --release -- --ignored --test-threads=1 --nocapture carga_conhecida m
 
 ## Automated test and fuzz coverage
 
-Counts verified at v1.5.0:
+Counts verified at v1.6.0:
 
-- **Library tests (`cargo test --lib -- --list`):** 310 total (284 active unit/snapshot/fuzz tests + 26 `#[ignore]`: 25 hardware and live integration tests and the documentation screenshot generator).
+- **Library tests (`cargo test --lib -- --list`):** 320 total (294 active unit/snapshot/fuzz tests + 26 `#[ignore]`: 25 hardware and live integration tests and the documentation screenshot generator).
 - **Zero-allocation checks (`src/alloc_count.rs`):** a counting global allocator in the test build asserts that PDH array reads, braille graph rendering, `pt-BR` translation lookups, and RTSS game selection allocate nothing on the hot path, and that the footer failure scan allocates only per device, never per metric.
 - **Architecture lints (`clippy.toml`):** `disallowed-methods` blocks localized PDH counters, Shared Memory mapping outside `shm`, `LoadLibrary*`, raw registry reads, `OpenProcess`, `ReadProcessMemory`, and `CreateToolhelp32Snapshot`; each allowed call site carries `#[expect(..., reason)]`.
 - **Example parser tests (`cargo test --examples --locked -- --list`):** 15 active unit tests.

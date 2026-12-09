@@ -20,20 +20,20 @@
   <img src="docs/images/overview.png" alt="wintop Overview tab showing CPU, RAM, GPU, VRAM, disks, network, and live ETW game FPS with DLSS 4x frame generation" width="100%" />
 </p>
 
-`wintop` puts per-thread CPU graphs, AMD and Intel package temperatures and power, compressed RAM breakdown, per-disk I/O and temperatures (including Windows Storage Spaces), mirrored network traffic with Wi-Fi details, native NVIDIA (NVML) and AMD (ADLX + ADL2) GPU telemetry, unified APU VRAM, laptop battery status, per-process VRAM, and real-time game FPS/frametime with DLSS, FSR, and XeSS Frame Generation into a single 3.28 MiB native executable.
+`wintop` puts per-thread CPU graphs, AMD and Intel package temperatures and power, compressed RAM breakdown, per-disk I/O and temperatures (including Windows Storage Spaces), mirrored network traffic with Wi-Fi details, native NVIDIA (NVML) and AMD (ADLX + ADL2) GPU telemetry, unified APU VRAM, laptop battery status, per-process VRAM, and real-time game FPS/frametime with DLSS, FSR, and XeSS Frame Generation into a single 3.39 MiB native executable.
 
 Every metric follows one rule: when running elevated, nothing fails silently. A broken sensor appears in red with its exact error message; expected empty states (such as a spun-down HDD or disconnected NIC) appear in gray.
 
 <details>
 <summary><strong>More screenshots: Processes, GPU per-process, and Sensors tabs</strong></summary>
 
-<p><strong>Processes tab:</strong> zero-handle listing via <code>SystemProcessInformation</code>, process tree (<code>e</code>), live filter (<code>/</code>), and termination modal (<code>Del</code>).</p>
+<p><strong>Processes tab:</strong> zero-handle listing via <code>SystemProcessInformation</code>, process tree (<code>e</code>), live filter (<code>/</code>), on-demand CPU affinity grid (<code>a</code>) and priority picker (<code>n</code>) for a single process or full subtree, and termination modal (<code>Del</code>).</p>
 <p><img src="docs/images/processes.png" alt="wintop Processes tab" width="100%" /></p>
 
 <p><strong>GPU tab:</strong> per-process local, shared, and paged VRAM, per-engine load, and on-demand runtime detection (<code>Enter</code>, skipped on RTSS-hooked games).</p>
 <p><img src="docs/images/gpu.png" alt="wintop GPU tab" width="100%" /></p>
 
-<p><strong>Sensors tab:</strong> session current, min, and max across CPU, all GPUs, and every disk (including SMART status).</p>
+<p><strong>Sensors tab:</strong> session current, min, and max across CPU, all GPUs, and every disk (including SMART status), plus 1-hour over-time graphs for all measured temperatures (<code>z</code> zooms).</p>
 <p><img src="docs/images/sensors.png" alt="wintop Sensors tab" width="100%" /></p>
 
 </details>
@@ -59,9 +59,9 @@ Numbers below were measured on an AMD Ryzen 7 5700X3D (16 threads), NVIDIA RTX 5
 
 - **CPU overhead:** `0.050%` system CPU average for `wintop.exe` over 3.07 hours of live uptime (`0.075%` `wintop.exe` + `0.296%` `conhost.exe` over a 30 s live sample; `0.06%–0.10%` combined in fullscreen Windows Terminal).
 - **Memory footprint:** `12.4 MiB` working set / `38.8 MiB` private commit after 3 hours (`nvml.dll` accounts for ~26 MiB; replacing disk PDH with `IOCTL_DISK_PERFORMANCE` saved ~54 MiB).
-- **Anticheat-safe design:** process listing uses a single `NtQuerySystemInformation` call without opening process handles; on-demand GPU runtime inspection refuses to open the active game or any RTSS-hooked PID.
+- **Anticheat-safe design:** process listing uses a single `NtQuerySystemInformation` call without opening process handles; on-demand GPU runtime inspection and process affinity/priority controls refuse to open the active game or any RTSS-hooked PID.
 - **Hardened elevated execution:** static and dynamic DLL loading locked to `System32`, ACL-verified `<Program Files>\wintop` install with native COM `ITaskService` no-UAC launch, anti-symlink/junction user file boundary, and Ed25519-signed in-place updates. Full details in [docs/architecture.md](docs/architecture.md).
-- **Verified parsers:** 310 library tests (284 active + 26 ignored: hardware integration tests and the screenshot generator), 15 example tests, and 18 fuzz targets verified at 2,000,000 iterations each with overflow checks enabled.
+- **Verified parsers:** 320 library tests (294 active + 26 ignored: hardware integration tests and the screenshot generator), 15 example tests, and 18 fuzz targets verified at 2,000,000 iterations each with overflow checks enabled.
 
 ## Installation
 
@@ -136,10 +136,10 @@ wintop --version        # Print version
 | `1`–`4` or `Tab` / `Shift+Tab` | Switch tabs: **Overview**, **Processes**, **GPU**, **Sensors** |
 | `+` / `-` | Adjust refresh interval (100 ms steps, persisted to `config.toml`) |
 | `p` or `Space` | Pause / resume screen updates |
-| `z` / `f` / `d` | Overview: zoom a panel / toggle game box / fold Storage Space members |
-| `r` / `t` / `g` | Reset session min/max / cycle color theme / switch active GPU |
+| `z` / `f` / `d` | Overview/Sensors: zoom a panel or temperature graphs / toggle game box / fold Storage Space members |
+| `r` / `t` / `g` | Reset session min/max & temp history / cycle color theme / switch active GPU |
 | `↑↓` `←→` `i` `/` | Processes & GPU tabs: select row, change sort column, invert order, filter by name or PID |
-| `e` / `Del` / `Enter` | Processes: tree view / end process; GPU: inspect loaded runtimes on demand |
+| `e` / `a` / `n` / `Del` / `Enter` | Processes: tree view / CPU affinity grid / priority (process or tree) / end process; GPU: inspect runtimes on demand |
 | Mouse | Click tabs, rows, and sort headers; scroll lists (`Shift+drag` selects text) |
 | `?` / `q` or `Ctrl+C` | Open help overlay / quit |
 

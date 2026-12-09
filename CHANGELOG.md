@@ -6,6 +6,8 @@ Todas as mudanças relevantes do projeto. Formato baseado em
 
 ## [Não lançado]
 
+## [1.6.0] - 2026-12-09
+
 ### Adicionado
 
 - Aba **Sensores**: painel `temperatures` com gráficos temporais (*over time*) para **todas as

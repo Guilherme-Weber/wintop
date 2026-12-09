@@ -20,20 +20,20 @@
   <img src="docs/images/overview.png" alt="Aba Overview do wintop mostrando CPU, RAM, GPU, VRAM, discos, rede e FPS ao vivo via ETW com DLSS Frame Generation 4x" width="100%" />
 </p>
 
-O `wintop` concentra num único executável nativo de 3,28 MiB o uso de CPU por thread, temperatura e potência de processadores AMD e Intel, detalhamento de RAM comprimida, I/O e temperatura de cada disco (incluindo Windows Storage Spaces), gráfico espelhado de rede com detalhes de Wi-Fi, telemetria nativa de GPU NVIDIA (NVML) e AMD (ADLX + ADL2), VRAM unificada para APUs, status de bateria em notebooks, VRAM por processo e FPS/frametime de jogos com DLSS, FSR e XeSS Frame Generation.
+O `wintop` concentra num único executável nativo de 3,39 MiB o uso de CPU por thread, temperatura e potência de processadores AMD e Intel, detalhamento de RAM comprimida, I/O e temperatura de cada disco (incluindo Windows Storage Spaces), gráfico espelhado de rede com detalhes de Wi-Fi, telemetria nativa de GPU NVIDIA (NVML) e AMD (ADLX + ADL2), VRAM unificada para APUs, status de bateria em notebooks, VRAM por processo e FPS/frametime de jogos com DLSS, FSR e XeSS Frame Generation.
 
 Todas as métricas seguem uma regra direta: aberto como administrador, nada falha em silêncio. Uma fonte com problema aparece em vermelho com a causa exata; estados vazios esperados (como um HDD em repouso ou placa de rede desconectada) aparecem em cinza.
 
 <details>
 <summary><strong>Mais capturas de tela: abas Processos, GPU por processo e Sensores</strong></summary>
 
-<p><strong>Aba Processos:</strong> listagem sem abrir handles via <code>SystemProcessInformation</code>, árvore de processos (<code>e</code>), filtro ao vivo (<code>/</code>) e encerramento com confirmação (<code>Del</code>).</p>
+<p><strong>Aba Processos:</strong> listagem sem abrir handles via <code>SystemProcessInformation</code>, árvore de processos (<code>e</code>), filtro ao vivo (<code>/</code>), balões sob demanda de afinidade de CPU em grade (<code>a</code>) e prioridade (<code>n</code>) para o processo ou toda a árvore, e encerramento com confirmação (<code>Del</code>).</p>
 <p><img src="docs/images/processes.png" alt="Aba Processos do wintop" width="100%" /></p>
 
 <p><strong>Aba GPU:</strong> VRAM local, compartilhada e paginada por processo, carga por engine e detecção sob demanda de runtimes (<code>Enter</code>, ignorada em jogos com hook do RTSS).</p>
 <p><img src="docs/images/gpu.png" alt="Aba GPU do wintop" width="100%" /></p>
 
-<p><strong>Aba Sensores:</strong> atual, mínimo e máximo da sessão para CPU, todas as GPUs e todos os discos (incluindo status SMART).</p>
+<p><strong>Aba Sensores:</strong> atual, mínimo e máximo da sessão para CPU, todas as GPUs e todos os discos (incluindo status SMART), além de gráficos temporais de até 1 hora para todas as temperaturas medidas (<code>z</code> amplia).</p>
 <p><img src="docs/images/sensors.png" alt="Aba Sensores do wintop" width="100%" /></p>
 
 </details>
@@ -59,9 +59,9 @@ Os números abaixo foram medidos num AMD Ryzen 7 5700X3D (16 threads), NVIDIA RT
 
 - **Consumo de CPU:** média de `0,050%` da CPU do sistema para o `wintop.exe` em 3,07 horas contínuas (`0,075%` `wintop.exe` + `0,296%` `conhost.exe` numa janela ao vivo de 30 s; `0,06%–0,10%` combinados no Windows Terminal em tela cheia).
 - **Memória:** `12,4 MiB` de working set e `38,8 MiB` de commit privado após 3 horas (`nvml.dll` responde por ~26 MiB; trocar o PDH de disco por `IOCTL_DISK_PERFORMANCE` economizou ~54 MiB).
-- **Seguro para anticheats:** a listagem de processos usa uma única chamada `NtQuerySystemInformation` sem abrir handles de processo; a inspeção sob demanda de runtimes da GPU recusa abrir o jogo ativo ou qualquer PID com o hook do RTSS.
+- **Seguro para anticheats:** a listagem de processos usa uma única chamada `NtQuerySystemInformation` sem abrir handles de processo; a inspeção sob demanda de runtimes da GPU e o controle de afinidade/prioridade recusam abrir o jogo ativo ou qualquer PID com o hook do RTSS.
 - **Execução elevada endurecida:** carregamento de DLLs travado em `System32`, instalação em `<Program Files>\wintop` com verificação de ACL por lista branca e tarefa agendada via COM `ITaskService` sem UAC, fronteira anti-symlink/junction para arquivos do usuário e atualização automática assinada com Ed25519. Detalhes em [docs/architecture.md](docs/architecture.md).
-- **Parsers verificados:** 310 testes na biblioteca (284 ativos + 26 ignorados: integração em hardware e o gerador das capturas), 15 testes nos `examples/` e 18 alvos de fuzzing executados por 2.000.000 de iterações cada com checagem de overflow ativada.
+- **Parsers verificados:** 320 testes na biblioteca (294 ativos + 26 ignorados: integração em hardware e o gerador das capturas), 15 testes nos `examples/` e 18 alvos de fuzzing executados por 2.000.000 de iterações cada com checagem de overflow ativada.
 
 ## Instalação
 
@@ -136,10 +136,10 @@ wintop --version        # Exibe a versão
 | `1`–`4` ou `Tab` / `Shift+Tab` | Alterna abas: **Overview**, **Processes**, **GPU**, **Sensors** |
 | `+` / `-` | Ajusta o intervalo de atualização (passos de 100 ms, salvo no `config.toml`) |
 | `p` ou `Espaço` | Pausa ou retoma a atualização da tela |
-| `z` / `f` / `d` | Overview: ampliar painel / ocultar caixa de jogo / recolher membros do Storage Space |
-| `r` / `t` / `g` | Zerar mínimos e máximos da sessão / trocar tema / alternar GPU ativa |
+| `z` / `f` / `d` | Geral/Sensores: ampliar painel ou gráficos de temp. / ocultar caixa de jogo / recolher membros do Storage Space |
+| `r` / `t` / `g` | Zerar mínimos, máximos e histórico de temp. / trocar tema / alternar GPU ativa |
 | `↑↓` `←→` `i` `/` | Abas Processos e GPU: selecionar linha, mudar coluna de ordem, inverter ordem, filtrar por nome ou PID |
-| `e` / `Del` / `Enter` | Processos: visão em árvore / encerrar processo; GPU: listar runtimes carregados sob demanda |
+| `e` / `a` / `n` / `Del` / `Enter` | Processos: visão em árvore / grade de afinidade / prioridade (processo ou árvore) / encerrar; GPU: runtimes sob demanda |
 | Mouse | Clicar abas, linhas e cabeçalhos; rolar listas (`Shift+arrastar` seleciona texto) |
 | `?` / `q` ou `Ctrl+C` | Abrir ajuda / sair |
 
