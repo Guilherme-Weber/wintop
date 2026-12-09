@@ -655,15 +655,17 @@ mod tests {
         assert_eq!(empty.updated, 0);
         assert_eq!(empty.failed, 1);
 
-        // Prioridade: lê, muda para BelowNormal, relê e valida.
+        // Prioridade: lê a herdada (no runner do CI pode ser BelowNormal), troca para outra classe
+        // que não exige elevação (`BelowNormal` ou `Idle`), relê e valida.
         let orig = read_priority(&target, &[]).expect("lê prioridade");
-        assert_eq!(orig, Priority::Normal);
-        let res = apply_priority(std::slice::from_ref(&target), Priority::BelowNormal, &[]);
-        assert_eq!(res.updated, 1, "{res:?}");
-        assert_eq!(
-            read_priority(&target, &[]).expect("relê prioridade"),
+        let next = if orig == Priority::BelowNormal {
+            Priority::Idle
+        } else {
             Priority::BelowNormal
-        );
+        };
+        let res = apply_priority(std::slice::from_ref(&target), next, &[]);
+        assert_eq!(res.updated, 1, "{res:?}");
+        assert_eq!(read_priority(&target, &[]).expect("relê prioridade"), next);
 
         // Identidade incorreta é recusada sem tocar no processo.
         let wrong = ProcTarget {
