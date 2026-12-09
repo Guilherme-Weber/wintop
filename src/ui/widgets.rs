@@ -482,6 +482,22 @@ mod tests {
     }
 
     #[test]
+    fn grafico_com_escala_e_kernel_nao_aloca() {
+        let area = Rect::new(0, 0, 40, 6);
+        let mut buf = Buffer::empty(area);
+        let samples: Vec<f64> = (0..80).map(|i| f64::from(i % 17) * 7.0).collect();
+        let under: Vec<f64> = samples.iter().map(|s| s / 3.0).collect();
+        let graph = || {
+            Graph::new(&samples, GraphColor::Fixed(Color::White))
+                .with_under(&under)
+                .with_scale(120.0)
+        };
+        graph().render(area, &mut buf);
+        let ((), n) = crate::alloc_count::allocations(|| graph().render(area, &mut buf));
+        assert_eq!(n, 0, "Graph::render alocou {n} vez(es)");
+    }
+
+    #[test]
     fn grafico_alinhado_a_direita() {
         let area = Rect::new(0, 0, 3, 1);
         let mut buf = Buffer::empty(area);

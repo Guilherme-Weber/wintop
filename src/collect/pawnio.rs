@@ -246,6 +246,10 @@ impl PawnIo {
         // PawnIO instalado numa pasta do usuário viraria código do usuário rodando elevado).
         crate::install::trusted_file(&dll)?;
         let dll_w = wide(&dll.to_string_lossy());
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "caminho absoluto conferido por trusted_file, busca restrita"
+        )]
         // SAFETY: caminho absoluto terminado em zero; busca restrita à pasta da DLL e System32.
         // `Library` libera a DLL quando `PawnIo` (ou um erro abaixo) a solta.
         let lib = unsafe {

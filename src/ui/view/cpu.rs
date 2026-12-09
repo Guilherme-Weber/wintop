@@ -9,9 +9,10 @@ use ratatui::widgets::Paragraph;
 
 use super::state::{Series, State};
 use super::{
-    TEMP_BAR_W, aligned_bar_text_w, bar_line, bar_sep, boxed, boxed_subject, brief, draw_bar_row,
-    draw_temp_bar, empty_box, faded, label, line, metric, metric_styled, minmax, missing, put,
-    section_divider_right, sep, temp_colored, text, usage_color, v_divider, with_failure, wrap,
+    TEMP_BAR_W, aligned_bar_text_w, bar_line, bar_sep, boxed, boxed_subject, brief, col_w,
+    draw_bar_row, draw_temp_bar, empty_box, faded, label, line, metric, metric_styled, minmax,
+    missing, put, section_divider_right, sep, temp_colored, text, usage_color, v_divider,
+    with_failure, wrap,
 };
 use crate::fmt::{bytes, num};
 use crate::i18n::tr;
@@ -443,7 +444,11 @@ impl MemText {
     }
 }
 
-const RAM_LABEL_W: u16 = 9;
+/// Largura da coluna de rótulos das barras de memória (RAM, commit, pagefile), pelo maior rótulo
+/// traduzido: a legenda e as barras alinham embaixo uma da outra em qualquer idioma.
+fn ram_label_w() -> u16 {
+    col_w(&["RAM", "commit", "pagefile"], 9)
+}
 
 /// Resumo de hardware de RAM para o lado direito do divisor `── memory ──`.
 fn memory_divider_right(m: &Memory, width: u16) -> String {
@@ -556,14 +561,14 @@ fn mem_text(st: &State, width: u16) -> Option<MemText> {
             push_item(&mut spans, "modified", p.modified, th().ram_modified);
             push_item(&mut spans, "standby", p.standby, th().ram_standby);
             push_item(&mut spans, "free", p.free, th().neutral);
-            wrap(spans, inner, RAM_LABEL_W, RAM_LABEL_W)
+            wrap(spans, inner, ram_label_w(), ram_label_w())
         }
         None => match m.standby.as_ref().err().or(m.modified.as_ref().err()) {
             Some(e) => wrap(
                 vec![label("cache "), missing(e)],
                 inner,
-                RAM_LABEL_W,
-                RAM_LABEL_W,
+                ram_label_w(),
+                ram_label_w(),
             ),
             None => wrap(
                 vec![
@@ -575,8 +580,8 @@ fn mem_text(st: &State, width: u16) -> Option<MemText> {
                     metric(&m.standby, |v| bytes(*v)),
                 ],
                 inner,
-                RAM_LABEL_W,
-                RAM_LABEL_W,
+                ram_label_w(),
+                ram_label_w(),
             ),
         },
     };
@@ -690,10 +695,19 @@ fn draw_memory_body(frame: &mut Frame<'_>, inner: Rect, st: &State, mem_pre: Opt
         }
     };
     lines(frame, t.legend, &mut y);
-    bar_line(frame, inner, y, "commit  ", &m.commit, min_text_w);
+    let lw = Some(ram_label_w());
+    bar_line(frame, inner, y, "commit", lw, &m.commit, min_text_w);
     y += 1;
     lines(frame, t.session, &mut y);
-    bar_line(frame, inner, y, "pagefile", &m.pagefile_usage, min_text_w);
+    bar_line(
+        frame,
+        inner,
+        y,
+        "pagefile",
+        lw,
+        &m.pagefile_usage,
+        min_text_w,
+    );
     y += 1;
     lines(frame, t.pools, &mut y);
     lines(frame, t.alerts, &mut y);
@@ -713,8 +727,8 @@ fn ram_bar(
         frame,
         area,
         0,
-        "RAM      ",
-        Some(RAM_LABEL_W),
+        "RAM",
+        Some(ram_label_w()),
         ram,
         min_text_w,
         |frame, bar| match (ram_parts(m, game_ram), ram) {

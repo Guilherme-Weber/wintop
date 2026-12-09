@@ -956,6 +956,11 @@ mod tests {
             select_game(&apps[2..], None, &defaults()).map(|a| a.index),
             None
         );
+        // Roda a cada 250 ms com jogo: varredura única, sem `Vec` nem `String`.
+        let ignored = defaults();
+        let (chosen, n) =
+            crate::alloc_count::allocations(|| select_game(&apps, None, &ignored).map(|a| a.index));
+        assert_eq!((chosen, n), (Some(2), 0), "select_game alocou {n} vez(es)");
     }
 
     #[test]

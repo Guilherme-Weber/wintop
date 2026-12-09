@@ -141,6 +141,10 @@ pub(super) fn other_instances(exe: &Path) -> Vec<u32> {
     let me = std::process::id();
     let target = canon(exe);
     let mut out = Vec::new();
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "snapshot de processos (não de módulos): não abre processo nenhum"
+    )]
     // SAFETY: sem pré-condições; o handle passa a ter dono logo abaixo.
     let Ok(snap) = (unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }) else {
         return out;
@@ -163,6 +167,10 @@ pub(super) fn other_instances(exe: &Path) -> Vec<u32> {
         let name = String::from_utf16_lossy(&e.szExeFile[..n]);
         if e.th32ProcessID != me && name.eq_ignore_ascii_case("wintop.exe") {
             let pid = e.th32ProcessID;
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "só outro wintop.exe, com PROCESS_QUERY_LIMITED_INFORMATION"
+            )]
             // SAFETY: só consulta; o handle passa a ter dono.
             let opened = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) };
             if let Ok(h) = opened {

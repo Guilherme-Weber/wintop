@@ -204,6 +204,28 @@ fn label(s: &str) -> Span<'static> {
     Span::styled(tr(s).into_owned(), Style::new().fg(th().label))
 }
 
+/// Rótulo já traduzido (montado a partir de partes que passaram pelo `tr`).
+fn label_raw(s: String) -> Span<'static> {
+    Span::styled(s, Style::new().fg(th().label))
+}
+
+/// Rótulo traduzido numa coluna de `w` caracteres (o texto em pt-BR tem outro tamanho; preenche
+/// depois de traduzir, para a coluna seguinte não andar).
+fn col_label(s: &str, w: u16) -> Span<'static> {
+    label_raw(format!("{:<w$}", tr(s), w = usize::from(w)))
+}
+
+/// Largura de uma coluna de rótulos: o maior rótulo já traduzido mais um espaço, nunca menos que
+/// `min` (a largura do layout em inglês).
+fn col_w(labels: &[&str], min: u16) -> u16 {
+    labels
+        .iter()
+        .map(|l| u16::try_from(tr(l).chars().count()).unwrap_or(u16::MAX) + 1)
+        .max()
+        .unwrap_or(0)
+        .max(min)
+}
+
 /// Valor literal já pronto para exibição (nunca traduzido por `tr`: nomes de processo,
 /// modelo de hardware, alias de rede, texto digitado). Textos da interface usam `label` ou `tr`
 /// explícito.
@@ -1350,13 +1372,23 @@ fn bar_line(
     area: Rect,
     row: u16,
     name: &str,
+    label_w: Option<u16>,
     m: &Metric<(u64, u64)>,
     min_text_w: u16,
 ) {
-    draw_bar_row(frame, area, row, name, None, m, min_text_w, |frame, bar| {
-        if let Ok((u, t)) = m {
-            let v = if *t > 0 { *u as f64 / *t as f64 } else { 0.0 };
-            frame.render_widget(Meter { value: v }, bar);
-        }
-    });
+    draw_bar_row(
+        frame,
+        area,
+        row,
+        name,
+        label_w,
+        m,
+        min_text_w,
+        |frame, bar| {
+            if let Ok((u, t)) = m {
+                let v = if *t > 0 { *u as f64 / *t as f64 } else { 0.0 };
+                frame.render_widget(Meter { value: v }, bar);
+            }
+        },
+    );
 }

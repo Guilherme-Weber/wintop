@@ -4,6 +4,8 @@
 //! vezes e mostra o estado de cada métrica (só diagnostica; roda com a TUI aberta). Ver
 //! `docs/metrics.md`.
 
+#[cfg(test)]
+mod alloc_count;
 mod catalog;
 mod check;
 mod collect;

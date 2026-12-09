@@ -67,6 +67,10 @@ fn parse_instance(name: &str) -> Option<(u32, &str)> {
 /// PID → nome do executável, pelo snapshot do Toolhelp.
 pub(super) fn process_names() -> HashMap<u32, String> {
     let mut out = HashMap::new();
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "snapshot de processos (não de módulos): não abre processo nenhum"
+    )]
     // SAFETY: snapshot de processos (não abre nenhum processo); o handle passa a ter dono.
     let Ok(snap) = (unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }) else {
         return out;

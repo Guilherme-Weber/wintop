@@ -1,5 +1,9 @@
 //! Utilitários compartilhados pelos spikes da Etapa 0 (não fazem parte do programa).
 #![allow(dead_code)]
+#![expect(
+    clippy::disallowed_methods,
+    reason = "spike: leitura direta da Shared Memory para comparação, fora do programa"
+)]
 
 use std::ffi::c_void;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};

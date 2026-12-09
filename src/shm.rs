@@ -31,11 +31,19 @@ pub struct SharedView {
 impl SharedView {
     pub fn open(name: &str) -> Option<Self> {
         let w = wide(name);
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "ponto único de Shared Memory, só leitura"
+        )]
         // SAFETY: nome terminado em zero.
         let handle =
             unsafe { OpenFileMappingW(FILE_MAP_READ.0, false, PCWSTR(w.as_ptr())) }.ok()?;
         // SAFETY: OpenFileMappingW teve sucesso; handle válido e sem outro dono.
         let handle = unsafe { own(handle) };
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "ponto único de Shared Memory, só leitura"
+        )]
         // SAFETY: handle válido de mapeamento; a view é liberada em Drop.
         let view = unsafe { MapViewOfFile(HANDLE(handle.as_raw_handle()), FILE_MAP_READ, 0, 0, 0) };
         if view.Value.is_null() {

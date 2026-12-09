@@ -228,6 +228,10 @@ pub fn end_process(pid: u32, name: &str, create: u64) -> Result<(), String> {
         Some(_) => return Err(format!("PID {pid} is now another process (not ended)")),
         None => return Err(format!("{name} (PID {pid}) already exited")),
     }
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "pedido explícito do usuário; só PROCESS_TERMINATE, identidade conferida antes"
+    )]
     // SAFETY: PID numérico; o handle passa a ter dono (`own`) logo abaixo.
     let h = unsafe { OpenProcess(PROCESS_TERMINATE, false, pid) }
         .map_err(|e| format!("open {name} (PID {pid}): {e}"))?;

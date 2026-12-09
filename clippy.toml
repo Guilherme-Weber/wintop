@@ -1,0 +1,34 @@
+# Regras de arquitetura verificadas pelo clippy (antes só em prosa no CLAUDE.md).
+# O `reason` aparece na mensagem do lint, no ponto em que a regra é quebrada. Os pontos
+# autorizados levam `#[expect(clippy::disallowed_methods, reason = "...")]`: se a chamada sair
+# dali, o `expect` não cumprido também vira aviso (e erro com `-D warnings`).
+
+disallowed-methods = [
+    # PDH: o Windows tem interface en-US e formato pt-BR; o nome localizado do contador falha.
+    { path = "windows::Win32::System::Performance::PdhAddCounterW", reason = "contador localizado falha conforme o idioma do Windows; usar pdh::Query::add (PdhAddEnglishCounterW)" },
+    { path = "windows::Win32::System::Performance::PdhAddCounterA", reason = "contador localizado falha conforme o idioma do Windows; usar pdh::Query::add (PdhAddEnglishCounterW)" },
+
+    # Shared Memory: só leitura, com limites pela VirtualQuery e reconexão no 0xDEAD.
+    { path = "windows::Win32::System::Memory::MapViewOfFile", reason = "Shared Memory só pelo shm::SharedView (FILE_MAP_READ, limites pela VirtualQuery)" },
+    { path = "windows::Win32::System::Memory::MapViewOfFileEx", reason = "Shared Memory só pelo shm::SharedView (FILE_MAP_READ, limites pela VirtualQuery)" },
+    { path = "windows::Win32::System::Memory::OpenFileMappingW", reason = "Shared Memory só pelo shm::SharedView (FILE_MAP_READ, limites pela VirtualQuery)" },
+    { path = "windows::Win32::System::Memory::OpenFileMappingA", reason = "Shared Memory só pelo shm::SharedView (FILE_MAP_READ, limites pela VirtualQuery)" },
+    { path = "windows::Win32::System::Memory::CreateFileMappingW", reason = "o wintop só lê Shared Memory de terceiros: usar shm::SharedView" },
+
+    # DLLs no processo elevado: caminho absoluto de pasta protegida, nunca busca padrão.
+    { path = "windows::Win32::System::LibraryLoader::LoadLibraryW", reason = "DLL planting no processo elevado: carregar por caminho absoluto de pasta protegida (install::trusted_file) com LoadLibraryExW e LOAD_LIBRARY_SEARCH_*" },
+    { path = "windows::Win32::System::LibraryLoader::LoadLibraryA", reason = "DLL planting no processo elevado: carregar por caminho absoluto de pasta protegida (install::trusted_file) com LoadLibraryExW e LOAD_LIBRARY_SEARCH_*" },
+    { path = "windows::Win32::System::LibraryLoader::LoadLibraryExA", reason = "DLL planting no processo elevado: carregar por caminho absoluto de pasta protegida (install::trusted_file) com LoadLibraryExW e LOAD_LIBRARY_SEARCH_*" },
+    { path = "windows::Win32::System::LibraryLoader::LoadLibraryExW", reason = "DLL planting no processo elevado: só caminho absoluto de pasta protegida (install::trusted_file) com LOAD_LIBRARY_SEARCH_*" },
+
+    # Registro: caminhos só com RRF_NOEXPAND (o ambiente é herdado de quem abriu o wintop).
+    { path = "windows::Win32::System::Registry::RegQueryValueExW", reason = "ler o registro pelos utilitários de win.rs (RegGetValueW com RRF_NOEXPAND)" },
+    { path = "windows::Win32::System::Registry::RegQueryValueExA", reason = "ler o registro pelos utilitários de win.rs (RegGetValueW com RRF_NOEXPAND)" },
+    { path = "windows::Win32::System::Registry::RegGetValueA", reason = "ler o registro pelos utilitários de win.rs (RegGetValueW com RRF_NOEXPAND)" },
+    { path = "windows::Win32::System::Registry::RegGetValueW", reason = "ler o registro pelos utilitários de win.rs (RRF_NOEXPAND e caminhos só locais)" },
+
+    # Processos: listar por SystemProcessInformation, sem abrir processo (anticheat do jogo).
+    { path = "windows::Win32::System::Threading::OpenProcess", reason = "nunca abrir o jogo ativo (anticheat); listar por SystemProcessInformation e abrir só com acesso mínimo justificado" },
+    { path = "windows::Win32::System::Diagnostics::Debug::ReadProcessMemory", reason = "nunca ler memória de outro processo (anticheat)" },
+    { path = "windows::Win32::System::Diagnostics::ToolHelp::CreateToolhelp32Snapshot", reason = "snapshot de módulos abre o processo (anticheat): só sob demanda, fora do jogo e de PIDs com hook do RTSS; para listar processos, preferir SystemProcessInformation" },
+]

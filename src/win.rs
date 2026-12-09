@@ -201,6 +201,10 @@ pub fn drive_letter(path: &str) -> Option<char> {
 }
 
 /// Valor `REG_MULTI_SZ` de `HKLM\<key>`.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "utilitário único de leitura do registro"
+)]
 pub fn reg_multi_sz(key: &str, value: &str) -> Option<Vec<String>> {
     let (k, v) = (wide(key), wide(value));
     let mut buf = vec![0u16; 4096];
@@ -229,6 +233,10 @@ pub fn reg_multi_sz(key: &str, value: &str) -> Option<Vec<String>> {
     )
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "utilitário único de leitura do registro"
+)]
 fn reg_sz_with_flags(key: &str, value: &str, extra: REG_ROUTINE_FLAGS) -> Option<String> {
     let (k, v) = (wide(key), wide(value));
     let mut buf = vec![0u16; 1024];

@@ -71,6 +71,10 @@ fn now_filetime() -> u64 {
 }
 
 /// `create`: instante de criação do processo que a interface mostrava (quando conhecido).
+#[expect(
+    clippy::disallowed_methods,
+    reason = "snapshot de módulos só sob demanda, depois das recusas de hook, jogo e PID novo"
+)]
 pub fn runtimes(
     pid: u32,
     name: &str,

@@ -366,6 +366,15 @@ mod tests {
         })
         .expect("for_each_array");
         assert!(saw_total);
+        // Buffers já no tamanho: a leitura seguinte não aloca (nem `String` por instância).
+        let (r, n) = crate::alloc_count::allocations(|| {
+            let mut sum = 0.0;
+            let r = q.for_each_array(&per, |name, v| sum += v + name.len() as f64);
+            std::hint::black_box(sum);
+            r
+        });
+        r.expect("for_each_array");
+        assert_eq!(n, 0, "for_each_array alocou {n} vez(es)");
     }
 
     #[test]

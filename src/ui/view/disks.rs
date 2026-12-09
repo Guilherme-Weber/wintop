@@ -10,8 +10,8 @@ use ratatui::widgets::Paragraph;
 use super::state::State;
 use super::table;
 use super::{
-    boxed, compact_bytes, empty_box, faded, failed_span, label, line, metric, metric_styled, put,
-    temp_color, wrap,
+    boxed, compact_bytes, empty_box, faded, failed_span, label, label_raw, line, metric,
+    metric_styled, put, temp_color, wrap,
 };
 use crate::fmt::num;
 use crate::i18n::tr;
@@ -243,9 +243,11 @@ pub(super) fn draw_disks(
             "bus", "typ", "cap", "free", "flg"
         )
     };
+    // Cada lado do cabeçalho é uma chave do `i18n` com tradução do mesmo comprimento (as colunas
+    // ficam no lugar; teste `cabecalhos_alinhados_tem_o_mesmo_comprimento`).
     line(
         frame,
-        vec![label(&format!("{head:<nw$}{left_head}"))],
+        vec![label_raw(format!("{head:<nw$}")), label(&left_head)],
         inner.x,
         inner.y,
         name_w + left_w,

@@ -9,10 +9,10 @@ use ratatui::widgets::Paragraph;
 
 use super::state::{MinMax, Series, Session, State};
 use super::{
-    TEMP_BAR_W, aligned_bar_text_w, bar_line, bar_sep, boxed, boxed_subject, brief, draw_bar_row,
-    draw_temp_bar, empty_box, faded, failed_span, label, line, metric, metric_styled, minmax,
-    missing, put, section_divider, sep, temp_color, text, usage_color, v_divider, with_failure,
-    wrap,
+    TEMP_BAR_W, aligned_bar_text_w, bar_line, bar_sep, boxed, boxed_subject, brief, col_label,
+    col_w, draw_bar_row, draw_temp_bar, empty_box, faded, failed_span, label, line, metric,
+    metric_styled, minmax, missing, put, section_divider, sep, temp_color, text, usage_color,
+    v_divider, with_failure, wrap,
 };
 use crate::fmt::{bytes, num};
 use crate::i18n::tr;
@@ -112,9 +112,9 @@ fn phys_and_session_lines(
                 label("session VRAM "),
                 minmax(st.session.vram, gb),
             ]);
-            wrap(spans, width, 0, 7)
+            wrap(spans, width, 0, vram_label_w())
         }
-        (Some(p), false) => wrap(p.to_vec(), width, 0, 7),
+        (Some(p), false) => wrap(p.to_vec(), width, 0, vram_label_w()),
         (None, true) => wrap(
             vec![label("session VRAM "), minmax(st.session.vram, gb)],
             width,
@@ -411,12 +411,20 @@ pub(super) fn draw_gpu(
         (Some(Ok(v)), true) => vram_bar(
             frame,
             Rect::new(b.x, b.y + y, b.width, 1),
-            "VRAM  ",
+            "VRAM",
             (v, details.game_pid),
             &g.dedicated,
             min_text_w,
         ),
-        _ => bar_line(frame, b, y, "VRAM  ", &g.dedicated, min_text_w),
+        _ => bar_line(
+            frame,
+            b,
+            y,
+            "VRAM",
+            Some(vram_label_w()),
+            &g.dedicated,
+            min_text_w,
+        ),
     }
     y += 1;
     for l in details.vram_legend {
@@ -437,7 +445,15 @@ pub(super) fn draw_gpu(
             &g.shared,
             min_text_w,
         ),
-        _ => bar_line(frame, b, y, "shared", &g.shared, min_text_w),
+        _ => bar_line(
+            frame,
+            b,
+            y,
+            "shared",
+            Some(vram_label_w()),
+            &g.shared,
+            min_text_w,
+        ),
     }
     y += 1;
     for l in details.shared_legend {
@@ -731,7 +747,7 @@ fn nvml_rows(
     let phys = match &g.physical {
         Ok([u, f, r, t]) => vec![
             // O total físico é o mesmo da barra da VRAM: só aparece se diferir.
-            label("phys   "),
+            col_label("phys", vram_label_w()),
             text(format!("{} ", bytes(*u))),
             label("used"),
             sep(),
@@ -746,7 +762,7 @@ fn nvml_rows(
                 format!("  {} total (NVML)", bytes(*t))
             }),
         ],
-        Err(e) => vec![label("phys   "), missing(e)],
+        Err(e) => vec![col_label("phys", vram_label_w()), missing(e)],
     };
     let throttle_span = match &g.throttle {
         Ok(v) if v.is_empty() => Span::styled(tr("none").into_owned(), Style::new().fg(th().ok)),
@@ -755,7 +771,8 @@ fn nvml_rows(
     };
     let card = vec![
         vec![
-            label("clk    gfx "),
+            col_label("clk", GPU_LABEL_W),
+            label("gfx "),
             clk(&g.clock_graphics),
             max(session.gfx_clock),
             label("  SM "),
@@ -766,7 +783,7 @@ fn nvml_rows(
             clk(&g.clock_video),
         ],
         vec![
-            label("temp   "),
+            col_label("temp", GPU_LABEL_W),
             metric_styled(
                 &g.temp,
                 g.temp
@@ -777,7 +794,7 @@ fn nvml_rows(
             max(session.gpu_temp),
             Span::raw(" "),
             metric_styled(&g.temp_slowdown, th().label, |v| {
-                format!("(slowdown {v} °C)")
+                format!("({} {v} °C)", tr("slowdown"))
             }),
             sep(),
             label("power "),
@@ -796,7 +813,7 @@ fn nvml_rows(
             throttle_span,
         ],
         {
-            let mut v = vec![label("fans   ")];
+            let mut v = vec![col_label("fans", GPU_LABEL_W)];
             match &g.fans {
                 Ok(list) => {
                     for (i, f) in list.iter().enumerate() {
@@ -855,20 +872,26 @@ pub(in crate::ui) fn vram_legend(
                     ]
                 })
                 .collect();
-            wrap(spans, width, VRAM_LABEL_W, VRAM_LABEL_W)
+            wrap(spans, width, vram_label_w(), vram_label_w())
         }
         Some(Err(e)) => wrap(
             vec![label("by kind "), missing(e)],
             width,
-            VRAM_LABEL_W,
-            VRAM_LABEL_W,
+            vram_label_w(),
+            vram_label_w(),
         ),
         None => Vec::new(),
     }
 }
 
-/// Largura do rótulo da barra da VRAM (a legenda alinha embaixo da barra).
-const VRAM_LABEL_W: u16 = 7;
+/// Largura do rótulo das barras da VRAM (VRAM, shared, phys), pelo maior rótulo traduzido: a
+/// legenda alinha embaixo da barra em qualquer idioma.
+fn vram_label_w() -> u16 {
+    col_w(&["VRAM", "shared", "phys"], 7)
+}
+
+/// Coluna dos rótulos do cartão da GPU (clk, temp, fans); as linhas seguintes recuam o mesmo.
+const GPU_LABEL_W: u16 = 7;
 
 /// Cor de cada categoria da VRAM (próximas às do gputaskman).
 fn vram_color(k: VramKind) -> Color {
@@ -921,7 +944,7 @@ pub(super) fn vram_bar(
         row,
         0,
         title,
-        Some(VRAM_LABEL_W),
+        Some(vram_label_w()),
         metric_val,
         min_text_w,
         |frame, bar| {

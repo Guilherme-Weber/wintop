@@ -76,9 +76,38 @@ pub fn tr(s: &str) -> Cow<'_, str> {
     {
         return Cow::Borrowed(t);
     }
-    match tr_core(core) {
-        Some(t) => Cow::Owned(format!("{lead}{t}{trail}")),
-        None => Cow::Borrowed(s),
+    if let Some(t) = tr_core(core) {
+        return Cow::Owned(format!("{lead}{t}{trail}"));
+    }
+    #[cfg(test)]
+    misses::note(core);
+    Cow::Borrowed(s)
+}
+
+/// Textos que passaram pelo `tr` em pt-BR sem tradução (só nos testes): o teste da interface
+/// desenha as telas em pt-BR e exige que nada escape, fora o que é igual nos dois idiomas.
+#[cfg(test)]
+pub mod misses {
+    use std::cell::RefCell;
+    use std::collections::BTreeSet;
+
+    thread_local! {
+        static SEEN: RefCell<Option<BTreeSet<String>>> = const { RefCell::new(None) };
+    }
+
+    pub(super) fn note(core: &str) {
+        SEEN.with_borrow_mut(|s| {
+            if let Some(s) = s {
+                s.insert(core.to_string());
+            }
+        });
+    }
+
+    /// Executa `f` registrando os textos sem tradução desta thread.
+    pub fn record(f: impl FnOnce()) -> BTreeSet<String> {
+        SEEN.set(Some(BTreeSet::new()));
+        f();
+        SEEN.take().unwrap_or_default()
     }
 }
 
@@ -143,6 +172,7 @@ fn table() -> &'static HashMap<&'static str, &'static str> {
 /// Começos de textos montados (o resto é traduzido de novo, se der).
 const PREFIXES: &[(&str, &str)] = &[
     ("skipped: ", "pulado: "),
+    ("Fan ", "Vent. "),
     ("this tab needs ", "esta aba precisa de "),
     ("; the terminal is ", "; o terminal tem "),
     ("min ", "mín "),
@@ -196,8 +226,8 @@ const SUFFIXES: &[(&str, &str)] = &[
 /// gfx, clk, PCIe...) ficam como estão: são termos técnicos e mudar a largura desalinharia as
 /// colunas.
 const PT_BR: &[(&str, &str)] = &[
-    ("other", "outra"),
-    ("other engine", "outra engine"),
+    ("other", "outro"),
+    ("other engine", "outro mecanismo"),
     // Abas e caixas.
     ("Overview", "Geral"),
     ("Processes", "Processos"),
@@ -458,7 +488,7 @@ const PT_BR: &[(&str, &str)] = &[
     ("Min", "Mín"),
     ("Max", "Máx"),
     ("Temperature", "Temperatura"),
-    ("Slowdown limit", "Limite de slowdown"),
+    ("Slowdown limit", "Limite de redução"),
     ("Power", "Potência"),
     ("Power limit", "Limite de potência"),
     ("Package power", "Potência do pacote"),
@@ -466,7 +496,7 @@ const PT_BR: &[(&str, &str)] = &[
     ("SM clock", "Clock SM"),
     ("Memory clock", "Clock da memória"),
     ("Video clock", "Clock de vídeo"),
-    ("Throttle", "Throttling"),
+    ("Throttle", "Limitação"),
     ("PCIe link", "Link PCIe"),
     ("Disks", "Discos"),
     ("SMART health", "Saúde SMART"),
@@ -639,6 +669,56 @@ const PT_BR: &[(&str, &str)] = &[
         "requer memória compartilhada do RTSS 2.21+",
     ),
     ("stopping", "parando"),
+    // Rótulos curtos da aba Geral (2026-12-09). Os de coluna (RAM, commit, pagefile; VRAM,
+    // shared, phys) cabem na largura do inglês sempre que há abreviação natural; senão a coluna
+    // cresce (`col_w`). A linha de paginação só tem 16 colunas para "in 0/s  out 0/s".
+    ("power", "potência"),
+    ("fans", "vent."),
+    ("Fans", "Ventoinhas"),
+    ("throttle", "limitação"),
+    ("slowdown", "redução"),
+    ("gfx", "gráf"),
+    ("video", "vídeo"),
+    ("mem act", "memória"),
+    ("shared", "compart."),
+    ("phys", "física"),
+    ("system", "sistema"),
+    ("browser", "navegador"),
+    ("standby", "em espera"),
+    ("commit", "confirm."),
+    ("Commit", "Confirm."),
+    ("pagefile", "arq. pag"),
+    ("in", "ent"),
+    ("out", "saí"),
+    ("engines", "mecanismos"),
+    ("GPU busy", "GPU ocupada"),
+    ("act, resp", "atv, resp"),
+    (
+        "(clocks, temp, power, fans, PCIe, P-state)",
+        "(clocks, temp, potência, vent., PCIe, P-state)",
+    ),
+    // Cabeçalhos da tabela de discos (mesmo comprimento: as colunas não andam).
+    (
+        "bus    typ     cap    free flg",
+        "barr.  tipo    cap   livre flg",
+    ),
+    ("cap    free flg", "cap   livre flg"),
+    (
+        "act      read     write  temp",
+        "atv   leitura   escrita  temp",
+    ),
+    (
+        "act      read     write temp",
+        "atv   leitura   escrita temp",
+    ),
+    (
+        "act    resp      read     write   iops   q  temp",
+        "atv    resp   leitura   escrita   iops   q  temp",
+    ),
+    (
+        "act    resp      read     write  temp",
+        "atv    resp   leitura   escrita  temp",
+    ),
 ];
 
 #[cfg(test)]
@@ -650,6 +730,28 @@ mod tests {
         set(Lang::EnUs);
         assert_eq!(tr(" fold pool  "), " fold pool  ");
         assert_eq!(decimal("1.5".into()), "1.5");
+    }
+
+    #[test]
+    fn texto_inteiro_traduz_sem_alocar() {
+        // A tabela nasce na primeira tradução (uma vez por processo).
+        set(Lang::PtBr);
+        let _ = tr("free space");
+        let (a, n_en) = crate::alloc_count::allocations(|| {
+            set(Lang::EnUs);
+            tr("free space").len()
+        });
+        let (b, n_pt) = crate::alloc_count::allocations(|| {
+            set(Lang::PtBr);
+            tr("free space").len()
+        });
+        set(Lang::EnUs);
+        assert_eq!((a, b), ("free space".len(), "espaço livre".len()));
+        assert_eq!(
+            (n_en, n_pt),
+            (0, 0),
+            "tr alocou (en-US, pt-BR): {n_en}, {n_pt}"
+        );
     }
 
     #[test]
@@ -694,6 +796,15 @@ mod tests {
         // Prefixos idênticos só para traduzir o resto ("zoom: disks").
         for (en, pt) in PREFIXES {
             assert!(en != pt || *en == "zoom: ", "{en}");
+        }
+    }
+
+    /// Chave com espaços de alinhamento (3 ou mais seguidos: cabeçalho de colunas): a tradução tem o mesmo
+    /// comprimento, senão as colunas de baixo deixam de bater com o cabeçalho.
+    #[test]
+    fn cabecalhos_alinhados_tem_o_mesmo_comprimento() {
+        for (en, pt) in PT_BR.iter().filter(|(en, _)| en.contains("   ")) {
+            assert_eq!(en.chars().count(), pt.chars().count(), "{en:?} -> {pt:?}");
         }
     }
 

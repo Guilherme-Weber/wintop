@@ -13,6 +13,10 @@
 //!    os lows calculados dessas amostras são aproximados.
 //!
 //! `cargo run --example spike_rtss [segundos]`
+#![expect(
+    clippy::disallowed_methods,
+    reason = "spike: prova da fonte, fora do programa"
+)]
 
 #[path = "common/mod.rs"]
 mod common;

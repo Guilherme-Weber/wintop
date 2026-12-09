@@ -6,7 +6,8 @@
 //! e nenhum deles pode esquecer uma que os outros mostram.
 //!
 //! O formatador só roda quando o visitante pede o texto (`Shown::Ok`): o rodapé e o debug, que só
-//! olham as falhas, não alocam nada por métrica.
+//! olham as falhas, não montam o valor de nenhuma métrica; alocam só chaves e títulos de
+//! dispositivos (teste `rodape_procura_falhas_sem_formatar_metricas`).
 
 use crate::fmt::{bits, bytes, num, pct};
 use crate::model::{
@@ -872,6 +873,36 @@ mod tests {
                 "gpus",
                 "own"
             ]
+        );
+    }
+
+    #[test]
+    fn rodape_procura_falhas_sem_formatar_metricas() {
+        struct Devices(usize, usize);
+        impl Visitor for Devices {
+            fn device(&mut self, _: &str, _: &str) {
+                self.0 += 1;
+            }
+            fn metric(&mut self, _: Item<'_>) {
+                self.1 += 1;
+            }
+        }
+        let (f, s) = (crate::ui::tests::fast(1), crate::ui::tests::slow());
+        let mut d = Devices(0, 0);
+        f.visit(&mut d);
+        s.visit(&mut d);
+        let (_, n) = crate::alloc_count::allocations(|| {
+            std::hint::black_box(any_fail(|v| f.visit(v)));
+            std::hint::black_box(any_fail(|v| s.visit(v)));
+        });
+        // Só a estrutura: chave e título de cada dispositivo (o do disco monta os papéis; o da
+        // GPU, as chaves das ventoinhas), sem montar o valor de nenhuma métrica (`d.1`).
+        let limit = 5 * d.0;
+        assert!(
+            n <= limit,
+            "o percurso das falhas alocou {n} vez(es) para {} dispositivos e {} métricas",
+            d.0,
+            d.1
         );
     }
 

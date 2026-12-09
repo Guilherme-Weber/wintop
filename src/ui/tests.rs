@@ -1801,6 +1801,121 @@ fn filtro_pt_br_sem_traducao() {
     assert!(out.contains("filtro: free"), "{out}");
 }
 
+/// Toda tela em pt-BR passa pelo `tr` sem texto esquecido (o "free space" da 1.4.7 escapou
+/// porque só os estados neutros eram conferidos). Siglas e nomes iguais nos dois idiomas ficam
+/// em `SAME_IN_PT_BR`.
+#[test]
+fn pt_br_sem_texto_esquecido() {
+    let screens = || {
+        let mut out = Vec::new();
+        out.push(pt_br(filled(), 160, 48));
+        out.push(pt_br(filled(), 80, 24));
+        for tab in [view::Tab::Processes, view::Tab::Gpu, view::Tab::Sensors] {
+            out.push(pt_br(tab_state(tab), 160, 30));
+            out.push(pt_br(two_gpus(tab), 160, 30));
+        }
+        let mut st = filled();
+        st.modal = view::Modal::Help { offset: 0, max: 0 };
+        out.push(pt_br(st, 160, 60));
+        let mut st = tab_state(view::Tab::Processes);
+        let _ = render(&mut st, 160, 48);
+        if let Some(p) = st.selected_proc() {
+            st.modal = view::Modal::ConfirmEnd {
+                pid: p.pid,
+                name: p.name.clone(),
+                create: p.create,
+            };
+            out.push(pt_br(st, 160, 48));
+        }
+        for u in [
+            view::UpdateUi::Offer("9.0.0".into()),
+            view::UpdateUi::Applying("9.0.0".into()),
+        ] {
+            let mut st = tab_state(view::Tab::Overview);
+            st.modal = view::Modal::Update(u);
+            out.push(pt_br(st, 120, 30));
+        }
+        out
+    };
+    let missed = crate::i18n::misses::record(|| {
+        std::hint::black_box(screens());
+    });
+    let missed: Vec<&String> = missed
+        .iter()
+        .filter(|m| !is_value_or_acronym(m))
+        .filter(|m| !SAME_IN_PT_BR.contains(&m.as_str()))
+        .collect();
+    assert!(
+        missed.is_empty(),
+        "sem tradução pt-BR (traduzir em i18n::PT_BR ou, se for igual em português, listar em          SAME_IN_PT_BR): {missed:#?}"
+    );
+}
+
+/// Valores e siglas que passam pelo `tr` junto com os rótulos: números, unidades, "CPU", "C0".
+fn is_value_or_acronym(m: &str) -> bool {
+    if m.chars().any(|c| c.is_ascii_digit()) {
+        return true;
+    }
+    let words: Vec<&str> = m
+        .split(|c: char| !c.is_alphabetic())
+        .filter(|w| !w.is_empty())
+        .collect();
+    words
+        .iter()
+        .all(|w| w.chars().count() <= 2 || w.chars().all(char::is_uppercase))
+}
+
+/// Textos que o `tr` recebe e que ficam iguais em pt-BR: termos técnicos de uso corrente
+/// (frametime, kernel, handles), nomes de engine do driver (Copy, encode) e abreviações.
+const SAME_IN_PT_BR: &[&str] = &[
+    "/  esc",
+    "Clock",
+    "Comp",
+    "Copy",
+    "Dec",
+    "Driver",
+    "ETW, pipe",
+    "Enc",
+    "FT, lows",
+    "Handles",
+    "P-state",
+    "PCIe",
+    "PCIe RX",
+    "PCIe TX",
+    "Sensor",
+    "Tctl",
+    "cap",
+    "Tctl, CCD",
+    "Threads",
+    "app",
+    "clk",
+    "compositor",
+    "copy",
+    "cpu",
+    "decode",
+    "decoder",
+    "del",
+    "encode",
+    "encoder",
+    "enter",
+    "frametime",
+    "gpu",
+    "handles",
+    "kern",
+    "kernel",
+    "link",
+    "mem",
+    "mouse",
+    "proc",
+    "real",
+    "runtimes",
+    "temp",
+    "thr",
+    "virt",
+    "vram",
+    "zoom",
+];
+
 #[test]
 fn ajuda_pt_br() {
     let mut st = filled();
