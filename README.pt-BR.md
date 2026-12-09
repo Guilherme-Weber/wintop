@@ -61,7 +61,7 @@ Os números abaixo foram medidos num AMD Ryzen 7 5700X3D (16 threads), NVIDIA RT
 - **Memória:** `12,4 MiB` de working set e `38,8 MiB` de commit privado após 3 horas (`nvml.dll` responde por ~26 MiB; trocar o PDH de disco por `IOCTL_DISK_PERFORMANCE` economizou ~54 MiB).
 - **Seguro para anticheats:** a listagem de processos usa uma única chamada `NtQuerySystemInformation` sem abrir handles de processo; a inspeção sob demanda de runtimes da GPU recusa abrir o jogo ativo ou qualquer PID com o hook do RTSS.
 - **Execução elevada endurecida:** carregamento de DLLs travado em `System32`, instalação em `<Program Files>\wintop` com verificação de ACL por lista branca e tarefa agendada via COM `ITaskService` sem UAC, fronteira anti-symlink/junction para arquivos do usuário e atualização automática assinada com Ed25519. Detalhes em [docs/architecture.md](docs/architecture.md).
-- **Parsers verificados:** 293 testes na biblioteca (267 ativos + 26 ignorados: integração em hardware e o gerador das capturas), 15 testes nos `examples/` e 18 alvos de fuzzing executados por 2.000.000 de iterações cada com checagem de overflow ativada.
+- **Parsers verificados:** 299 testes na biblioteca (273 ativos + 26 ignorados: integração em hardware e o gerador das capturas), 15 testes nos `examples/` e 18 alvos de fuzzing executados por 2.000.000 de iterações cada com checagem de overflow ativada.
 
 ## Instalação
 

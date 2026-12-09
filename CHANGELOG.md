@@ -6,6 +6,36 @@ Todas as mudanças relevantes do projeto. Formato baseado em
 
 ## [Não lançado]
 
+## [1.4.11] - 2026-12-09
+
+### Alterado
+
+- Interface em `pt-BR` traduzida ao máximo: cartão da GPU (potência, vent., limitação, redução,
+  gráf, vídeo), memória (confirm., arq. pag, em espera, paginação ent/saí), VRAM (compart.,
+  física, sistema, navegador), jogo (GPU ocupada), aba GPU (mecanismos), aba Sensores
+  (Vent. 1, Limitação, Limite de redução) e cabeçalho da tabela de discos (barr., tipo, livre,
+  atv, leitura, escrita). Termos técnicos de uso corrente (kernel, frametime, handles, commit
+  nos processos como "Confirm.", nomes de engine do driver) seguem como no Windows.
+- Colunas de rótulos (RAM/commit/pagefile, VRAM/shared/phys e o cartão da GPU) com largura
+  calculada pelo texto traduzido: uma tradução mais longa alarga a coluna em vez de sobrepor o
+  texto. Conferido em 80x24, 120x30 e 160x48; em inglês o layout é idêntico ao da 1.4.10.
+
+### Corrigido
+
+- Interface em `pt-BR`: textos que apareciam em inglês ("power", "fans", "throttle",
+  "slowdown", "system", "browser", "shared", "standby", cabeçalho dos discos com "free" e
+  "act read write") e nomes de sensor longos que escondiam o valor na aba Sensores.
+
+### Testes
+
+- Regras de arquitetura verificadas pelo clippy (`clippy.toml`, `disallowed-methods` com o
+  motivo na mensagem): PDH localizado, Shared Memory fora do `shm`, `LoadLibrary*`, leitura
+  direta do registro, `OpenProcess`, `ReadProcessMemory` e `CreateToolhelp32Snapshot`.
+- Alocador contador nos testes (`src/alloc_count.rs`): as leituras do PDH, o desenho dos
+  gráficos, a tradução e a escolha do jogo do RTSS têm teste de zero alocação.
+- Teste que desenha as telas em `pt-BR` e falha com texto novo sem tradução, e teste que exige
+  o mesmo comprimento nas traduções de cabeçalhos alinhados.
+
 ## [1.4.10] - 2026-12-04
 
 ### Corrigido

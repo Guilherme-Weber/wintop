@@ -130,9 +130,11 @@ cargo test --release -- --ignored --test-threads=1 --nocapture carga_conhecida m
 
 ## Automated test and fuzz coverage
 
-Counts verified at v1.4.10:
+Counts verified at v1.4.11:
 
-- **Library tests (`cargo test --lib -- --list`):** 293 total (267 active unit/snapshot/fuzz tests + 26 `#[ignore]`: 25 hardware and live integration tests and the documentation screenshot generator).
+- **Library tests (`cargo test --lib -- --list`):** 299 total (273 active unit/snapshot/fuzz tests + 26 `#[ignore]`: 25 hardware and live integration tests and the documentation screenshot generator).
+- **Zero-allocation checks (`src/alloc_count.rs`):** a counting global allocator in the test build asserts that PDH array reads, braille graph rendering, `pt-BR` translation lookups, and RTSS game selection allocate nothing on the hot path, and that the footer failure scan allocates only per device, never per metric.
+- **Architecture lints (`clippy.toml`):** `disallowed-methods` blocks localized PDH counters, Shared Memory mapping outside `shm`, `LoadLibrary*`, raw registry reads, `OpenProcess`, `ReadProcessMemory`, and `CreateToolhelp32Snapshot`; each allowed call site carries `#[expect(..., reason)]`.
 - **Example parser tests (`cargo test --examples --locked -- --list`):** 15 active unit tests.
 - **Zero-dependency fuzzer (`src/fuzz.rs`):** 18 `fuzz_*` targets covering `config.toml`, hex colors, Windows path checks, PDH instance strings, RTSS Shared Memory v2 layouts and the frametime pipe, 1%/0.1% low calculations, ETW TraceLogging payloads, SMART buffers, SMBIOS Type 17 tables, pagefile lists, process lists, unified CPU topology and affinity pins, disk layouts and activity, VRAM breakdowns, signed update ZIP structures, and updater version ordering.
   - Default test suite and CI run: 20,000 iterations per target.
