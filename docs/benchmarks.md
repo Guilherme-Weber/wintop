@@ -48,6 +48,7 @@ Earlier controlled measurements across versions on the same Ryzen 7 5700X3D + RT
 | Fullscreen 2560×1440 (Windows Terminal, Overview idle) | v1.0 / v1.1 | 0.06% – 0.10% | 25.7 – 27.0 MiB | 1000 ms interval |
 | Active 120 FPS D3D11 load with ETW DXGI + Reflex PCL markers | v1.2.0 | 0.081% (`wintop` only) | ~26 MiB | Up from 0.039% without ETW |
 | 2-minute soak sample (`scripts/soak.ps1`, `conhost`) | v1.0 | 0.06% – 0.08% | ~26 MiB WS / 34 MiB commit | Zero handle or memory growth |
+| Dependency-update A/B against v1.6.0 (default `conhost` window, Overview idle, 2 × 90 s each, portable copies) | v1.6.1 | 0.039% (`wintop` only), 0.38% with `conhost` | 37.8 MiB (54.0 MiB WS) | v1.6.0 on the same run: 0.037%, 0.39%, 37.5 MiB (54.1 MiB WS); same 404 handles |
 
 ### Memory footprint breakdown
 
@@ -133,7 +134,7 @@ cargo test --release -- --ignored --test-threads=1 --nocapture carga_conhecida m
 
 ## Automated test and fuzz coverage
 
-Counts verified at v1.6.0:
+Counts verified at v1.6.1:
 
 - **Library tests (`cargo test --lib -- --list`):** 320 total (294 active unit/snapshot/fuzz tests + 26 `#[ignore]`: 25 hardware and live integration tests and the documentation screenshot generator).
 - **Zero-allocation checks (`src/alloc_count.rs`):** a counting global allocator in the test build asserts that PDH array reads, braille graph rendering, `pt-BR` translation lookups, and RTSS game selection allocate nothing on the hot path, and that the footer failure scan allocates only per device, never per metric.

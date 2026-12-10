@@ -6,6 +6,8 @@ Todas as mudanças relevantes do projeto. Formato baseado em
 
 ## [Não lançado]
 
+## [1.6.1] - 2026-12-10
+
 ### Segurança
 
 - `toml_edit` 0.23 -> 0.25: inclui a correção de pânico ao ler inteiros com base, sublinhado e
