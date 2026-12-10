@@ -389,7 +389,7 @@ mod tests {
         with_task_folder("connect", |folder| {
             // SAFETY: `folder` é um `ITaskFolder` válido retornado por `GetFolder("\\")`.
             let path = unsafe { folder.Path()? };
-            assert_eq!(path.to_string(), "\\");
+            assert_eq!(path, "\\");
             Ok(())
         })
         .expect("ITaskService conectado");

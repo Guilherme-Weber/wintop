@@ -6,6 +6,18 @@ Todas as mudanças relevantes do projeto. Formato baseado em
 
 ## [Não lançado]
 
+### Segurança
+
+- `toml_edit` 0.23 -> 0.25: inclui a correção de pânico ao ler inteiros com base, sublinhado e
+  caractere inválido (0.24.1); o `config.toml` passa por esse parser. O arquivo de configuração
+  agora também aceita a sintaxe TOML 1.1 (tabelas inline multilinha, vírgula final).
+- Dependências atualizadas: `windows` 0.62 -> 0.101 (campos `BOOLEAN` do Win32 agora são `u8`;
+  ajustes em `power.rs` e `userfile.rs`), crates indiretos no `Cargo.lock` (respeitando o prazo
+  de 7 dias; o `serde` fica na 1.0.228 porque a 1.0.229 foi retirada pelo autor), Rust 1.100.1 e
+  `cargo-audit` 0.23.0 na CI. Sem mudança visível: `--check` elevado com as mesmas 219 métricas e
+  os mesmos estados da 1.6.0, tempo de CPU e tempos de coleta equivalentes, executável do mesmo
+  tamanho.
+
 ## [1.6.0] - 2026-12-09
 
 ### Adicionado

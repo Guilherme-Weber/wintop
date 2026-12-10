@@ -36,7 +36,7 @@ jobs:
       # cargo-about é do pacote abaixo.
       - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
         with:
-          tool: cargo-audit@0.22.1,cargo-about@0.9.3
+          tool: cargo-audit@0.23.0,cargo-about@0.9.3
       # O pacote da release em toda execução (build de release com LTO, CRT estático, manifesto,
       # ícone, avisos de licença): um problema no empacotamento aparece antes da tag.
       - name: Inno Setup

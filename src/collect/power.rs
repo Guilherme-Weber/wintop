@@ -27,7 +27,7 @@ fn decode_power(
 ) -> Option<Battery> {
     let has_battery_status =
         status.BatteryFlag != 255 && (status.BatteryFlag & BATTERY_FLAG_NO_BATTERY) == 0;
-    let has_battery_state = state.is_some_and(|s| s.BatteryPresent);
+    let has_battery_state = state.is_some_and(|s| s.BatteryPresent != 0);
     if !has_battery_status && !has_battery_state {
         return None;
     }
@@ -35,13 +35,13 @@ fn decode_power(
     let ac_online = match status.ACLineStatus {
         1 => true,
         0 => false,
-        _ => state.is_some_and(|s| s.AcOnLine),
+        _ => state.is_some_and(|s| s.AcOnLine != 0),
     };
     let charging = state.map_or(
         status.BatteryFlag != 255 && (status.BatteryFlag & BATTERY_FLAG_CHARGING) != 0,
-        |s| s.Charging,
+        |s| s.Charging != 0,
     );
-    let discharging = state.map_or(!ac_online && !charging, |s| s.Discharging);
+    let discharging = state.map_or(!ac_online && !charging, |s| s.Discharging != 0);
 
     let percent = if status.BatteryLifePercent <= 100 {
         Some(status.BatteryLifePercent)
@@ -143,8 +143,8 @@ mod tests {
             ..Default::default()
         };
         let state = SYSTEM_BATTERY_STATE {
-            AcOnLine: true,
-            BatteryPresent: false,
+            AcOnLine: 1,
+            BatteryPresent: 0,
             ..Default::default()
         };
         assert_eq!(decode_power(&status, Some(&state)), None);
@@ -160,9 +160,9 @@ mod tests {
             ..Default::default()
         };
         let state = SYSTEM_BATTERY_STATE {
-            AcOnLine: false,
-            BatteryPresent: true,
-            Discharging: true,
+            AcOnLine: 0,
+            BatteryPresent: 1,
+            Discharging: 1,
             Rate: (-14_250i32) as u32,
             EstimatedTime: 3 * 3600 + 10 * 60,
             ..Default::default()
@@ -186,9 +186,9 @@ mod tests {
             ..Default::default()
         };
         let state = SYSTEM_BATTERY_STATE {
-            AcOnLine: true,
-            BatteryPresent: true,
-            Charging: true,
+            AcOnLine: 1,
+            BatteryPresent: 1,
+            Charging: 1,
             Rate: i32::MIN as u32,
             ..Default::default()
         };

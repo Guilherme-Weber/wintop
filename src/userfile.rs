@@ -684,7 +684,7 @@ fn rename_over(h: HANDLE, to: &Path) -> Result<(), String> {
     let info = buf.as_mut_ptr().cast::<FILE_RENAME_INFO>();
     // SAFETY: buffer alinhado com espaço para o cabeçalho e o nome; campos escritos no lugar.
     unsafe {
-        (*info).Anonymous.ReplaceIfExists = true;
+        (*info).Anonymous.ReplaceIfExists = 1;
         (*info).RootDirectory = HANDLE::default();
         (*info).FileNameLength = name_bytes;
         std::ptr::copy_nonoverlapping(
@@ -700,7 +700,7 @@ fn rename_over(h: HANDLE, to: &Path) -> Result<(), String> {
 /// Marca o arquivo de `h` para apagar quando o último handle fechar.
 fn delete_on_close(h: HANDLE) -> windows::core::Result<()> {
     use windows::Win32::Storage::FileSystem::{FILE_DISPOSITION_INFO, FileDispositionInfo};
-    let d = FILE_DISPOSITION_INFO { DeleteFile: true };
+    let d = FILE_DISPOSITION_INFO { DeleteFile: 1 };
     // SAFETY: handle aberto com DELETE; estrutura local.
     unsafe {
         SetFileInformationByHandle(
