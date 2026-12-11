@@ -59,7 +59,7 @@ Numbers below were measured on an AMD Ryzen 7 5700X3D (16 threads), NVIDIA RTX 5
 
 - **CPU overhead:** `0.050%` system CPU average for `wintop.exe` over 3.07 hours of live uptime (`0.075%` `wintop.exe` + `0.296%` `conhost.exe` over a 30 s live sample; `0.06%–0.10%` combined in fullscreen Windows Terminal).
 - **Memory footprint:** `12.4 MiB` working set / `38.8 MiB` private commit after 3 hours (`nvml.dll` accounts for ~26 MiB; replacing disk PDH with `IOCTL_DISK_PERFORMANCE` saved ~54 MiB).
-- **Anticheat-safe design:** process listing uses a single `NtQuerySystemInformation` call without opening process handles; on-demand GPU runtime inspection and process affinity/priority controls refuse to open the active game or any RTSS-hooked PID.
+- **Anticheat-safe design:** process listing uses a single `NtQuerySystemInformation` call without opening process handles; on-demand GPU runtime inspection (which reads process memory) refuses to open the active game or any RTSS-hooked PID. Affinity and priority changes never read process memory (same access as Task Manager), so they also work on games; if an anticheat denies access, the process shows as `protected`.
 - **Hardened elevated execution:** static and dynamic DLL loading locked to `System32`, ACL-verified `<Program Files>\wintop` install with native COM `ITaskService` no-UAC launch, anti-symlink/junction user file boundary, and Ed25519-signed in-place updates. Full details in [docs/architecture.md](docs/architecture.md).
 - **Verified parsers:** 320 library tests (294 active + 26 ignored: hardware integration tests and the screenshot generator), 15 example tests, and 18 fuzz targets verified at 2,000,000 iterations each with overflow checks enabled.
 

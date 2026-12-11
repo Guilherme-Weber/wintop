@@ -35,7 +35,6 @@ pub(in crate::ui) enum Effect {
     },
     OpenAffinity {
         targets: Vec<ProcTarget>,
-        protected: Vec<u32>,
         has_smt: bool,
     },
     ApplyAffinity {
@@ -43,16 +42,13 @@ pub(in crate::ui) enum Effect {
         mask: u64,
         selected_cpus: u32,
         total_cpus: u32,
-        protected: Vec<u32>,
     },
     OpenPriority {
         targets: Vec<ProcTarget>,
-        protected: Vec<u32>,
     },
     ApplyPriority {
         targets: Vec<ProcTarget>,
         priority: Priority,
-        protected: Vec<u32>,
     },
     RunRuntimes(RuntimeJob),
     StartUpdate(String),
@@ -315,14 +311,12 @@ impl State {
                             let targets = ui.active_targets().to_vec();
                             let selected_cpus = ui.selected_count();
                             let total_cpus = ui.total_count();
-                            let protected = self.anticheat_pids();
                             self.modal = Modal::None;
                             effects.push(Effect::ApplyAffinity {
                                 targets,
                                 mask,
                                 selected_cpus,
                                 total_cpus,
-                                protected,
                             });
                         }
                     }
@@ -341,13 +335,8 @@ impl State {
                     if lower(k.code) == KeyCode::Char('y') {
                         let targets = ui.active_targets().to_vec();
                         let priority = ui.chosen();
-                        let protected = self.anticheat_pids();
                         self.modal = Modal::None;
-                        effects.push(Effect::ApplyPriority {
-                            targets,
-                            priority,
-                            protected,
-                        });
+                        effects.push(Effect::ApplyPriority { targets, priority });
                     } else {
                         ui.confirm_realtime = false;
                     }
@@ -371,13 +360,8 @@ impl State {
                             ui.confirm_realtime = true;
                         } else {
                             let targets = ui.active_targets().to_vec();
-                            let protected = self.anticheat_pids();
                             self.modal = Modal::None;
-                            effects.push(Effect::ApplyPriority {
-                                targets,
-                                priority,
-                                protected,
-                            });
+                            effects.push(Effect::ApplyPriority { targets, priority });
                         }
                     }
                     _ => dirty = false,
@@ -551,7 +535,6 @@ impl State {
                 if let Some(targets) = self.selected_proc_tree() {
                     effects.push(Effect::OpenAffinity {
                         targets,
-                        protected: self.anticheat_pids(),
                         has_smt: self.cpu_has_smt(),
                     });
                 } else {
@@ -560,10 +543,7 @@ impl State {
             }
             KeyCode::Char('n') if self.tab == Tab::Processes => {
                 if let Some(targets) = self.selected_proc_tree() {
-                    effects.push(Effect::OpenPriority {
-                        targets,
-                        protected: self.anticheat_pids(),
-                    });
+                    effects.push(Effect::OpenPriority { targets });
                 } else {
                     return false;
                 }

@@ -5,8 +5,13 @@
 //! afinidade/prioridade, com privilégio mínimo (`PROCESS_QUERY_LIMITED_INFORMATION` na leitura;
 //! `PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SET_INFORMATION` na escrita), validando antes:
 //! - não ser processo crítico do sistema (`pid <= 4` ou `CRITICAL`);
-//! - não ser o jogo ativo nem processo com hook do RTSS (regra anticheat);
 //! - identidade atual (`pid + name + create`) para evitar PID reaproveitado.
+//!
+//! Jogos e apps 3D (com o hook do RTSS) podem ser alterados: afinidade e prioridade não leem
+//! memória do processo (o mesmo acesso do Gerenciador de Tarefas), e ajustar a afinidade de jogos
+//! é um uso comum (ex.: Far Cry 3 só roda bem com 4 threads). Se o anticheat ou o Windows negar o
+//! acesso, o processo aparece como `protected`. A regra anticheat continua na leitura de módulos
+//! (`modules`, que lê memória do processo).
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::os::windows::io::AsRawHandle;
@@ -23,8 +28,6 @@ use windows::Win32::System::Threading::{
 use super::procs::{identities_now, identity_of, is_critical};
 use crate::model::Proc;
 use crate::win::own;
-
-const ANTICHEAT_SKIP: &str = "skipped: 3D app hooked by RTSS (anticheat safety)";
 
 /// Identidade estável de um processo alvo (PID + nome + instante de criação FILETIME).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -128,7 +131,6 @@ pub struct BatchOutcome {
     pub total: usize,
     pub updated: usize,
     pub protected: usize,
-    pub skipped_anticheat: usize,
     pub gone: usize,
     pub failed: usize,
     pub first_err: Option<String>,
@@ -152,9 +154,6 @@ impl BatchOutcome {
             if let Some(err) = &self.first_err {
                 return (err.clone(), true);
             }
-            if self.skipped_anticheat > 0 {
-                return (ANTICHEAT_SKIP.to_string(), true);
-            }
             if self.protected > 0 {
                 return ("protected".to_string(), true);
             }
@@ -167,9 +166,6 @@ impl BatchOutcome {
         let mut skipped = Vec::new();
         if self.protected > 0 {
             skipped.push(format!("{} protected", self.protected));
-        }
-        if self.skipped_anticheat > 0 {
-            skipped.push(format!("{} anticheat", self.skipped_anticheat));
         }
         if self.gone > 0 {
             skipped.push(format!("{} exited", self.gone));
@@ -230,19 +226,9 @@ pub fn subtree_targets(list: &[Proc], root: &Proc) -> Vec<ProcTarget> {
     out
 }
 
-/// Verifica se `pid` é o jogo ativo ou está enganchado pelo RTSS.
-fn collect_anticheat_pids(protected: &[u32]) -> HashSet<u32> {
-    let mut set: HashSet<u32> = protected.iter().copied().collect();
-    // Se o RTSS estiver rodando, relê a Shared Memory agora para pegar apps 3D recém-abertos.
-    if let Ok(now) = super::rtss::hooked_now() {
-        set.extend(now);
-    }
-    set
-}
-
 #[expect(
     clippy::disallowed_methods,
-    reason = "pedido explícito do usuário na aba Processos; acesso mínimo após validar anticheat, críticos e identidade"
+    reason = "pedido explícito do usuário na aba Processos; acesso mínimo (sem leitura de memória) após validar críticos e identidade"
 )]
 fn open_minimal(
     pid: u32,
@@ -271,13 +257,9 @@ fn query_group_count(h: HANDLE) -> u16 {
 }
 
 /// Lê a afinidade de CPU atual de um processo sob demanda (ao abrir o balão de afinidade).
-pub fn read_affinity(target: &ProcTarget, protected: &[u32]) -> Result<AffinityInfo, String> {
+pub fn read_affinity(target: &ProcTarget) -> Result<AffinityInfo, String> {
     if is_critical(target.pid, &target.name) {
         return Err(format!("{} is a critical system process", target.name));
-    }
-    let anticheat = collect_anticheat_pids(protected);
-    if anticheat.contains(&target.pid) {
-        return Err(ANTICHEAT_SKIP.into());
     }
     match identity_of(target.pid)? {
         Some((n, c)) if n == target.name && c == target.create => {}
@@ -325,13 +307,9 @@ pub fn read_affinity(target: &ProcTarget, protected: &[u32]) -> Result<AffinityI
 }
 
 /// Lê a classe de prioridade atual de um processo sob demanda (ao abrir o balão de prioridade).
-pub fn read_priority(target: &ProcTarget, protected: &[u32]) -> Result<Priority, String> {
+pub fn read_priority(target: &ProcTarget) -> Result<Priority, String> {
     if is_critical(target.pid, &target.name) {
         return Err(format!("{} is a critical system process", target.name));
-    }
-    let anticheat = collect_anticheat_pids(protected);
-    if anticheat.contains(&target.pid) {
-        return Err(ANTICHEAT_SKIP.into());
     }
     match identity_of(target.pid)? {
         Some((n, c)) if n == target.name && c == target.create => {}
@@ -365,7 +343,7 @@ pub fn read_priority(target: &ProcTarget, protected: &[u32]) -> Result<Priority,
 }
 
 /// Aplica a máscara de afinidade `mask` a um ou mais alvos (processo único ou árvore).
-pub fn apply_affinity(targets: &[ProcTarget], mask: u64, protected: &[u32]) -> BatchOutcome {
+pub fn apply_affinity(targets: &[ProcTarget], mask: u64) -> BatchOutcome {
     let mut out = BatchOutcome {
         total: targets.len(),
         ..Default::default()
@@ -383,7 +361,6 @@ pub fn apply_affinity(targets: &[ProcTarget], mask: u64, protected: &[u32]) -> B
             return out;
         }
     };
-    let anticheat = collect_anticheat_pids(protected);
     let access = PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SET_INFORMATION;
 
     for t in targets {
@@ -391,12 +368,6 @@ pub fn apply_affinity(targets: &[ProcTarget], mask: u64, protected: &[u32]) -> B
             out.protected += 1;
             out.first_err
                 .get_or_insert_with(|| format!("{} is a critical system process", t.name));
-            continue;
-        }
-        if anticheat.contains(&t.pid) {
-            out.skipped_anticheat += 1;
-            out.first_err
-                .get_or_insert_with(|| ANTICHEAT_SKIP.to_string());
             continue;
         }
         match ids.get(&t.pid) {
@@ -471,11 +442,7 @@ pub fn apply_affinity(targets: &[ProcTarget], mask: u64, protected: &[u32]) -> B
 }
 
 /// Aplica a classe de prioridade `priority` a um ou mais alvos (processo único ou árvore).
-pub fn apply_priority(
-    targets: &[ProcTarget],
-    priority: Priority,
-    protected: &[u32],
-) -> BatchOutcome {
+pub fn apply_priority(targets: &[ProcTarget], priority: Priority) -> BatchOutcome {
     let mut out = BatchOutcome {
         total: targets.len(),
         ..Default::default()
@@ -488,7 +455,6 @@ pub fn apply_priority(
             return out;
         }
     };
-    let anticheat = collect_anticheat_pids(protected);
     let access = PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SET_INFORMATION;
 
     for t in targets {
@@ -496,12 +462,6 @@ pub fn apply_priority(
             out.protected += 1;
             out.first_err
                 .get_or_insert_with(|| format!("{} is a critical system process", t.name));
-            continue;
-        }
-        if anticheat.contains(&t.pid) {
-            out.skipped_anticheat += 1;
-            out.first_err
-                .get_or_insert_with(|| ANTICHEAT_SKIP.to_string());
             continue;
         }
         match ids.get(&t.pid) {
@@ -590,43 +550,21 @@ mod tests {
     }
 
     #[test]
-    fn recusa_criticos_e_anticheat_sem_abrir() {
+    fn recusa_criticos_sem_abrir() {
         let sys = ProcTarget {
             pid: 4,
             name: "System".into(),
             create: 0,
         };
-        assert!(read_affinity(&sys, &[]).unwrap_err().contains("critical"));
-        assert!(read_priority(&sys, &[]).unwrap_err().contains("critical"));
+        assert!(read_affinity(&sys).unwrap_err().contains("critical"));
+        assert!(read_priority(&sys).unwrap_err().contains("critical"));
 
         let csrss = ProcTarget {
             pid: 500,
             name: "CSRSS.EXE".into(),
             create: 1,
         };
-        assert!(read_affinity(&csrss, &[]).unwrap_err().contains("critical"));
-
-        let game = ProcTarget {
-            pid: 4242,
-            name: "game.exe".into(),
-            create: 100,
-        };
-        assert!(
-            read_affinity(&game, &[4242])
-                .unwrap_err()
-                .contains("anticheat")
-        );
-        assert!(
-            read_priority(&game, &[4242])
-                .unwrap_err()
-                .contains("anticheat")
-        );
-        let res = apply_affinity(std::slice::from_ref(&game), 0x3, &[4242]);
-        assert_eq!(res.updated, 0);
-        assert_eq!(res.skipped_anticheat, 1);
-        let res = apply_priority(&[game], Priority::High, &[4242]);
-        assert_eq!(res.updated, 0);
-        assert_eq!(res.skipped_anticheat, 1);
+        assert!(read_affinity(&csrss).unwrap_err().contains("critical"));
     }
 
     #[test]
@@ -642,30 +580,30 @@ mod tests {
         let target = ProcTarget { pid, name, create };
 
         // Afinidade: lê, restringe ao 1º bit válido, relê e valida.
-        let info = read_affinity(&target, &[]).expect("lê afinidade");
+        let info = read_affinity(&target).expect("lê afinidade");
         assert!(info.system_mask != 0 && info.process_mask != 0);
         let first_bit = 1u64 << info.system_mask.trailing_zeros();
-        let res = apply_affinity(std::slice::from_ref(&target), first_bit, &[]);
+        let res = apply_affinity(std::slice::from_ref(&target), first_bit);
         assert_eq!(res.updated, 1, "{res:?}");
-        let after = read_affinity(&target, &[]).expect("relê afinidade");
+        let after = read_affinity(&target).expect("relê afinidade");
         assert_eq!(after.process_mask, first_bit);
 
         // Máscara vazia é recusada.
-        let empty = apply_affinity(std::slice::from_ref(&target), 0, &[]);
+        let empty = apply_affinity(std::slice::from_ref(&target), 0);
         assert_eq!(empty.updated, 0);
         assert_eq!(empty.failed, 1);
 
         // Prioridade: lê a herdada (no runner do CI pode ser BelowNormal), troca para outra classe
         // que não exige elevação (`BelowNormal` ou `Idle`), relê e valida.
-        let orig = read_priority(&target, &[]).expect("lê prioridade");
+        let orig = read_priority(&target).expect("lê prioridade");
         let next = if orig == Priority::BelowNormal {
             Priority::Idle
         } else {
             Priority::BelowNormal
         };
-        let res = apply_priority(std::slice::from_ref(&target), next, &[]);
+        let res = apply_priority(std::slice::from_ref(&target), next);
         assert_eq!(res.updated, 1, "{res:?}");
-        assert_eq!(read_priority(&target, &[]).expect("relê prioridade"), next);
+        assert_eq!(read_priority(&target).expect("relê prioridade"), next);
 
         // Identidade incorreta é recusada sem tocar no processo.
         let wrong = ProcTarget {
@@ -673,11 +611,11 @@ mod tests {
             ..target
         };
         assert!(
-            read_priority(&wrong, &[])
+            read_priority(&wrong)
                 .unwrap_err()
                 .contains("process changed")
         );
-        let res = apply_priority(&[wrong], Priority::Idle, &[]);
+        let res = apply_priority(&[wrong], Priority::Idle);
         assert_eq!(res.updated, 0);
         assert_eq!(res.gone, 1);
 
@@ -721,12 +659,12 @@ mod tests {
         let blocked = BatchOutcome {
             total: 2,
             protected: 1,
-            skipped_anticheat: 1,
+            gone: 1,
             ..Default::default()
         };
         assert_eq!(
             blocked.toast("affinity updated", "4/16 CPUs", None),
-            ("no process updated (1 protected, 1 anticheat)".into(), true)
+            ("no process updated (1 protected, 1 exited)".into(), true)
         );
     }
 }

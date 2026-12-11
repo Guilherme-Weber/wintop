@@ -253,13 +253,9 @@ impl LoopRuntime<'_> {
                 };
                 st.show_toast(msg, err, Instant::now());
             }
-            Effect::OpenAffinity {
-                targets,
-                protected,
-                has_smt,
-            } => {
+            Effect::OpenAffinity { targets, has_smt } => {
                 if let Some(root) = targets.first() {
-                    match crate::collect::proc_ctl::read_affinity(root, &protected) {
+                    match crate::collect::proc_ctl::read_affinity(root) {
                         Ok(info) => {
                             st.modal = view::Modal::Affinity(view::AffinityUi::new(
                                 targets, info, has_smt,
@@ -274,9 +270,8 @@ impl LoopRuntime<'_> {
                 mask,
                 selected_cpus,
                 total_cpus,
-                protected,
             } => {
-                let outcome = crate::collect::proc_ctl::apply_affinity(&targets, mask, &protected);
+                let outcome = crate::collect::proc_ctl::apply_affinity(&targets, mask);
                 let single = (targets.len() == 1)
                     .then(|| targets.first().map(|t| (t.name.as_str(), t.pid)))
                     .flatten();
@@ -284,9 +279,9 @@ impl LoopRuntime<'_> {
                 let (msg, err) = outcome.toast("affinity updated", &detail, single);
                 st.show_toast(msg, err, Instant::now());
             }
-            Effect::OpenPriority { targets, protected } => {
+            Effect::OpenPriority { targets } => {
                 if let Some(root) = targets.first() {
-                    match crate::collect::proc_ctl::read_priority(root, &protected) {
+                    match crate::collect::proc_ctl::read_priority(root) {
                         Ok(cur) => {
                             st.modal = view::Modal::Priority(view::PriorityUi::new(targets, cur));
                         }
@@ -294,13 +289,8 @@ impl LoopRuntime<'_> {
                     }
                 }
             }
-            Effect::ApplyPriority {
-                targets,
-                priority,
-                protected,
-            } => {
-                let outcome =
-                    crate::collect::proc_ctl::apply_priority(&targets, priority, &protected);
+            Effect::ApplyPriority { targets, priority } => {
+                let outcome = crate::collect::proc_ctl::apply_priority(&targets, priority);
                 let single = (targets.len() == 1)
                     .then(|| targets.first().map(|t| (t.name.as_str(), t.pid)))
                     .flatten();

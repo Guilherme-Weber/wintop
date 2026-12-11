@@ -998,19 +998,6 @@ impl State {
         }
     }
 
-    /// PIDs que não devem ser abertos por segurança anticheat (jogo ativo + apps com hook do RTSS),
-    /// mesmo quando o RTSS não está instalado/rodando (devolve vazio se não houver jogo conhecido).
-    pub fn anticheat_pids(&self) -> Vec<u32> {
-        let Some(f) = &self.fps else {
-            return Vec::new();
-        };
-        let mut v = f.hooked.clone();
-        if let Ok(g) = &f.game {
-            v.push(g.pid);
-        }
-        v
-    }
-
     /// `true` quando a CPU tem SMT/Hyper-Threading (`logical == cores * 2`).
     pub fn cpu_has_smt(&self) -> bool {
         self.fast

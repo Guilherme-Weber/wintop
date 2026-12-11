@@ -141,7 +141,7 @@ RTSS identifies the foreground 3D game and provides API, resolution, and GPU fra
 | Metric | Source | Elev. | Neutral state | Verification |
 | --- | --- | --- | --- | --- |
 | PID, name, parent tree, CPU %, private working set, private commit, threads, handles, disk read/write B/s | `NtQuerySystemInformation(SystemProcessInformation)` (single call, opens no process handles; slow thread, only active when **Processes** or **GPU** tab is visible) | | `waiting for the first collection` | Verified (`carga_conhecida`, `memoria_conhecida`, `escrita_conhecida`) |
-| CPU affinity & priority (on demand, keys `a` / `n`, single process or full subtree) | `OpenProcess` (`PROCESS_QUERY_LIMITED_INFORMATION` / `PROCESS_SET_INFORMATION`), `GetProcessAffinityMask` / `SetProcessAffinityMask`, `GetPriorityClass` / `SetPriorityClass`; never opens critical system processes, active game, or RTSS-hooked PIDs | | `protected`, `skipped: 3D app hooked by RTSS (anticheat safety)` | Verified (`roundtrip_afinidade_e_prioridade_em_processo_filho`) |
+| CPU affinity & priority (on demand, keys `a` / `n`, single process or full subtree) | `OpenProcess` (`PROCESS_QUERY_LIMITED_INFORMATION` / `PROCESS_SET_INFORMATION`), `GetProcessAffinityMask` / `SetProcessAffinityMask`, `GetPriorityClass` / `SetPriorityClass`; never opens critical system processes; games and RTSS-hooked 3D apps are allowed (no memory read) | | `protected` (critical process, or access denied by Windows or an anticheat) | Verified (`roundtrip_afinidade_e_prioridade_em_processo_filho`) |
 
 ## Sensors (Sensors tab)
 

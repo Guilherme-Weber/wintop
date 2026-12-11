@@ -6,6 +6,16 @@ Todas as mudanças relevantes do projeto. Formato baseado em
 
 ## [Não lançado]
 
+### Alterado
+
+- Afinidade de CPU e prioridade (teclas `a` e `n` na aba Processos) agora funcionam em jogos e
+  em qualquer app 3D com o hook do RTSS (por exemplo, programas próprios que desenham com a GPU),
+  que antes eram recusados com "app 3D com o hook do RTSS". Essas mudanças só abrem o processo
+  com `PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SET_INFORMATION` (o mesmo acesso do
+  Gerenciador de Tarefas, sem ler memória); se o Windows ou o anticheat negar o acesso, o processo
+  aparece como `protected`. Processos críticos do sistema continuam bloqueados, e a leitura de
+  runtimes da aba GPU (que lê a memória do processo) mantém a regra anticheat.
+
 ## [1.6.1] - 2026-12-10
 
 ### Segurança
