@@ -1,51 +1,55 @@
 name: ci
 
-# Lint, testes que não dependem de hardware, build de release e auditoria de dependências. Os
-# runners do GitHub não têm GPU NVIDIA, RTSS nem PawnIO: os programas de prova (examples/) só
-# são compilados aqui; os testes unitários deles rodam.
+# Lint, tests that do not need hardware, release build and dependency audit. GitHub runners
+# have no NVIDIA GPU, RTSS or PawnIO: the probe programs (examples/) are only compiled here;
+# their unit tests run.
 on:
-  # Só branches: numa tag, o release.yml roda estas checagens (sem execução duplicada).
+  # Branches only: on a tag, release.yml runs these checks (no duplicate run).
   push:
     branches: ['**']
   pull_request:
-  # Reaproveitado pelo release.yml (as mesmas checagens antes de empacotar).
+  # Reused by release.yml (the same checks before packaging).
   workflow_call:
+  # Daily: new RustSec advisories show up even without a push to the repository.
+  schedule:
+    - cron: '41 9 * * *'
 
 permissions:
   contents: read
 
 jobs:
   check:
-    # Imagem fixa (MSVC e SDK não mudam sem aviso); actions fixadas pelo SHA do commit.
+    # Pinned image (MSVC and the SDK do not change without notice); actions pinned by commit SHA.
     runs-on: windows-2025
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # Sem argumento, o rustup instala a toolchain de rust-toolchain.toml (com clippy e rustfmt).
+      # With no argument, rustup installs the toolchain of rust-toolchain.toml (with its components).
       - name: Toolchain
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - name: Formatação
+      - name: Formatting
         run: cargo fmt --check
       - name: Clippy
         run: cargo clippy --all-targets --locked -- -D warnings
-      - name: Testes
+      - name: Tests
         run: cargo test --locked
-      # Segurança: vulnerabilidades conhecidas nas dependências travadas (RustSec); o
-      # cargo-about é do pacote abaixo.
+      # Security: known vulnerabilities in the locked dependencies (RustSec); cargo-about is for
+      # the package below.
       - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
         with:
           tool: cargo-audit@0.23.0,cargo-about@0.9.3
-      # O pacote da release em toda execução (build de release com LTO, CRT estático, manifesto,
-      # ícone, avisos de licença): um problema no empacotamento aparece antes da tag.
+      # The release package on every run (release build with LTO, static CRT, manifest, icon,
+      # license notices): a packaging problem shows up before the tag.
       - name: Inno Setup
         shell: pwsh
         run: ./scripts/ensure-inno.ps1
-      - name: Pacote
+      - name: Package
         shell: pwsh
         run: ./scripts/package.ps1
-      - name: Auditoria de dependências
+      # .cargo/audit.toml: warnings (yanked, unmaintained, unsound) fail too.
+      - name: Dependency audit
         run: cargo audit
       # Same check as .githooks/pre-commit, for clones without the hook. git grep exits 1 when
       # nothing matches (fine) and 2+ on error (fails the step).
