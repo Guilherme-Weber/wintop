@@ -1,5 +1,7 @@
 # Configuration and controls reference
 
+**English** · [Português (Brasil)](pt-BR/configuration.md)
+
 `wintop` stores its configuration in a single TOML file that is generated with comments on first run. Changes made inside the TUI (interval, theme, pool fold, game box visibility) are written back automatically while preserving your comments and formatting. Manual edits to the file apply within a few seconds without restarting `wintop`.
 
 If the file contains a syntax error, `wintop` starts with defaults, shows a warning in the footer, and leaves your file untouched so edits are never lost.
@@ -107,7 +109,7 @@ Any individual color token can be overridden under `[colors]` using `"#rrggbb"` 
 | `1` – `4` or `Tab` / `Shift+Tab` | Switch tabs: **Overview**, **Processes**, **GPU**, **Sensors** |
 | `+` / `-` | Decrease or increase refresh interval in 100 ms steps (saved to `config.toml`) |
 | `p` or `Space` | Pause or resume screen updates (collectors keep running in the background) |
-| `r` | Reset session min/max values and game FPS/frametime history |
+| `r` | Reset session min/max values, the temperature history and the game FPS/frametime history |
 | `t` | Cycle color theme (saved to `config.toml`) |
 | `g` | Switch active GPU when more than one GPU is present (**Overview** and **GPU** tabs) |
 | `?` | Open or close the scrollable help overlay |
@@ -126,8 +128,11 @@ Any individual color token can be overridden under `[colors]` using `"#rrggbb"` 
 | Processes, GPU | `/` then type (`Esc` clears) | Filter rows by process name or PID (supports bracketed paste) |
 | Processes | `e` | Toggle parent/child process tree view |
 | Processes | `Del` | Terminate selected process after confirmation modal |
+| Processes | `a` | CPU affinity of the selected process or its tree: a grid of CPU threads (arrows or `h` `j` `k` `l` move, `Space` toggles, `a` all, `c` clear, `v` invert, `e` even threads on SMT CPUs, `Tab` switches between the process and its tree, `Enter` applies, `Esc` cancels) |
+| Processes | `n` | Priority of the selected process or its tree (`↑` / `↓` choose, `Tab` switches between the process and its tree, `Enter` applies; `Realtime` asks for confirmation with `y`) |
 | GPU | `Enter` | Inspect loaded GPU runtimes of selected process on demand (skipped on RTSS-hooked apps) |
 | Sensors | `↑` / `↓`, `PgUp` / `PgDn`, `Home` / `End` | Scroll sensor table |
+| Sensors | `z` | Cycle the view: table with temperature graphs, graphs only, table only (`Esc` returns to the first) |
 
 ### Mouse controls
 

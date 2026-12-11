@@ -157,17 +157,17 @@ graph_symbols = "auto"     # auto, braille, block
 check_updates = true       # Busca de atualização verificada por Ed25519
 ```
 
-Consulte [docs/configuration.md](docs/configuration.md) (em inglês) para todas as chaves, `[rtss] ignored`, cores personalizadas em `[colors]` e atalhos completos.
+Consulte o [guia de configuração e controles](docs/pt-BR/configuration.md) para todas as chaves, `[rtss] ignored`, cores personalizadas em `[colors]` e atalhos completos.
 
 ## Documentação
 
-A documentação técnica detalhada está em inglês na pasta `docs/`:
+O guia de uso está em português em [docs/pt-BR/configuration.md](docs/pt-BR/configuration.md). A documentação técnica detalhada está em inglês na pasta `docs/`:
 
 | Documento | Conteúdo |
 | --- | --- |
 | [docs/benchmarks.md](docs/benchmarks.md) | Consumo medido de CPU/RAM, latência por coletor, precisão contra cargas conhecidas e fuzzing |
 | [docs/architecture.md](docs/architecture.md) | Motor de três threads, pipeline ETW/RTSS, regras anti-anticheat e modelo de segurança elevado |
-| [docs/configuration.md](docs/configuration.md) | Referência completa de `config.toml`, temas, chaves `[colors]`, CLI e atalhos de teclado/mouse |
+| [docs/configuration.md](docs/configuration.md) | Referência completa de `config.toml`, temas, chaves `[colors]`, CLI e atalhos de teclado/mouse ([em português](docs/pt-BR/configuration.md)) |
 | [docs/metrics.md](docs/metrics.md) | Inventário fechado de métricas, APIs/registradores do Windows, estados neutros e validação em hardware |
 | [docs/divergences.md](docs/divergences.md) | Divergências diagnosticadas frente ao Gerenciador de Tarefas, Afterburner, HWiNFO e `nvidia-smi` |
 | [docs/spikes/](docs/spikes/stage0-feasibility.md) | Registros históricos dos spikes de viabilidade da Etapa 0 e de DLSS Frame Generation via ETW |
