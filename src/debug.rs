@@ -203,8 +203,7 @@ pub fn log(source: &str, message: &str) {
 }
 
 fn timestamp() -> String {
-    // SAFETY: sem pré-condições; devolve a estrutura por valor.
-    let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+    let t = crate::win::local_time();
     format!(
         "{:04}-{:02}-{:02} {:02}:{:02}:{:02}.{:03}",
         t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond, t.wMilliseconds

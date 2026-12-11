@@ -556,6 +556,12 @@ pub fn filetime(ft: FILETIME) -> u64 {
     (u64::from(ft.dwHighDateTime) << 32) | u64::from(ft.dwLowDateTime)
 }
 
+/// Local wall-clock time (log timestamps, the clock on the tab bar).
+pub fn local_time() -> windows::Win32::Foundation::SYSTEMTIME {
+    // SAFETY: no preconditions; returns the structure by value.
+    unsafe { windows::Win32::System::SystemInformation::GetLocalTime() }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

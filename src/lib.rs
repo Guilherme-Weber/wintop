@@ -4,26 +4,58 @@
 //! vezes e mostra o estado de cada métrica (só diagnostica; roda com a TUI aberta). Ver
 //! `docs/metrics.md`.
 
+// `unsafe` only in the modules that call Win32 (each carries `#[expect(unsafe_code)]`).
+#![deny(unsafe_code)]
+
 #[cfg(test)]
+#[expect(
+    unsafe_code,
+    reason = "test-only counting allocator: GlobalAlloc is an unsafe trait"
+)]
 mod alloc_count;
 mod catalog;
 mod check;
 mod collect;
 mod config;
 mod debug;
+#[expect(
+    unsafe_code,
+    reason = "stop events of the collector threads (CreateEventW, SetEvent, WaitForSingleObject)"
+)]
 mod engine;
 mod fmt;
 #[cfg(test)]
 mod fuzz;
 mod i18n;
 mod install;
+#[expect(
+    unsafe_code,
+    reason = "single-instance mutex in a private namespace with an Administrators boundary"
+)]
 mod instance;
 mod model;
+#[expect(
+    unsafe_code,
+    reason = "PDH queries (PdhAddEnglishCounterW and the counter buffers)"
+)]
 mod pdh;
+#[expect(
+    unsafe_code,
+    reason = "read-only views of third-party Shared Memory (MapViewOfFile, VirtualQuery)"
+)]
 mod shm;
 mod ui;
+#[expect(unsafe_code, reason = "WinHTTP transport of the signed self-updater")]
 mod update;
+#[expect(
+    unsafe_code,
+    reason = "checked user files: handles, final path and atomic replace through Win32"
+)]
 mod userfile;
+#[expect(
+    unsafe_code,
+    reason = "shared Win32 helpers (registry, handles, session, buffers)"
+)]
 mod win;
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -45,6 +77,10 @@ const CLOSE_WAIT: Duration = Duration::from_millis(4500);
 
 /// Roda numa thread criada pelo Windows: só marca a parada; o laço principal encerra o motor
 /// (as threads de coleta terminam e os handles são fechados) e sai de `run`.
+#[expect(
+    unsafe_code,
+    reason = "console control handler called by Windows (PHANDLER_ROUTINE)"
+)]
 unsafe extern "system" fn on_console_event(kind: u32) -> BOOL {
     std::panic::catch_unwind(|| {
         if matches!(kind, CTRL_C_EVENT | CTRL_BREAK_EVENT | CTRL_CLOSE_EVENT) {
@@ -203,6 +239,10 @@ Opening the installed copy (Start menu: wintop)..."
 
 /// Interface: motor + TUI até `q`, Esc, Ctrl+C, Ctrl+Break ou fechar a janela (ou até a
 /// atualização aceita ser aplicada: `Outcome::Restart`).
+#[expect(
+    unsafe_code,
+    reason = "installs the console control handler (SetConsoleCtrlHandler)"
+)]
 fn run_ui(mode: &install::Mode) -> ui::Outcome {
     // Ctrl+C pode chegar desligado, herdado de quem abriu o wintop (processo criado com
     // CREATE_NEW_PROCESS_GROUP ou que ignorava Ctrl+C): (NULL, FALSE) restaura o padrão.

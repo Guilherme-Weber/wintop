@@ -1,25 +1,79 @@
 //! Coletores. A thread rápida usa `FastCollectors`; a lenta, `SlowCollectors`. Cada coletor
 //! roda isolado por `catch_unwind`: um pânico vira falha daquela fonte, sem derrubar as outras.
 
+#[expect(
+    unsafe_code,
+    reason = "AMD ADLX/ADL2 telemetry: DLL symbols called through function pointers"
+)]
 mod amd_gpu;
+#[expect(
+    unsafe_code,
+    reason = "CPU topology, counters and thread pinning (NtQuerySystemInformation, SetThreadGroupAffinity)"
+)]
 mod cpu;
+#[expect(
+    unsafe_code,
+    reason = "disk IOCTLs (IOCTL_DISK_PERFORMANCE, storage properties)"
+)]
 mod disk;
 mod disk_temp;
+#[expect(
+    unsafe_code,
+    reason = "ETW real-time session for the game frames (StartTraceW, ProcessTrace)"
+)]
 pub mod etw;
+#[expect(unsafe_code, reason = "NVML and DXGI adapter queries")]
 mod gpu;
 mod gpu_engine;
 pub use gpu_engine::{is_3d, is_decode, is_encode};
+#[expect(
+    unsafe_code,
+    reason = "memory counters (GlobalMemoryStatusEx, NtQuerySystemInformation, SMBIOS)"
+)]
 mod memory;
+#[expect(
+    unsafe_code,
+    reason = "on-demand module list of a process (CreateToolhelp32Snapshot)"
+)]
 pub mod modules;
+#[expect(
+    unsafe_code,
+    reason = "network adapters and Wi-Fi (GetIfTable2, wlanapi)"
+)]
 mod net;
+#[expect(
+    unsafe_code,
+    reason = "own process usage (GetProcessTimes, GetProcessMemoryInfo)"
+)]
 mod own;
+#[expect(
+    unsafe_code,
+    reason = "PawnIO driver calls for CPU temperature and power"
+)]
 mod pawnio;
+#[expect(
+    unsafe_code,
+    reason = "battery and AC state (GetSystemPowerStatus, CallNtPowerInformation)"
+)]
 mod power;
 #[cfg(test)]
+#[expect(
+    unsafe_code,
+    reason = "test-only: stop event for the fps_probe runs (CreateEventW)"
+)]
 mod probe_tests;
+#[expect(
+    unsafe_code,
+    reason = "affinity and priority of a process (OpenProcess with minimal rights)"
+)]
 pub mod proc_ctl;
+#[expect(unsafe_code, reason = "process list from SystemProcessInformation")]
 pub mod procs;
 pub mod rtss;
+#[expect(
+    unsafe_code,
+    reason = "process names for the VRAM table from a Toolhelp process snapshot"
+)]
 mod vram;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -65,6 +119,7 @@ fn create<T>(name: &str, f: impl FnOnce() -> T) -> Result<T, String> {
     })
 }
 
+#[expect(unsafe_code, reason = "GetPerformanceInfo into a local structure")]
 fn perf_info() -> Result<PERFORMANCE_INFORMATION, String> {
     let mut pi = PERFORMANCE_INFORMATION {
         cb: size_of::<PERFORMANCE_INFORMATION>() as u32,

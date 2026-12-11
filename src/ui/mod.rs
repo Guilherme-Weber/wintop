@@ -3,6 +3,10 @@
 //! Redesenha só quando há dado novo, tecla ou mudança de tamanho. `ratatui::init` liga o modo
 //! raw e a tela alternativa e instala um panic hook que restaura o terminal.
 
+#[expect(
+    unsafe_code,
+    reason = "console font swap for consoles without braille (GetCurrentConsoleFontEx)"
+)]
 pub mod glyphs;
 pub mod theme;
 mod view;
@@ -497,8 +501,7 @@ type RuntimeResult = (u32, String, crate::model::Metric<Vec<&'static str>>);
 
 /// Hora local (hora, minuto, segundo) para a barra de abas.
 fn clock() -> (u16, u16, u16) {
-    // SAFETY: sem pré-condições; devolve a estrutura por valor.
-    let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+    let t = crate::win::local_time();
     (t.wHour, t.wMinute, t.wSecond)
 }
 
