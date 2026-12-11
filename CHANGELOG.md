@@ -8,6 +8,13 @@ All notable changes to this project. The format is based on
 
 ## [Unreleased]
 
+### Added
+
+- The configuration and controls guide is also in Portuguese
+  ([docs/pt-BR/configuration.md](docs/pt-BR/configuration.md)), and both versions now list the
+  affinity (`a`) and priority (`n`) keys of the Processes tab and the views of the Sensors tab
+  (`z`).
+
 ### Fixed
 
 - Sizes and rates just below a unit change no longer show the next unit's worth: 1,048,575

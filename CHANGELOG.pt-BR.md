@@ -8,6 +8,13 @@ Todas as mudanças relevantes do projeto. Formato baseado em
 
 ## [Não lançado]
 
+### Adicionado
+
+- O guia de configuração e controles também está em português
+  ([docs/pt-BR/configuration.md](docs/pt-BR/configuration.md)), e as duas versões agora trazem
+  as teclas de afinidade (`a`) e prioridade (`n`) da aba Processos e as visões da aba Sensores
+  (`z`).
+
 ### Corrigido
 
 - Tamanhos e taxas logo abaixo da troca de unidade não aparecem mais com o valor da unidade

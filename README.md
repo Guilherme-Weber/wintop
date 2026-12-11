@@ -165,7 +165,7 @@ See [docs/configuration.md](docs/configuration.md) for all keys, `[rtss] ignored
 | --- | --- |
 | [docs/benchmarks.md](docs/benchmarks.md) | Measured CPU/RAM overhead, per-collector latencies, synthetic load accuracy checks, and fuzz coverage |
 | [docs/architecture.md](docs/architecture.md) | Three-thread engine design, ETW/RTSS frame pipeline, anticheat rules, and elevated security model |
-| [docs/configuration.md](docs/configuration.md) | Full `config.toml` schema, themes, `[colors]` tokens, CLI options, and keyboard/mouse bindings |
+| [docs/configuration.md](docs/configuration.md) | Full `config.toml` schema, themes, `[colors]` tokens, CLI options, and keyboard/mouse bindings ([in Portuguese](docs/pt-BR/configuration.md)) |
 | [docs/metrics.md](docs/metrics.md) | Closed inventory of every metric, Windows API/register source, neutral states, and hardware verification |
 | [docs/divergences.md](docs/divergences.md) | Documented differences vs Task Manager, MSI Afterburner, HWiNFO, and `nvidia-smi` |
 | [docs/spikes/](docs/spikes/stage0-feasibility.md) | Historical feasibility records for Stage 0 hardware spikes and DLSS Frame Generation ETW research |
