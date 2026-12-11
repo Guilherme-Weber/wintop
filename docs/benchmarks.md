@@ -134,7 +134,7 @@ cargo test --release -- --ignored --test-threads=1 --nocapture carga_conhecida m
 
 ## Automated test and fuzz coverage
 
-Counts verified at v1.6.1:
+Counts verified at v1.6.2:
 
 - **Library tests (`cargo test --lib -- --list`):** 320 total (294 active unit/snapshot/fuzz tests + 26 `#[ignore]`: 25 hardware and live integration tests and the documentation screenshot generator).
 - **Zero-allocation checks (`src/alloc_count.rs`):** a counting global allocator in the test build asserts that PDH array reads, braille graph rendering, `pt-BR` translation lookups, and RTSS game selection allocate nothing on the hot path, and that the footer failure scan allocates only per device, never per metric.

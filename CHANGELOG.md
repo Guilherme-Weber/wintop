@@ -6,6 +6,8 @@ Todas as mudanças relevantes do projeto. Formato baseado em
 
 ## [Não lançado]
 
+## [1.6.2] - 2026-12-11
+
 ### Alterado
 
 - Afinidade de CPU e prioridade (teclas `a` e `n` na aba Processos) agora funcionam em jogos e

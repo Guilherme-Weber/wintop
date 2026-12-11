@@ -20,7 +20,7 @@
   <img src="docs/images/overview.png" alt="Aba Overview do wintop mostrando CPU, RAM, GPU, VRAM, discos, rede e FPS ao vivo via ETW com DLSS Frame Generation 4x" width="100%" />
 </p>
 
-O `wintop` concentra num único executável nativo de 3,39 MiB o uso de CPU por thread, temperatura e potência de processadores AMD e Intel, detalhamento de RAM comprimida, I/O e temperatura de cada disco (incluindo Windows Storage Spaces), gráfico espelhado de rede com detalhes de Wi-Fi, telemetria nativa de GPU NVIDIA (NVML) e AMD (ADLX + ADL2), VRAM unificada para APUs, status de bateria em notebooks, VRAM por processo e FPS/frametime de jogos com DLSS, FSR e XeSS Frame Generation.
+O `wintop` concentra num único executável nativo de 3,38 MiB o uso de CPU por thread, temperatura e potência de processadores AMD e Intel, detalhamento de RAM comprimida, I/O e temperatura de cada disco (incluindo Windows Storage Spaces), gráfico espelhado de rede com detalhes de Wi-Fi, telemetria nativa de GPU NVIDIA (NVML) e AMD (ADLX + ADL2), VRAM unificada para APUs, status de bateria em notebooks, VRAM por processo e FPS/frametime de jogos com DLSS, FSR e XeSS Frame Generation.
 
 Todas as métricas seguem uma regra direta: aberto como administrador, nada falha em silêncio. Uma fonte com problema aparece em vermelho com a causa exata; estados vazios esperados (como um HDD em repouso ou placa de rede desconectada) aparecem em cinza.
 
