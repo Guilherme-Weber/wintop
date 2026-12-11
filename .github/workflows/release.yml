@@ -41,7 +41,7 @@ jobs:
           if ("v$v" -ne $env:GITHUB_REF_NAME) { throw "tag $env:GITHUB_REF_NAME, Cargo.toml $v" }
       - name: Toolchain
         run: rustup toolchain install
-      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
         with:
           tool: cargo-about@0.9.3
       # Inno Setup para o instalador (já vem em algumas imagens; senão pelo Chocolatey).
