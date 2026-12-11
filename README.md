@@ -169,12 +169,14 @@ See [docs/configuration.md](docs/configuration.md) for all keys, `[rtss] ignored
 | [docs/metrics.md](docs/metrics.md) | Closed inventory of every metric, Windows API/register source, neutral states, and hardware verification |
 | [docs/divergences.md](docs/divergences.md) | Documented differences vs Task Manager, MSI Afterburner, HWiNFO, and `nvidia-smi` |
 | [docs/spikes/](docs/spikes/stage0-feasibility.md) | Historical feasibility records for Stage 0 hardware spikes and DLSS Frame Generation ETW research |
+| [docs/adr/](docs/adr/README.md) | Architecture decision records: the context of each decision and when to revisit it |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | Setup, checks before each commit, rules for a change, and the release steps |
 | [SECURITY.md](SECURITY.md) | Supported versions, threat model scope, and private vulnerability reporting |
 | [CHANGELOG.md](CHANGELOG.md) | Full release history ([in Portuguese](CHANGELOG.pt-BR.md)) |
 
 ## Building from source
 
-The Rust toolchain version is pinned in [rust-toolchain.toml](rust-toolchain.toml).
+The Rust toolchain version is pinned in [rust-toolchain.toml](rust-toolchain.toml). The full workflow (checks before each commit, regression script, rules for a change) is in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ```powershell
 cargo build --release
