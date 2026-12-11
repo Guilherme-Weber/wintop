@@ -171,12 +171,14 @@ A documentação técnica detalhada está em inglês na pasta `docs/`:
 | [docs/metrics.md](docs/metrics.md) | Inventário fechado de métricas, APIs/registradores do Windows, estados neutros e validação em hardware |
 | [docs/divergences.md](docs/divergences.md) | Divergências diagnosticadas frente ao Gerenciador de Tarefas, Afterburner, HWiNFO e `nvidia-smi` |
 | [docs/spikes/](docs/spikes/stage0-feasibility.md) | Registros históricos dos spikes de viabilidade da Etapa 0 e de DLSS Frame Generation via ETW |
+| [docs/adr/](docs/adr/README.md) | Registros de decisões de arquitetura: o contexto de cada decisão e quando revê-la |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | Ambiente, verificações antes de cada commit, regras de uma mudança e passos da release |
 | [SECURITY.md](SECURITY.md) | Versões suportadas, escopo do modelo de ameaça e reporte privado de vulnerabilidades |
 | [CHANGELOG.pt-BR.md](CHANGELOG.pt-BR.md) | Histórico completo de versões ([em inglês](CHANGELOG.md)) |
 
 ## Compilação a partir do código
 
-A versão do Rust é fixada em [rust-toolchain.toml](rust-toolchain.toml).
+A versão do Rust é fixada em [rust-toolchain.toml](rust-toolchain.toml). O fluxo completo (verificações antes de cada commit, script de regressão, regras de uma mudança) está em [CONTRIBUTING.md](CONTRIBUTING.md), em inglês.
 
 ```powershell
 cargo build --release
