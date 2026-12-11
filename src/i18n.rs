@@ -959,3 +959,49 @@ mod ",
         assert_eq!(Lang::from_code("pt"), None);
     }
 }
+
+#[cfg(test)]
+mod properties {
+    use super::*;
+    use proptest::prelude::*;
+
+    fn keys() -> Vec<&'static str> {
+        let mut k: Vec<&'static str> = PT_BR
+            .iter()
+            .map(|&(en, _)| en)
+            .filter(|en| !en.is_empty() && en.trim() == *en)
+            .collect();
+        k.sort_unstable();
+        k
+    }
+
+    proptest! {
+        /// English is the key: in en-US every text comes back unchanged.
+        #[test]
+        fn english_is_the_identity(s in "\\PC*") {
+            set(Lang::EnUs);
+            prop_assert_eq!(tr(&s), s.as_str());
+        }
+
+        /// In pt-BR the padding around a text survives the translation, translated or not.
+        #[test]
+        fn pt_br_keeps_the_padding(lead in " {0,3}", core in "\\PC*", trail in " {0,3}") {
+            set(Lang::PtBr);
+            let s = format!("{lead}{core}{trail}");
+            let out = tr(&s);
+            prop_assert!(out.starts_with(lead.as_str()), "{:?} -> {:?}", s, out);
+            prop_assert!(out.ends_with(trail.as_str()), "{:?} -> {:?}", s, out);
+        }
+
+        /// A table key with padding translates to the padded table entry.
+        #[test]
+        fn pt_br_translates_padded_keys(i in any::<prop::sample::Index>(), lead in " {0,3}", trail in " {0,3}") {
+            set(Lang::PtBr);
+            let keys = keys();
+            let key = keys[i.index(keys.len())];
+            let s = format!("{lead}{key}{trail}");
+            let expected = format!("{lead}{}{trail}", table()[key]);
+            prop_assert_eq!(tr(&s), expected.as_str());
+        }
+    }
+}

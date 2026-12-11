@@ -1628,3 +1628,54 @@ mod tests {
         assert_eq!(expired_target, None);
     }
 }
+
+#[cfg(test)]
+mod properties {
+    use super::*;
+    use proptest::prelude::*;
+
+    /// The definition, with a full sort: the mean frametime of the slowest 1% (0.1%) as FPS.
+    fn reference(samples: &[u32]) -> Option<(f64, f64)> {
+        let mut v: Vec<u32> = samples.iter().copied().filter(|&u| u > 0).collect();
+        let n = v.len();
+        if n < 100 {
+            return None;
+        }
+        v.sort_unstable_by(|a, b| b.cmp(a));
+        let fps = |s: &[u32]| {
+            1e6 / (s.iter().map(|&u| u64::from(u)).sum::<u64>() as f64 / s.len() as f64)
+        };
+        Some((fps(&v[..(n / 100).max(1)]), fps(&v[..(n / 1000).max(1)])))
+    }
+
+    proptest! {
+        /// The O(n) selection gives exactly the sorted definition, the 0.1% low is never above
+        /// the 1% low, and both sit between the slowest and the fastest frame.
+        #[test]
+        fn lows_match_the_sorted_definition(
+            samples in proptest::collection::vec(0u32..200_000, 0..3000),
+        ) {
+            let got = lows(samples.iter().copied());
+            prop_assert_eq!(got, reference(&samples));
+            if let Some((low1, low01)) = got {
+                let real: Vec<u32> = samples.iter().copied().filter(|&u| u > 0).collect();
+                let slowest = 1e6 / f64::from(*real.iter().max().expect("non-empty"));
+                let fastest = 1e6 / f64::from(*real.iter().min().expect("non-empty"));
+                prop_assert!(low01 <= low1);
+                prop_assert!(low01 >= slowest * (1.0 - 1e-12));
+                prop_assert!(low1 <= fastest * (1.0 + 1e-12));
+            }
+        }
+
+        /// Reusing the buffer gives the same result as a fresh one.
+        #[test]
+        fn lows_reuse_the_buffer(
+            a in proptest::collection::vec(1u32..100_000, 0..1500),
+            b in proptest::collection::vec(1u32..100_000, 0..1500),
+        ) {
+            let mut buf = Vec::new();
+            let _ = lows_into(&mut buf, a.iter().copied());
+            prop_assert_eq!(lows_into(&mut buf, b.iter().copied()), lows(b.iter().copied()));
+        }
+    }
+}
