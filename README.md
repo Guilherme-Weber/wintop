@@ -170,7 +170,7 @@ See [docs/configuration.md](docs/configuration.md) for all keys, `[rtss] ignored
 | [docs/divergences.md](docs/divergences.md) | Documented differences vs Task Manager, MSI Afterburner, HWiNFO, and `nvidia-smi` |
 | [docs/spikes/](docs/spikes/stage0-feasibility.md) | Historical feasibility records for Stage 0 hardware spikes and DLSS Frame Generation ETW research |
 | [SECURITY.md](SECURITY.md) | Supported versions, threat model scope, and private vulnerability reporting |
-| [CHANGELOG.md](CHANGELOG.md) | Full release history |
+| [CHANGELOG.md](CHANGELOG.md) | Full release history ([in Portuguese](CHANGELOG.pt-BR.md)) |
 
 ## Building from source
 
