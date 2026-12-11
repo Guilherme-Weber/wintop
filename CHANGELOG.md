@@ -6,6 +6,12 @@ Todas as mudanças relevantes do projeto. Formato baseado em
 
 ## [Não lançado]
 
+### Corrigido
+
+- Tamanhos e taxas logo abaixo da troca de unidade não aparecem mais com o valor da unidade
+  seguinte: 1.048.575 bytes aparece como `1.0 MB` (era `1024.0 KB`) e 999,97 bit/s como
+  `1.0 Kbps` (era `1000 bps`).
+
 ## [1.6.2] - 2026-12-11
 
 ### Alterado

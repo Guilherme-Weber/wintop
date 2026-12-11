@@ -113,6 +113,8 @@ test = true
 
 [dev-dependencies]
 insta = "1.49.0"
+# Property tests for pure logic (formatting, lows, history pooling, translation).
+proptest = { version = "1.12", default-features = false, features = ["std"] }
 tracelogging = "1"
 # Só para o `fps_probe` (janela D3D11 que gera FPS conhecido): não entram no binário.
 windows = { version = "0.101.0", features = [

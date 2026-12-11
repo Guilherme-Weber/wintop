@@ -826,3 +826,23 @@ mod segmented_tests {
         assert_eq!(buf[(5, 0)].fg, crate::ui::theme::th().dim);
     }
 }
+
+#[cfg(test)]
+mod properties {
+    use super::*;
+    use proptest::prelude::*;
+
+    proptest! {
+        /// Any activity above zero lights at least one dot, never more than the cell has, and
+        /// a larger value never lights fewer dots.
+        #[test]
+        fn dots_are_bounded_and_monotonic(a in -1.0f64..2.0, b in -1.0f64..2.0, max in 1usize..32) {
+            let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+            let (dl, dh) = (dots(lo, max), dots(hi, max));
+            prop_assert!(dl <= dh);
+            prop_assert!(dh <= max);
+            prop_assert_eq!(dl == 0, lo <= 0.0);
+            prop_assert_eq!(dots(f64::NAN, max), 0);
+        }
+    }
+}

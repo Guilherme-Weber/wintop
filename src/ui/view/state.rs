@@ -1426,3 +1426,58 @@ mod temp_history_tests {
         assert!(pts[0].is_finite() && pts[1].is_nan() && pts[2].is_finite());
     }
 }
+
+#[cfg(test)]
+mod temp_history_properties {
+    use super::*;
+    use proptest::prelude::*;
+
+    fn reading() -> impl Strategy<Value = f64> {
+        prop_oneof![1 => Just(f64::NAN), 8 => 0.0f64..130.0]
+    }
+
+    proptest! {
+        /// Max-pooling keeps the window bounded, every point in 0..=1 or a gap, and the
+        /// hottest reading of the hour visible whatever the width of the graph.
+        #[test]
+        fn pooling_keeps_the_peak(
+            values in proptest::collection::vec(reading(), 0..1600),
+            limit in 21.0f64..150.0,
+            max_points in 1usize..400,
+        ) {
+            let mut s = TempSeries::default();
+            for &v in &values {
+                s.push_bucket(v);
+            }
+            prop_assert!(s.0.len() <= TEMP_HISTORY);
+            let kept: Vec<f64> = s.0.iter().copied().collect();
+            let pts = s.sample_normalized(limit, max_points);
+            prop_assert_eq!(pts.len(), kept.len().min(max_points));
+            prop_assert!(pts.iter().all(|v| v.is_nan() || (0.0..=1.0).contains(v)));
+            let peak = kept.iter().copied().filter(|v| v.is_finite()).reduce(f64::max);
+            let shown = pts.iter().copied().filter(|v| v.is_finite()).reduce(f64::max);
+            let span = (limit - 20.0).max(1.0);
+            let expected = peak.map(|t| ((t - 20.0) / span).clamp(0.0, 1.0));
+            prop_assert_eq!(shown, expected);
+            prop_assert_eq!(s.has_finite(), peak.is_some());
+        }
+
+        /// A reading inside the current bucket only raises it; a gap is filled by the first
+        /// reading.
+        #[test]
+        fn current_bucket_keeps_its_maximum(first in reading(), later in reading()) {
+            let mut s = TempSeries::default();
+            s.push_bucket(first);
+            s.update_current(later);
+            let last = *s.0.back().expect("one bucket");
+            let expected = match (first.is_finite(), later.is_finite()) {
+                (true, true) => first.max(later),
+                (true, false) => first,
+                (false, true) => later,
+                (false, false) => f64::NAN,
+            };
+            prop_assert!(last == expected || (last.is_nan() && expected.is_nan()));
+            prop_assert_eq!(s.0.len(), 1);
+        }
+    }
+}
