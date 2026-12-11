@@ -13,6 +13,9 @@
       - `--check` exit code and the per-section count of OK, neutral and failed metrics;
       - `--check --json`: the set of metric keys with their status, and the reason of every
         neutral or failed metric (values that change between two readings are left out);
+        a metric that is OK on one side and in a hardware state on the other (-HardwareStates:
+        GPU fans stopped at low temperature, a disk asleep) is a note, not a regression: the
+        state depends on the machine at that moment, not on the build;
       - the TUI's own usage: each copy runs alone for -Seconds after a -WarmupSec warm-up, and
         the CPU of wintop plus its console host and its private memory are shown side by side.
         A rise above -MaxCpuRise percentage points of CPU or -MaxMemRiseMB of private memory is
@@ -36,7 +39,9 @@ param(
     [double]$MaxCpuRise = 0.1,
     [double]$MaxMemRiseMB = 8,
     [switch]$SkipTui,
-    [switch]$Keep
+    [switch]$Keep,
+    # Neutral reasons that follow the hardware, not the build: zero-RPM fans, a spun-down disk.
+    [string[]]$HardwareStates = @('stopped', 'asleep')
 )
 
 $ErrorActionPreference = 'Stop'
@@ -78,14 +83,18 @@ function New-PortableCopy([string]$Name, [string]$Source) {
     Join-Path $dir 'wintop.exe'
 }
 
-# `--check` text: per section, the count of each status (values change between readings).
+# `--check` text: per section, the count of each status (values change between readings). A
+# neutral line whose reason is a hardware state counts as OK: the JSON case reports it as a note.
 function Get-CheckCounts([string[]]$Lines) {
     $section = ''
     $counts = [ordered]@{}
+    $hw = ($HardwareStates | ForEach-Object { [regex]::Escape($_) }) -join '|'
     foreach ($l in $Lines) {
         if ($l -match '^\S') { $section = $l.Trim(); continue }
         if ($l -match '^\s+(OK|N/A|FAIL)\s') {
-            $k = "$section | $($Matches[1])"
+            $status = $Matches[1]
+            if ($status -eq 'N/A' -and $hw -and $l -match "\s($hw)\s*$") { $status = 'OK' }
+            $k = "$section | $status"
             $counts[$k] = 1 + ($counts[$k] ?? 0)
         }
     }
@@ -126,6 +135,22 @@ function Measure-Usage([string]$Exe) {
             $null = $p.CloseMainWindow()
             if (-not $p.WaitForExit(8000)) { Stop-Process -Id $p.Id -Force }
         }
+    }
+}
+
+# Metrics whose state differs only between OK and a hardware state: taken out of both lists and
+# returned as notes, so the comparison sees only changes that come from the build.
+function Split-HardwareStates([string[]]$Old, [string[]]$New) {
+    $hwOk = { param($state) $state -eq 'ok' -or ($state -match '^neutral: (.+)$' -and $Matches[1] -in $HardwareStates) }
+    $byKey = { param($lines) $m = @{}; foreach ($l in $lines) { $k, $v = $l -split ' ', 2; $m[$k] = $v }; $m }
+    $o = & $byKey $Old; $n = & $byKey $New
+    $volatile = @($o.Keys | Where-Object {
+        $n.ContainsKey($_) -and $o[$_] -ne $n[$_] -and (& $hwOk $o[$_]) -and (& $hwOk $n[$_])
+    } | Sort-Object)
+    [pscustomobject]@{
+        Old   = @($Old | Where-Object { ($_ -split ' ', 2)[0] -notin $volatile })
+        New   = @($New | Where-Object { ($_ -split ' ', 2)[0] -notin $volatile })
+        Notes = @($volatile | ForEach-Object { "$_ ($Baseline $($o[$_]), current $($n[$_]))" })
     }
 }
 
@@ -172,7 +197,11 @@ try {
     Compare-Case '--help' $r.old.help $r.new.help
     Compare-Case 'exit codes' $r.old.exit $r.new.exit
     Compare-Case '--check status counts per section' $r.old.counts $r.new.counts
-    Compare-Case '--check --json metric keys and states' $r.old.states $r.new.states
+    $states = Split-HardwareStates $r.old.states $r.new.states
+    Compare-Case '--check --json metric keys and states' $states.Old $states.New
+    foreach ($note in $states.Notes) {
+        Write-Host "note       hardware state, not compared: $note" -ForegroundColor Yellow
+    }
 
     $o = $r.old.usage; $n = $r.new.usage
     if ($SkipTui) { Write-Host 'skipped    TUI usage (-SkipTui)' -ForegroundColor Yellow }
