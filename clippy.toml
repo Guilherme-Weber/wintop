@@ -1,34 +1,34 @@
-# Regras de arquitetura verificadas pelo clippy (antes só em prosa no CLAUDE.md).
-# O `reason` aparece na mensagem do lint, no ponto em que a regra é quebrada. Os pontos
-# autorizados levam `#[expect(clippy::disallowed_methods, reason = "...")]`: se a chamada sair
-# dali, o `expect` não cumprido também vira aviso (e erro com `-D warnings`).
+# Architecture rules checked by clippy (they used to be prose only).
+# The `reason` shows in the lint message, where the rule is broken. Authorized call sites carry
+# `#[expect(clippy::disallowed_methods, reason = "...")]`: if the call leaves that spot, the
+# unfulfilled `expect` is a warning too (an error with `-D warnings`).
 
 disallowed-methods = [
-    # PDH: o Windows tem interface en-US e formato pt-BR; o nome localizado do contador falha.
-    { path = "windows::Win32::System::Performance::PdhAddCounterW", reason = "contador localizado falha conforme o idioma do Windows; usar pdh::Query::add (PdhAddEnglishCounterW)" },
-    { path = "windows::Win32::System::Performance::PdhAddCounterA", reason = "contador localizado falha conforme o idioma do Windows; usar pdh::Query::add (PdhAddEnglishCounterW)" },
+    # PDH: Windows may have an en-US interface with pt-BR formats; a localized counter name fails.
+    { path = "windows::Win32::System::Performance::PdhAddCounterW", reason = "a localized counter fails depending on the Windows language; use pdh::Query::add (PdhAddEnglishCounterW)" },
+    { path = "windows::Win32::System::Performance::PdhAddCounterA", reason = "a localized counter fails depending on the Windows language; use pdh::Query::add (PdhAddEnglishCounterW)" },
 
-    # Shared Memory: só leitura, com limites pela VirtualQuery e reconexão no 0xDEAD.
-    { path = "windows::Win32::System::Memory::MapViewOfFile", reason = "Shared Memory só pelo shm::SharedView (FILE_MAP_READ, limites pela VirtualQuery)" },
-    { path = "windows::Win32::System::Memory::MapViewOfFileEx", reason = "Shared Memory só pelo shm::SharedView (FILE_MAP_READ, limites pela VirtualQuery)" },
-    { path = "windows::Win32::System::Memory::OpenFileMappingW", reason = "Shared Memory só pelo shm::SharedView (FILE_MAP_READ, limites pela VirtualQuery)" },
-    { path = "windows::Win32::System::Memory::OpenFileMappingA", reason = "Shared Memory só pelo shm::SharedView (FILE_MAP_READ, limites pela VirtualQuery)" },
-    { path = "windows::Win32::System::Memory::CreateFileMappingW", reason = "o wintop só lê Shared Memory de terceiros: usar shm::SharedView" },
+    # Shared Memory: read-only, bounded by VirtualQuery, reconnecting on 0xDEAD.
+    { path = "windows::Win32::System::Memory::MapViewOfFile", reason = "Shared Memory only through shm::SharedView (FILE_MAP_READ, bounds from VirtualQuery)" },
+    { path = "windows::Win32::System::Memory::MapViewOfFileEx", reason = "Shared Memory only through shm::SharedView (FILE_MAP_READ, bounds from VirtualQuery)" },
+    { path = "windows::Win32::System::Memory::OpenFileMappingW", reason = "Shared Memory only through shm::SharedView (FILE_MAP_READ, bounds from VirtualQuery)" },
+    { path = "windows::Win32::System::Memory::OpenFileMappingA", reason = "Shared Memory only through shm::SharedView (FILE_MAP_READ, bounds from VirtualQuery)" },
+    { path = "windows::Win32::System::Memory::CreateFileMappingW", reason = "wintop only reads third-party Shared Memory: use shm::SharedView" },
 
-    # DLLs no processo elevado: caminho absoluto de pasta protegida, nunca busca padrão.
-    { path = "windows::Win32::System::LibraryLoader::LoadLibraryW", reason = "DLL planting no processo elevado: carregar por caminho absoluto de pasta protegida (install::trusted_file) com LoadLibraryExW e LOAD_LIBRARY_SEARCH_*" },
-    { path = "windows::Win32::System::LibraryLoader::LoadLibraryA", reason = "DLL planting no processo elevado: carregar por caminho absoluto de pasta protegida (install::trusted_file) com LoadLibraryExW e LOAD_LIBRARY_SEARCH_*" },
-    { path = "windows::Win32::System::LibraryLoader::LoadLibraryExA", reason = "DLL planting no processo elevado: carregar por caminho absoluto de pasta protegida (install::trusted_file) com LoadLibraryExW e LOAD_LIBRARY_SEARCH_*" },
-    { path = "windows::Win32::System::LibraryLoader::LoadLibraryExW", reason = "DLL planting no processo elevado: só caminho absoluto de pasta protegida (install::trusted_file) com LOAD_LIBRARY_SEARCH_*" },
+    # DLLs in the elevated process: absolute path in a protected folder, never the default search.
+    { path = "windows::Win32::System::LibraryLoader::LoadLibraryW", reason = "DLL planting in the elevated process: load by absolute path from a protected folder (install::trusted_file) with LoadLibraryExW and LOAD_LIBRARY_SEARCH_*" },
+    { path = "windows::Win32::System::LibraryLoader::LoadLibraryA", reason = "DLL planting in the elevated process: load by absolute path from a protected folder (install::trusted_file) with LoadLibraryExW and LOAD_LIBRARY_SEARCH_*" },
+    { path = "windows::Win32::System::LibraryLoader::LoadLibraryExA", reason = "DLL planting in the elevated process: load by absolute path from a protected folder (install::trusted_file) with LoadLibraryExW and LOAD_LIBRARY_SEARCH_*" },
+    { path = "windows::Win32::System::LibraryLoader::LoadLibraryExW", reason = "DLL planting in the elevated process: only an absolute path from a protected folder (install::trusted_file) with LOAD_LIBRARY_SEARCH_*" },
 
-    # Registro: caminhos só com RRF_NOEXPAND (o ambiente é herdado de quem abriu o wintop).
-    { path = "windows::Win32::System::Registry::RegQueryValueExW", reason = "ler o registro pelos utilitários de win.rs (RegGetValueW com RRF_NOEXPAND)" },
-    { path = "windows::Win32::System::Registry::RegQueryValueExA", reason = "ler o registro pelos utilitários de win.rs (RegGetValueW com RRF_NOEXPAND)" },
-    { path = "windows::Win32::System::Registry::RegGetValueA", reason = "ler o registro pelos utilitários de win.rs (RegGetValueW com RRF_NOEXPAND)" },
-    { path = "windows::Win32::System::Registry::RegGetValueW", reason = "ler o registro pelos utilitários de win.rs (RRF_NOEXPAND e caminhos só locais)" },
+    # Registry: paths only with RRF_NOEXPAND (the environment is inherited from whoever started wintop).
+    { path = "windows::Win32::System::Registry::RegQueryValueExW", reason = "read the registry through the helpers in win.rs (RegGetValueW with RRF_NOEXPAND)" },
+    { path = "windows::Win32::System::Registry::RegQueryValueExA", reason = "read the registry through the helpers in win.rs (RegGetValueW with RRF_NOEXPAND)" },
+    { path = "windows::Win32::System::Registry::RegGetValueA", reason = "read the registry through the helpers in win.rs (RegGetValueW with RRF_NOEXPAND)" },
+    { path = "windows::Win32::System::Registry::RegGetValueW", reason = "read the registry through the helpers in win.rs (RRF_NOEXPAND and local paths only)" },
 
-    # Processos: listar por SystemProcessInformation, sem abrir processo (anticheat do jogo).
-    { path = "windows::Win32::System::Threading::OpenProcess", reason = "nunca abrir o jogo ativo (anticheat); listar por SystemProcessInformation e abrir só com acesso mínimo justificado" },
-    { path = "windows::Win32::System::Diagnostics::Debug::ReadProcessMemory", reason = "nunca ler memória de outro processo (anticheat)" },
-    { path = "windows::Win32::System::Diagnostics::ToolHelp::CreateToolhelp32Snapshot", reason = "snapshot de módulos abre o processo (anticheat): só sob demanda, fora do jogo e de PIDs com hook do RTSS; para listar processos, preferir SystemProcessInformation" },
+    # Processes: list through SystemProcessInformation, without opening any (game anticheat).
+    { path = "windows::Win32::System::Threading::OpenProcess", reason = "never open the active game (anticheat); list through SystemProcessInformation and open only with justified minimal access" },
+    { path = "windows::Win32::System::Diagnostics::Debug::ReadProcessMemory", reason = "never read another process's memory (anticheat)" },
+    { path = "windows::Win32::System::Diagnostics::ToolHelp::CreateToolhelp32Snapshot", reason = "a module snapshot opens the process (anticheat): on demand only, never in the game or PIDs with the RTSS hook; to list processes, prefer SystemProcessInformation" },
 ]

@@ -1,19 +1,20 @@
 <#
 .SYNOPSIS
-    Regenera as capturas da documentação (docs/images/overview.png, processes.png, gpu.png,
-    sensors.png) a partir dos dados fixos dos testes da interface.
+    Regenerates the documentation screenshots (docs/images/overview.png, processes.png, gpu.png,
+    sensors.png) from the fixed data of the interface tests.
 
 .DESCRIPTION
-    1. Roda o teste ignorado `capturas_da_documentacao`, que desenha cada aba num terminal de
-       teste e escreve o HTML (Cascadia Mono, cores do tema padrão) numa pasta temporária.
-    2. Abre cada HTML no Chrome (ou Edge) headless em 2x DPI e salva o PNG em docs/images.
+    1. Runs the ignored test `capturas_da_documentacao`, which draws each tab on a test terminal
+       and writes the HTML (Cascadia Mono, default theme colors) to a temporary folder.
+    2. Opens each HTML in headless Chrome (or Edge) at 2x DPI and saves the PNG in docs/images.
 
-    Rodar a cada release, depois do bump de versão (a barra de título e o rodapé mostram a
-    versão). Não mostra nada da máquina: os dados são os fixtures dos testes.
+    Run at each release, after the version bump (the title bar and the footer show the version).
+    Shows nothing of the machine: the data are the test fixtures.
 
 .PARAMETER Browser
-    Caminho do navegador. Padrão: Chrome, senão Edge.
+    Path of the browser. Default: Chrome, otherwise Edge.
 #>
+#Requires -Version 7.0
 [CmdletBinding()]
 param(
     [string]$Browser
@@ -34,20 +35,20 @@ if (-not $Browser) {
     $Browser = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
 }
 if (-not $Browser -or -not (Test-Path $Browser)) {
-    throw 'Chrome ou Edge não encontrado (use -Browser).'
+    throw 'Chrome or Edge not found (use -Browser).'
 }
 if (-not (Test-Path "$env:WINDIR\Fonts\CascadiaMono.ttf")) {
-    Write-Warning 'Cascadia Mono não instalada: as capturas usarão outra fonte monoespaçada.'
+    Write-Warning 'Cascadia Mono is not installed: the screenshots will use another monospaced font.'
 }
 
 Push-Location $root
 try {
     $env:WINTOP_SHOTS_DIR = $work
-    # NO_COLOR deixaria a interface monocromática (seleção invertida) nas capturas.
+    # NO_COLOR would make the interface monochrome (inverted selection) in the screenshots.
     $noColor = $env:NO_COLOR
     Remove-Item Env:NO_COLOR -ErrorAction SilentlyContinue
     cargo test --locked --lib -- --ignored capturas_da_documentacao --test-threads=1 | Out-Host
-    if ($LASTEXITCODE -ne 0) { throw 'o teste capturas_da_documentacao falhou' }
+    if ($LASTEXITCODE -ne 0) { throw 'the capturas_da_documentacao test failed' }
 } finally {
     Remove-Item Env:WINTOP_SHOTS_DIR -ErrorAction SilentlyContinue
     if ($noColor) { $env:NO_COLOR = $noColor }
@@ -59,15 +60,16 @@ foreach ($name in 'overview', 'processes', 'gpu', 'sensors') {
     $size = (Get-Content (Join-Path $work "$name.size") -Raw).Trim()
     $png = Join-Path $out "$name.png"
     $url = ([System.Uri]$html).AbsoluteUri
-    # PNG antigo apagado antes: uma captura que falhe não passa pela velha. Perfil próprio por
-    # captura (o navegador entregaria a chamada a uma instância ainda aberta do mesmo perfil).
+    # The old PNG is deleted first, so a failed capture does not pass for the old one. One
+    # profile per capture (the browser would hand the call to a still-open instance of the same
+    # profile).
     Remove-Item $png -ErrorAction SilentlyContinue
     $browserArgs = @(
         '--headless=new', '--disable-gpu', '--hide-scrollbars', '--force-device-scale-factor=2',
         "--user-data-dir=$profileDir-$name", "--window-size=$size", "--screenshot=$png", $url
     )
     Start-Process -FilePath $Browser -ArgumentList $browserArgs -Wait -WindowStyle Hidden
-    if (-not (Test-Path $png)) { throw "captura não gerada: $png" }
+    if (-not (Test-Path $png)) { throw "screenshot not generated: $png" }
     Write-Host "$name.png ($size CSS px, 2x)"
 }
 

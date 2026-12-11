@@ -1,15 +1,15 @@
 [package]
 name = "wintop"
 version = "1.6.2"
-description = "Monitor de sistema em terminal para Windows: CPU, GPU, VRAM, discos, rede e FPS"
+description = "Terminal system monitor for Windows: CPU, GPU, VRAM, disks, network and FPS"
 license = "MIT"
 repository = "https://github.com/Guilherme-Weber/wintop"
 edition = "2024"
-# A versão com que é compilado e testado (fixada em rust-toolchain.toml).
+# The version it is built and tested with (pinned in rust-toolchain.toml).
 rust-version = "1.100"
 
-# Binário separado da lib: o manifesto requireAdministrator (build.rs) vai só no wintop.exe,
-# e os testes unitários rodam pela lib em qualquer terminal sem elevação.
+# Binary separate from the lib: the requireAdministrator manifest (build.rs) goes only on
+# wintop.exe, and the unit tests run from the lib in any terminal without elevation.
 [[bin]]
 name = "wintop"
 path = "src/main.rs"
@@ -63,8 +63,8 @@ ed25519-dalek = { version = "3.0.0", default-features = false }
 [build-dependencies]
 winresource = "0.1.34"
 
-# Política de lint (verificada por `cargo clippy --all-targets --locked -- -D warnings`).
-# Além do padrão, lints pedantes selecionados.
+# Lint policy (checked by `cargo clippy --all-targets --locked -- -D warnings`).
+# Besides the defaults, selected pedantic lints.
 [lints.clippy]
 all = { level = "warn", priority = -1 }
 assigning_clones = "warn"
@@ -82,15 +82,15 @@ undocumented_unsafe_blocks = "warn"
 codegen-units = 1
 lto = true
 opt-level = 3
-# Unwind (padrão), não abort: um coletor que entra em pânico é isolado com catch_unwind
-# e marcado como falha, sem derrubar a interface.
+# Unwind (the default), not abort: a collector that panics is isolated with catch_unwind
+# and marked as failed, without bringing the interface down.
 panic = "unwind"
 strip = true
-# Arquivo e linha de cada frame no .pdb separado, sem aumentar o executável.
+# File and line of each frame in the separate .pdb, without growing the executable.
 debug = "line-tables-only"
 
-# Fuzz longo dos parsers (`src/fuzz.rs`): otimizado, mas com overflow e debug_assert ligados (o
-# release os desliga, e um overflow é justamente o que o fuzz procura).
+# Long fuzz of the parsers (`src/fuzz.rs`): optimized, but with overflow checks and debug_assert
+# on (release turns them off, and an overflow is exactly what the fuzz looks for).
 [profile.fuzz]
 inherits = "release"
 overflow-checks = true
@@ -98,7 +98,7 @@ debug-assertions = true
 lto = false
 codegen-units = 16
 
-# Spikes da Etapa 0 (examples/): os testes unitários da decodificação rodam com `cargo test`.
+# Stage 0 spikes (examples/): the unit tests of their decoding run with `cargo test`.
 [[example]]
 name = "spike_pawnio"
 test = true
@@ -116,7 +116,7 @@ insta = "1.49.0"
 # Property tests for pure logic (formatting, lows, history pooling, translation).
 proptest = { version = "1.12", default-features = false, features = ["std"] }
 tracelogging = "1"
-# Só para o `fps_probe` (janela D3D11 que gera FPS conhecido): não entram no binário.
+# Only for `fps_probe` (a D3D11 window that produces a known FPS): not in the binary.
 windows = { version = "0.101.0", features = [
     "Win32_Graphics_Direct3D",
     "Win32_Graphics_Direct3D11",
