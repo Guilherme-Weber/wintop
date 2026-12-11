@@ -1,0 +1,198 @@
+<#
+.SYNOPSIS
+    Compares the behavior of the current tree with a published version (regression check).
+
+.DESCRIPTION
+    Builds wintop in release twice: the baseline version (a tag, through `git worktree`) and the
+    current working tree. Each build runs as a portable copy in its own folder under
+    target\regression-<pid>\ (config.toml next to the exe, update check and maximized start
+    turned off), so nothing is installed and the user's %APPDATA%\wintop is not touched.
+
+    Cases, run on both sides and compared:
+      - `--version` (with the version number masked) and `--help`;
+      - `--check` exit code and the per-section count of OK, neutral and failed metrics;
+      - `--check --json`: the set of metric keys with their status, and the reason of every
+        neutral or failed metric (values that change between two readings are left out);
+      - the TUI's own usage: each copy runs alone for -Seconds after a -WarmupSec warm-up, and
+        the CPU of wintop plus its console host and its private memory are shown side by side.
+        A rise above -MaxCpuRise percentage points of CPU or -MaxMemRiseMB of private memory is
+        a regression. -SkipTui leaves this case out (for example, with wintop open).
+
+    Needs an elevated PowerShell 7 (wintop.exe carries the requireAdministrator manifest) and,
+    for the TUI case, no wintop open (single instance per session). The working folder and the worktree are deleted at the end
+    (-Keep keeps them). Exit 0 = no regression; an error lists what differs.
+
+.EXAMPLE
+    pwsh -File scripts/regression.ps1                      # against the latest tag before HEAD
+    pwsh -File scripts/regression.ps1 -Baseline v1.6.1 -Seconds 120 -Keep
+    pwsh -File scripts/regression.ps1 -SkipTui             # with wintop open
+#>
+#Requires -Version 7.0
+[CmdletBinding()]
+param(
+    [string]$Baseline,
+    [int]$Seconds = 60,
+    [int]$WarmupSec = 15,
+    [double]$MaxCpuRise = 0.1,
+    [double]$MaxMemRiseMB = 8,
+    [switch]$SkipTui,
+    [switch]$Keep
+)
+
+$ErrorActionPreference = 'Stop'
+$root = Split-Path -Parent $PSScriptRoot
+
+$admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
+    [Security.Principal.WindowsBuiltInRole]::Administrator)
+if (-not $admin) { throw 'run from an elevated PowerShell 7 (wintop.exe requires administrator)' }
+if (-not $SkipTui -and (Get-Process wintop -ErrorAction SilentlyContinue)) {
+    throw 'close wintop first (single instance), or pass -SkipTui'
+}
+
+if (-not $Baseline) {
+    $head = git -C $root rev-parse HEAD
+    $Baseline = git -C $root tag --list 'v*' --sort=-version:refname |
+        Where-Object { (git -C $root rev-list -n 1 $_) -ne $head } | Select-Object -First 1
+    if (-not $Baseline) { throw 'no v* tag before HEAD' }
+}
+
+$work = Join-Path $root "target\regression-$PID"
+$baseTree = Join-Path $work 'baseline-src'
+New-Item -ItemType Directory -Force $work | Out-Null
+Write-Host "Baseline: $Baseline | current: $(git -C $root rev-parse --short HEAD) (working tree)"
+
+# Release build of a source tree, copied with its modules into a portable folder.
+function New-PortableCopy([string]$Name, [string]$Source) {
+    Push-Location $Source
+    try {
+        cargo build --release --locked --quiet
+        if ($LASTEXITCODE -ne 0) { throw "release build of $Name failed" }
+    } finally { Pop-Location }
+    $dir = Join-Path $work $Name
+    New-Item -ItemType Directory -Force $dir | Out-Null
+    Copy-Item (Join-Path $Source 'target\release\wintop.exe') $dir
+    Copy-Item (Join-Path $Source 'modules') (Join-Path $dir 'modules') -Recurse
+    # Portable mode (config.toml next to the exe); no update offer and no maximized window.
+    "check_updates = false`nstart_maximized = false`n" |
+        Set-Content -Encoding utf8NoBOM (Join-Path $dir 'config.toml')
+    Join-Path $dir 'wintop.exe'
+}
+
+# `--check` text: per section, the count of each status (values change between readings).
+function Get-CheckCounts([string[]]$Lines) {
+    $section = ''
+    $counts = [ordered]@{}
+    foreach ($l in $Lines) {
+        if ($l -match '^\S') { $section = $l.Trim(); continue }
+        if ($l -match '^\s+(OK|N/A|FAIL)\s') {
+            $k = "$section | $($Matches[1])"
+            $counts[$k] = 1 + ($counts[$k] ?? 0)
+        }
+    }
+    $counts.GetEnumerator() | ForEach-Object { "$($_.Key): $($_.Value)" }
+}
+
+# `--check --json`: key and status of each metric, with the reason when it is not OK.
+function Get-JsonStates([string]$Text) {
+    $doc = $Text | ConvertFrom-Json
+    $doc.metrics | ForEach-Object {
+        if ($_.status -eq 'ok') { "$($_.key) ok" } else { "$($_.key) $($_.status): $($_.value)" }
+    } | Sort-Object
+}
+
+# CPU of a process tree over a window, as a share of all logical processors.
+function Measure-Usage([string]$Exe) {
+    $p = Start-Process -FilePath $Exe -WorkingDirectory (Split-Path $Exe) -PassThru
+    try {
+        Start-Sleep -Seconds $WarmupSec
+        if ($p.HasExited) { throw "$Exe exited during the warm-up (code $($p.ExitCode))" }
+        $hostProc = Get-CimInstance Win32_Process -Filter "ParentProcessId = $($p.Id)" |
+            Where-Object { $_.Name -in 'conhost.exe', 'OpenConsole.exe' } | Select-Object -First 1
+        $procs = @($p) + @(if ($hostProc) { Get-Process -Id $hostProc.ProcessId })
+        $cpu0 = ($procs | ForEach-Object { $_.Refresh(); $_.TotalProcessorTime.TotalSeconds } | Measure-Object -Sum).Sum
+        $t0 = [Diagnostics.Stopwatch]::StartNew()
+        Start-Sleep -Seconds $Seconds
+        if ($p.HasExited) { throw "$Exe exited during the measurement (code $($p.ExitCode))" }
+        $cpu1 = ($procs | ForEach-Object { $_.Refresh(); $_.TotalProcessorTime.TotalSeconds } | Measure-Object -Sum).Sum
+        $p.Refresh()
+        [pscustomobject]@{
+            CpuPct   = 100 * ($cpu1 - $cpu0) / ($t0.Elapsed.TotalSeconds * [Environment]::ProcessorCount)
+            PrivMB   = $p.PrivateMemorySize64 / 1MB
+            Host     = if ($hostProc) { $hostProc.Name } else { 'none found' }
+        }
+    } finally {
+        # Closing the console window sends CTRL_CLOSE_EVENT: the same clean stop as the user's.
+        if (-not $p.HasExited) {
+            $null = $p.CloseMainWindow()
+            if (-not $p.WaitForExit(8000)) { Stop-Process -Id $p.Id -Force }
+        }
+    }
+}
+
+$failures = 0
+function Compare-Case([string]$Case, [string[]]$Old, [string[]]$New) {
+    $diff = Compare-Object $Old $New
+    if ($diff) {
+        $script:failures++
+        Write-Host "DIFFERENT  $Case" -ForegroundColor Red
+        $diff | ForEach-Object { Write-Host ("  {0} {1}" -f ($_.SideIndicator -eq '<=' ? $Baseline : 'current'), $_.InputObject) }
+    } else {
+        Write-Host "same       $Case" -ForegroundColor Green
+    }
+}
+
+try {
+    git -C $root worktree add --quiet --detach $baseTree $Baseline
+    if ($LASTEXITCODE -ne 0) { throw "git worktree add $Baseline failed" }
+
+    $exe = [ordered]@{ old = New-PortableCopy 'old' $baseTree; new = New-PortableCopy 'new' $root }
+
+    $r = @{}
+    foreach ($side in 'old', 'new') {
+        $out = Join-Path $work "$side-out"
+        New-Item -ItemType Directory -Force $out | Out-Null
+        $version = (& $exe[$side] --version) -replace '\d+\.\d+\.\d+', 'X.Y.Z'
+        $help = & $exe[$side] --help
+        & $exe[$side] --check *> (Join-Path $out 'check.txt')
+        $checkExit = $LASTEXITCODE
+        $json = & $exe[$side] --check --json
+        $jsonExit = $LASTEXITCODE
+        $usage = if ($SkipTui) { $null } else { Measure-Usage $exe[$side] }
+        $r[$side] = @{
+            version = $version
+            help    = $help
+            exit    = @("--check: $checkExit", "--check --json: $jsonExit")
+            counts  = Get-CheckCounts (Get-Content (Join-Path $out 'check.txt'))
+            states  = Get-JsonStates ($json -join "`n")
+            usage   = $usage
+        }
+    }
+
+    Compare-Case '--version' $r.old.version $r.new.version
+    Compare-Case '--help' $r.old.help $r.new.help
+    Compare-Case 'exit codes' $r.old.exit $r.new.exit
+    Compare-Case '--check status counts per section' $r.old.counts $r.new.counts
+    Compare-Case '--check --json metric keys and states' $r.old.states $r.new.states
+
+    $o = $r.old.usage; $n = $r.new.usage
+    if ($SkipTui) { Write-Host 'skipped    TUI usage (-SkipTui)' -ForegroundColor Yellow }
+    else {
+    Write-Host ''
+    Write-Host ("TUI over {0} s ({1} s warm-up)      {2,12} {3,12}" -f $Seconds, $WarmupSec, $Baseline, 'current')
+    Write-Host ("  CPU, wintop + console host  {0,11:n3}% {1,11:n3}%" -f $o.CpuPct, $n.CpuPct)
+    Write-Host ("  private memory of wintop    {0,9:n1} MB {1,9:n1} MB" -f $o.PrivMB, $n.PrivMB)
+    Write-Host ("  console host                {0,12} {1,12}" -f $o.Host, $n.Host)
+    if ($n.CpuPct - $o.CpuPct -gt $MaxCpuRise) {
+        $failures++; Write-Host "DIFFERENT  TUI CPU rose more than $MaxCpuRise points" -ForegroundColor Red
+    }
+    if ($n.PrivMB - $o.PrivMB -gt $MaxMemRiseMB) {
+        $failures++; Write-Host "DIFFERENT  TUI private memory rose more than $MaxMemRiseMB MB" -ForegroundColor Red
+    }
+    }
+} finally {
+    git -C $root worktree remove --force $baseTree 2>$null
+    if ($Keep) { Write-Host "Folder kept: $work" } else { Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue }
+}
+
+if ($failures) { throw "$failures case(s) differ from $Baseline" }
+Write-Host "No regressions compared with $Baseline."
