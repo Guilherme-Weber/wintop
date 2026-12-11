@@ -97,7 +97,7 @@ Everything `wintop` reads or writes in user-controlled locations (`%APPDATA%\win
 ## Architecture decisions
 
 Decisions that architecture reviews should not reopen without their stated trigger live in
-[`docs/adr/`](adr/):
-
-- [ADR 0001](adr/0001-disk-lifecycle-stays-behind-the-temperature-seam.md): the disk lifecycle
-  stays where it is; no wider device seam for now.
+[`docs/adr/`](adr/README.md), one record each, with the trigger for revisiting it: the disk
+lifecycle (0001), FPS from ETW (0002), elevation (0003), anticheat-safe process access (0004),
+the English translation key (0005), disk activity from `IOCTL_DISK_PERFORMANCE` (0006), the
+PawnIO modules (0007) and the in-tree fuzz harness (0008).
