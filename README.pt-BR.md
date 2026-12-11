@@ -172,7 +172,7 @@ A documentação técnica detalhada está em inglês na pasta `docs/`:
 | [docs/divergences.md](docs/divergences.md) | Divergências diagnosticadas frente ao Gerenciador de Tarefas, Afterburner, HWiNFO e `nvidia-smi` |
 | [docs/spikes/](docs/spikes/stage0-feasibility.md) | Registros históricos dos spikes de viabilidade da Etapa 0 e de DLSS Frame Generation via ETW |
 | [SECURITY.md](SECURITY.md) | Versões suportadas, escopo do modelo de ameaça e reporte privado de vulnerabilidades |
-| [CHANGELOG.md](CHANGELOG.md) | Histórico completo de versões |
+| [CHANGELOG.pt-BR.md](CHANGELOG.pt-BR.md) | Histórico completo de versões ([em inglês](CHANGELOG.md)) |
 
 ## Compilação a partir do código
 

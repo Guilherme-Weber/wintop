@@ -1,654 +1,652 @@
 # Changelog
 
-Todas as mudanças relevantes do projeto. Formato baseado em
-[Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/); versões no
-[Versionamento Semântico](https://semver.org/lang/pt-BR/).
+**English** · [Português (Brasil)](CHANGELOG.pt-BR.md)
 
-## [Não lançado]
+All notable changes to this project. The format is based on
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
+[Semantic Versioning](https://semver.org/).
 
-### Corrigido
+## [Unreleased]
 
-- Tamanhos e taxas logo abaixo da troca de unidade não aparecem mais com o valor da unidade
-  seguinte: 1.048.575 bytes aparece como `1.0 MB` (era `1024.0 KB`) e 999,97 bit/s como
-  `1.0 Kbps` (era `1000 bps`).
+### Fixed
+
+- Sizes and rates just below a unit change no longer show the next unit's worth: 1,048,575
+  bytes reads `1.0 MB` (was `1024.0 KB`) and 999.97 bit/s reads `1.0 Kbps` (was `1000 bps`).
 
 ## [1.6.2] - 2026-12-11
 
-### Alterado
+### Changed
 
-- Afinidade de CPU e prioridade (teclas `a` e `n` na aba Processos) agora funcionam em jogos e
-  em qualquer app 3D com o hook do RTSS (por exemplo, programas próprios que desenham com a GPU),
-  que antes eram recusados com "app 3D com o hook do RTSS". Essas mudanças só abrem o processo
-  com `PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SET_INFORMATION` (o mesmo acesso do
-  Gerenciador de Tarefas, sem ler memória); se o Windows ou o anticheat negar o acesso, o processo
-  aparece como `protected`. Processos críticos do sistema continuam bloqueados, e a leitura de
-  runtimes da aba GPU (que lê a memória do processo) mantém a regra anticheat.
+- CPU affinity and priority (`a` and `n` on the Processes tab) now work on games and on any 3D
+  app with the RTSS hook (for example, your own programs that draw with the GPU), which used to
+  be refused with "3D app with the RTSS hook". These changes only open the process with
+  `PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SET_INFORMATION` (the same access Task Manager
+  uses, without reading memory); if Windows or the anticheat denies access, the process shows as
+  `protected`. Critical system processes stay blocked, and reading the runtimes on the GPU tab
+  (which reads process memory) keeps the anticheat rule.
 
 ## [1.6.1] - 2026-12-10
 
-### Segurança
+### Security
 
-- `toml_edit` 0.23 -> 0.25: inclui a correção de pânico ao ler inteiros com base, sublinhado e
-  caractere inválido (0.24.1); o `config.toml` passa por esse parser. O arquivo de configuração
-  agora também aceita a sintaxe TOML 1.1 (tabelas inline multilinha, vírgula final).
-- Dependências atualizadas: `windows` 0.62 -> 0.101 (campos `BOOLEAN` do Win32 agora são `u8`;
-  ajustes em `power.rs` e `userfile.rs`), crates indiretos no `Cargo.lock` (respeitando o prazo
-  de 7 dias; o `serde` fica na 1.0.228 porque a 1.0.229 foi retirada pelo autor), Rust 1.100.1 e
-  `cargo-audit` 0.23.0 na CI. Sem mudança visível: `--check` elevado com as mesmas 219 métricas e
-  os mesmos estados da 1.6.0, tempo de CPU e tempos de coleta equivalentes, executável do mesmo
-  tamanho.
+- `toml_edit` 0.23 -> 0.25: includes the fix for a panic when reading integers with a base, an
+  underscore and an invalid character (0.24.1); `config.toml` goes through this parser. The
+  configuration file now also accepts TOML 1.1 syntax (multiline inline tables, trailing comma).
+- Dependencies updated: `windows` 0.62 -> 0.101 (Win32 `BOOLEAN` fields are now `u8`; changes in
+  `power.rs` and `userfile.rs`), indirect crates in `Cargo.lock` (within the 7-day window; `serde`
+  stays at 1.0.228 because 1.0.229 was yanked by its author), Rust 1.100.1 and `cargo-audit`
+  0.23.0 in CI. No visible change: elevated `--check` with the same 219 metrics and states as
+  1.6.0, equivalent CPU time and collection times, executable of the same size.
 
 ## [1.6.0] - 2026-12-09
 
-### Adicionado
+### Added
 
-- Aba **Sensores**: painel `temperatures` com gráficos temporais (*over time*) para **todas as
-  temperaturas medidas** (CPU Tctl/Package, CCDs/Cores, todas as GPUs e todos os discos), com
-  amostragem de baixa frequência (baldes de 5 s preservando o pico máximo de cada intervalo, até
-  1 hora de histórico contínuo com *max-pooling* automático para não perder picos passados). A
-  tecla `z` alterna entre visão dividida, gráficos em tela cheia e só tabela (`Esc` volta ao
-  padrão; `r` zera o histórico junto com mín/máx).
-- Aba **Processos**: balão interativo de **afinidade de CPU** (tecla `a`) com grade selecionável
-  de threads (navegação `↑↓←→`/`hjkl` e mouse, `Espaço` alterna, `a` todas, `c` limpar, `v`
-  inverter, `e` threads pares/núcleos físicos em CPUs com SMT) e alternância `Tab` entre **só este
-  processo** e **toda a árvore de processos** (`parent + create`).
-- Aba **Processos**: balão interativo de **prioridade de processo** (tecla `n`) para o processo
-  selecionado ou toda a subárvore (`Low`, `Below normal`, `Normal`, `Above normal`, `High`,
-  `Realtime`), com confirmação explícita (`y`) ao escolher `Realtime` e tradução completa em
-  `pt-BR`.
-- Controle de afinidade e prioridade (`src/collect/proc_ctl.rs`) estritamente sob demanda (mantendo
-  a listagem contínua 100% sem handles), com privilégio mínimo
-  (`PROCESS_QUERY_LIMITED_INFORMATION` / `PROCESS_SET_INFORMATION`), validação de identidade
-  (`pid + name + create`), bloqueio de processos críticos do sistema e proteção anticheat (nunca
-  abre o jogo ativo nem PIDs com hook do RTSS).
+- **Sensors** tab: a `temperatures` panel with graphs over time for **every measured
+  temperature** (CPU Tctl/Package, CCDs/cores, every GPU and every disk), sampled at low
+  frequency (5 s buckets that keep the peak of each interval, up to 1 hour of continuous history
+  with automatic max-pooling so past peaks are not lost). `z` switches between split view,
+  full-screen graphs and table only (`Esc` goes back to the default; `r` resets the history with
+  the min/max).
+- **Processes** tab: interactive **CPU affinity** popup (`a`) with a selectable grid of threads
+  (`↑↓←→`/`hjkl` and mouse navigation, `Space` toggles, `a` all, `c` clear, `v` invert, `e` even
+  threads/physical cores on SMT CPUs) and `Tab` to switch between **this process only** and **the
+  whole process tree** (`parent + create`).
+- **Processes** tab: interactive **process priority** popup (`n`) for the selected process or its
+  whole subtree (`Low`, `Below normal`, `Normal`, `Above normal`, `High`, `Realtime`), with an
+  explicit confirmation (`y`) for `Realtime` and a full `pt-BR` translation.
+- Affinity and priority control (`src/collect/proc_ctl.rs`) strictly on demand (the continuous
+  listing still opens no handle), with least privilege (`PROCESS_QUERY_LIMITED_INFORMATION` /
+  `PROCESS_SET_INFORMATION`), an identity check (`pid + name + create`), critical system
+  processes blocked and anticheat protection (never opens the active game or PIDs with the RTSS
+  hook).
 
 ## [1.5.0] - 2026-12-09
 
-### Adicionado
+### Added
 
-- Telemetria nativa para GPUs AMD via ADLX (`amdadlx64.dll`), complementada por ADL2
-  (`atiadlxx.dll`, `ADL2_New_QueryPMLogData_Get`) e propriedades PCIe do Windows PnP
-  (`DEVPKEY_PciDevice_CurrentLinkSpeed`/`Width`), carregada sob demanda apenas quando há adaptador
-  AMD (`0x1002`) e associada ao DXGI por LUID (fallback por PCI): nome, driver, VBIOS, uso,
-  temperatura, clocks (gráfico, memória, vídeo VCN), potência (identificada como `APU pkg` /
-  `pacote APU` em APUs integradas), ventoinhas (com estado neutro dedicado em iGPUs), link PCIe,
-  atividade de memória (dGPUs) e motivos de limitação (`power cap`, `HW thermal`, `current limit`).
-- Suporte a CPUs AMD Zen 3+ Rembrandt (`19h`, `40h–4Fh`, validado no Ryzen 7 7735HS): Tctl e
-  potência do pacote via PawnIO + estado neutro `monolithic APU (no CCD sensors)` para CCDs.
-- Telemetria nativa de Wi-Fi (`wlanapi.dll`, aberta apenas com interface 802.11 presente, com
-  cache de 5 s para manter baixa latência na thread rápida): SSID, padrão (`Wi-Fi 4/5/6/6E/7`),
-  banda e canal, sinal em % e RSSI em dBm, segurança e taxas negociadas TX/RX na caixa de rede e
-  no `--check`.
-- Telemetria de bateria e energia AC para notebooks (`GetSystemPowerStatus` +
-  `CallNtPowerInformation(SystemBatteryState)`, cache de 5 s): indicador compacto na barra
-  superior (`AC 97%`, `BAT 74% -15.4W 2h35m`), grupo `Battery` na aba Sensores (mín/máx de carga e
-  potência) e seção `Power` no `--check`. Oculto automaticamente em desktops sem bateria.
-- Modo unificado para APUs integradas: barra única de VRAM (`fixed` + `from RAM`) nas abas Geral e
-  GPU, e segmento `GPU` na barra de RAM mostrando a RAM compartilhada alocada pela iGPU (mais a
-  VRAM fixa reservada na legenda).
-- Unificação de vídeo em GPUs AMD VCN (`*Codec*` sem engine `*Encode*` dedicada): exibe um único
-  gráfico `codec` em vez de duplicar `encode`/`decode`, libera o 3º gráfico da grade para a 2ª
-  engine mais usada da GPU (fora 3D e vídeo) e substitui `Enc`/`Dec` por `Codec` na aba GPU.
+- Native telemetry for AMD GPUs through ADLX (`amdadlx64.dll`), complemented by ADL2
+  (`atiadlxx.dll`, `ADL2_New_QueryPMLogData_Get`) and Windows PnP PCIe properties
+  (`DEVPKEY_PciDevice_CurrentLinkSpeed`/`Width`), loaded on demand only when an AMD adapter
+  (`0x1002`) is present and matched to DXGI by LUID (PCI as fallback): name, driver, VBIOS, usage,
+  temperature, clocks (graphics, memory, VCN video), power (shown as `APU pkg` / `pacote APU` on
+  integrated APUs), fans (with a dedicated neutral state on iGPUs), PCIe link, memory activity
+  (dGPUs) and throttle reasons (`power cap`, `HW thermal`, `current limit`).
+- AMD Zen 3+ Rembrandt CPUs (`19h`, `40h–4Fh`, validated on a Ryzen 7 7735HS): Tctl and package
+  power through PawnIO, plus the neutral state `monolithic APU (no CCD sensors)` for the CCDs.
+- Native Wi-Fi telemetry (`wlanapi.dll`, opened only when an 802.11 interface is present, with a
+  5 s cache to keep the fast thread quick): SSID, standard (`Wi-Fi 4/5/6/6E/7`), band and
+  channel, signal in % and RSSI in dBm, security and negotiated TX/RX rates in the network box
+  and in `--check`.
+- Battery and AC power telemetry for laptops (`GetSystemPowerStatus` +
+  `CallNtPowerInformation(SystemBatteryState)`, 5 s cache): a compact indicator on the top bar
+  (`AC 97%`, `BAT 74% -15.4W 2h35m`), a `Battery` group on the Sensors tab (charge and power
+  min/max) and a `Power` section in `--check`. Hidden automatically on desktops without a battery.
+- Unified mode for integrated APUs: a single VRAM bar (`fixed` + `from RAM`) on the Overview and
+  GPU tabs, and a `GPU` segment in the RAM bar showing the shared RAM allocated by the iGPU (with
+  the reserved fixed VRAM in the legend).
+- Unified video on AMD VCN GPUs (`*Codec*` without a dedicated `*Encode*` engine): one `codec`
+  graph instead of duplicate `encode`/`decode`, freeing the third graph of the grid for the
+  second busiest GPU engine (other than 3D and video), and `Codec` instead of `Enc`/`Dec` on the
+  GPU tab.
 
-### Alterado
+### Changed
 
-- Severidade visual diferenciada nos motivos de throttling da GPU (abas Geral e Sensores):
-  limitações térmicas/HW (`HW thermal`, `SW thermal`, `HW slowdown`, `HW power brake`) destacam em
-  `high` + negrito; `power cap`/`current limit` em APUs móveis (envelope normal de TDP) e `idle`
-  ficam em tom discreto (`label`), mantendo `warn` (amarelo) para `power cap` em dGPUs.
-- Aba GPU em arquiteturas UMA/iGPU separa `Dedicated Usage` (coluna `VRAM`) e `Shared Usage`
-  (coluna `Shared`) por processo quando `Non Local Usage == 0 && Local > Dedicated`, preservando o
-  cálculo exato de `Paged` a partir de `Total Committed - Local Usage`.
-- Cor do segmento `standby` na barra de RAM escurecida em todos os 5 temas (`default`, `nord`,
-  `gruvbox`, `dracula`, `mono`) para destacar visualmente a memória ativa em uso.
+- Distinct visual severity for GPU throttle reasons (Overview and Sensors tabs): thermal/HW limits
+  (`HW thermal`, `SW thermal`, `HW slowdown`, `HW power brake`) are highlighted in `high` + bold;
+  `power cap`/`current limit` on mobile APUs (the normal TDP envelope) and `idle` use a discreet
+  tone (`label`), and `power cap` on dGPUs keeps `warn` (yellow).
+- On UMA/iGPU architectures the GPU tab separates `Dedicated Usage` (`VRAM` column) and `Shared
+  Usage` (`Shared` column) per process when `Non Local Usage == 0 && Local > Dedicated`, keeping
+  the exact `Paged` value from `Total Committed - Local Usage`.
+- The `standby` segment of the RAM bar is darker in all 5 themes (`default`, `nord`, `gruvbox`,
+  `dracula`, `mono`) so the active memory in use stands out.
 
-### Corrigido
+### Fixed
 
-- SMBIOS Type 17 (`src/collect/memory.rs`): corrigido erro de deslocamento no `FormFactor`
-  (`0x0C` = RIMM, `0x0D` = SODIMM, `0x0E` = SRIMM), que fazia módulos SODIMM aparecerem como RIMM.
-- PDH VRAM dedicada em iGPUs/UMA (`src/collect/vram.rs`): `pick_dedicated_map` usa `Dedicated
-  Usage` em UMA (onde `Local Usage` inclui RAM compartilhada) mantendo `Local Usage` em dGPUs.
-- Engines 3D/Compute em GPUs AMD (`src/collect/gpu_engine.rs`, `src/ui/view/gpu_tab.rs`):
-  `High Priority 3D` e `High Priority Compute` são reconhecidas como 3D/Compute em vez de poluir
-  `other_engine`.
+- SMBIOS Type 17 (`src/collect/memory.rs`): fixed an off-by-one in `FormFactor` (`0x0C` = RIMM,
+  `0x0D` = SODIMM, `0x0E` = SRIMM) that showed SODIMM modules as RIMM.
+- Dedicated VRAM from PDH on iGPUs/UMA (`src/collect/vram.rs`): `pick_dedicated_map` uses
+  `Dedicated Usage` on UMA (where `Local Usage` includes shared RAM) and keeps `Local Usage` on
+  dGPUs.
+- 3D/Compute engines on AMD GPUs (`src/collect/gpu_engine.rs`, `src/ui/view/gpu_tab.rs`):
+  `High Priority 3D` and `High Priority Compute` are recognized as 3D/Compute instead of
+  cluttering `other_engine`.
 
-### Testes
+### Tests
 
-- Novos testes unitários para ADLX/ADL2/PnP PCIe, decodificação de Wi-Fi (`wlanapi`), bateria/AC,
-  separação dGPU/UMA em `vram`, vídeo unificado `codec` + 2ª outra engine, barra unificada de VRAM
-  em APU, aba GPU UMA/VCN e severidade diferenciada de throttling (310 testes na biblioteca: 284
-  ativos + 26 ignorados; 15 testes nos exemplos).
+- New unit tests for ADLX/ADL2/PnP PCIe, Wi-Fi decoding (`wlanapi`), battery/AC, the dGPU/UMA
+  split in `vram`, unified `codec` video + second other engine, the unified VRAM bar on APUs, the
+  UMA/VCN GPU tab and the distinct throttle severity (310 library tests: 284 active + 26 ignored;
+  15 tests in the examples).
 
 ## [1.4.11] - 2026-12-09
 
-### Alterado
+### Changed
 
-- Interface em `pt-BR` traduzida ao máximo: cartão da GPU (potência, vent., limitação, redução,
-  gráf, vídeo), memória (confirm., arq. pag, em espera, paginação ent/saí), VRAM (compart.,
-  física, sistema, navegador), jogo (GPU ocupada), aba GPU (mecanismos), aba Sensores
-  (Vent. 1, Limitação, Limite de redução) e cabeçalho da tabela de discos (barr., tipo, livre,
-  atv, leitura, escrita). Termos técnicos de uso corrente (kernel, frametime, handles, commit
-  nos processos como "Confirm.", nomes de engine do driver) seguem como no Windows.
-- Colunas de rótulos (RAM/commit/pagefile, VRAM/shared/phys e o cartão da GPU) com largura
-  calculada pelo texto traduzido: uma tradução mais longa alarga a coluna em vez de sobrepor o
-  texto. Conferido em 80x24, 120x30 e 160x48; em inglês o layout é idêntico ao da 1.4.10.
+- The `pt-BR` interface is translated as far as possible: the GPU card (power, fans, throttle,
+  slowdown, graphics, video), memory (commit, pagefile, standby, paging in/out), VRAM (shared,
+  physical, system, browser), game (GPU busy), GPU tab (engines), Sensors tab (Fan 1, Throttle,
+  Slowdown limit) and the disk table header (bar, type, free, act, read, write). Technical terms
+  in common use (kernel, frametime, handles, commit in the processes as "Confirm.", driver engine
+  names) stay as Windows shows them.
+- Label columns (RAM/commit/pagefile, VRAM/shared/phys and the GPU card) take their width from
+  the translated text: a longer translation widens the column instead of overlapping the text.
+  Checked at 80x24, 120x30 and 160x48; in English the layout is identical to 1.4.10.
 
-### Corrigido
+### Fixed
 
-- Interface em `pt-BR`: textos que apareciam em inglês ("power", "fans", "throttle",
-  "slowdown", "system", "browser", "shared", "standby", cabeçalho dos discos com "free" e
-  "act read write") e nomes de sensor longos que escondiam o valor na aba Sensores.
+- `pt-BR` interface: texts that showed in English ("power", "fans", "throttle", "slowdown",
+  "system", "browser", "shared", "standby", the disk header with "free" and "act read write") and
+  long sensor names that hid the value on the Sensors tab.
 
-### Testes
+### Tests
 
-- Regras de arquitetura verificadas pelo clippy (`clippy.toml`, `disallowed-methods` com o
-  motivo na mensagem): PDH localizado, Shared Memory fora do `shm`, `LoadLibrary*`, leitura
-  direta do registro, `OpenProcess`, `ReadProcessMemory` e `CreateToolhelp32Snapshot`.
-- Alocador contador nos testes (`src/alloc_count.rs`): as leituras do PDH, o desenho dos
-  gráficos, a tradução e a escolha do jogo do RTSS têm teste de zero alocação.
-- Teste que desenha as telas em `pt-BR` e falha com texto novo sem tradução, e teste que exige
-  o mesmo comprimento nas traduções de cabeçalhos alinhados.
+- Architecture rules checked by clippy (`clippy.toml`, `disallowed-methods` with the reason in the
+  message): localized PDH, Shared Memory outside `shm`, `LoadLibrary*`, direct registry reads,
+  `OpenProcess`, `ReadProcessMemory` and `CreateToolhelp32Snapshot`.
+- Counting allocator in the tests (`src/alloc_count.rs`): PDH reads, graph drawing, translation
+  and the choice of the RTSS game have zero-allocation tests.
+- A test that draws the screens in `pt-BR` and fails on a new text without a translation, and a
+  test that requires the same length for translations of aligned headers.
 
 ## [1.4.10] - 2026-12-04
 
-### Corrigido
+### Fixed
 
-- Interface em `pt-BR`: modelos de disco na aba Sensores (por exemplo, contendo palavras como
-  `free` ou `used`) passavam pela tabela de tradução e podiam ter partes do nome traduzidas;
-  nomes literais de hardware agora ficam isolados na cauda do rótulo (`SensorRow::raw_tail`) e
-  `text()` / valores `Ok` não traduzem implicitamente, com teste de regressão dedicado.
-- Contagem de falhas de FPS (`Fps::failing_sources`): falhas na sessão ETW passam a ser
-  contabilizadas junto às demais fontes de frame timing, e `Catalog` expõe injeções de teste para
-  `rtss.etw` e `disk.free`.
-- Troca de aba na interface limpa imediatamente os alvos de clique da lista anterior (`hits.list`),
-  evitando cliques residuais após mudar de aba.
+- `pt-BR` interface: disk models on the Sensors tab (for example, containing words such as `free`
+  or `used`) went through the translation table and could have parts of the name translated;
+  literal hardware names now sit apart at the tail of the label (`SensorRow::raw_tail`) and
+  `text()` / `Ok` values are not translated implicitly, with a dedicated regression test.
+- FPS failure count (`Fps::failing_sources`): failures of the ETW session now count with the
+  other frame timing sources, and `Catalog` exposes test injections for `rtss.etw` and
+  `disk.free`.
+- Switching tabs clears the click targets of the previous list at once (`hits.list`), avoiding
+  stray clicks after a tab change.
 
-### Alterado
+### Changed
 
-- Fronteiras de plataforma, arquivos e telemetria aprofundadas (sem mudança visual na interface):
-  `win::session_id` centralizado; `userfile::CheckedFile` e `userfile::read_file` com recusa de
-  symlinks/junctions/hardlinks e limite de tamanho; `pdh::Query` encapsulando erros e leituras de
-  contadores; `debug::Logger` e `DirectLimit` com controle explícito de `Instant`.
-- Coletores e pipe do RTSS consolidados: topologia e afinidade de CPU unificadas em
-  `CpuTopologyInfo` (`Pin`), `CpuCounter` e traits `AmdIo`/`IntelIo` para PawnIO; `GpuInventory`
-  e ciclos unificados em `gpu_engine`/`vram`; `PipeServer` encapsulando as instâncias overlapped
-  do pipe do RTSS e `FrameTracker::push_pipe_frame`.
-- Instalação, atualização e configuração: `install/exe.rs` concentra `Mode`, `PendingRestart`,
-  `apply_update`, `remove_stale_old`, `stage_protected_new` e `validate_required_modules`;
-  `update.rs` serializa fases de download e escrita via `ApplyPhase` (`Arc<Mutex<_>>` +
-  `WritePhaseGuard`); `config::Store` encapsula a gravação assíncrona coalescente, rollback em
-  falha e recarga por mtime.
-- Controlador e tabelas da TUI: extraído `src/ui/view/controller.rs` (eventos puros -> `Effect`,
-  executados por `LoopRuntime`), `TableOps`/`render_table` compartilhados entre Processos e GPU,
-  `boxed_subject` para títulos com nomes literais de hardware/jogo e helpers unificados em
-  `cpu`/`gpu`/`view`.
+- Deeper platform, file and telemetry boundaries (no visual change): `win::session_id` in one
+  place; `userfile::CheckedFile` and `userfile::read_file` refuse symlinks/junctions/hardlinks and
+  enforce a size limit; `pdh::Query` wraps errors and counter reads; `debug::Logger` and
+  `DirectLimit` take `Instant` explicitly.
+- Collectors and the RTSS pipe consolidated: CPU topology and affinity unified in
+  `CpuTopologyInfo` (`Pin`), `CpuCounter` and the `AmdIo`/`IntelIo` traits for PawnIO;
+  `GpuInventory` and unified cycles in `gpu_engine`/`vram`; `PipeServer` wraps the overlapped
+  instances of the RTSS pipe, plus `FrameTracker::push_pipe_frame`.
+- Install, update and configuration: `install/exe.rs` holds `Mode`, `PendingRestart`,
+  `apply_update`, `remove_stale_old`, `stage_protected_new` and `validate_required_modules`;
+  `update.rs` serializes the download and write phases through `ApplyPhase` (`Arc<Mutex<_>>` +
+  `WritePhaseGuard`); `config::Store` wraps the coalescing asynchronous save, rollback on failure
+  and reload by mtime.
+- TUI controller and tables: `src/ui/view/controller.rs` extracted (pure events -> `Effect`, run
+  by `LoopRuntime`), `TableOps`/`render_table` shared by Processes and GPU, `boxed_subject` for
+  titles with literal hardware/game names, and unified helpers in `cpu`/`gpu`/`view`.
 
-### Testes
+### Tests
 
-- Novos testes unitários para `CheckedFile` (junction/hardlink/limite), `debug::Logger` (cooldown e
-  teto), agregação AMD/Intel do PawnIO, política de reativação de `GpuInventory`, junções de
-  processos em `vram`, descritores SDDL em `install/acl`, cancelamento/espera de `ApplyHandle`,
-  controlador puro de UI e regressão de nomes literais em `pt-BR`.
+- New unit tests for `CheckedFile` (junction/hardlink/limit), `debug::Logger` (cooldown and cap),
+  AMD/Intel aggregation in PawnIO, the `GpuInventory` reactivation policy, process joins in
+  `vram`, SDDL descriptors in `install/acl`, `ApplyHandle` cancellation/wait, the pure UI
+  controller and the `pt-BR` literal-name regression.
 
 ## [1.4.9] - 2026-12-04
 
-### Adicionado
+### Added
 
-- Catálogo de métricas (`src/catalog.rs`): um percurso único por snapshot, com chave estável,
-  rótulo e formatador, usado pelo `--check`, pelo `--check --json`, pelo log de debug e pela
-  contagem de falhas do rodapé. O `--check --json` ganha o campo `key` (ex.: `memory.standby`,
-  `disk.3.free`), a mesma chave do `wintop-debug.log`; o campo `name` continua com o rótulo.
-- `GLOSSARY.md` com os termos do domínio (snapshot, fonte, dispositivo, métrica, chave).
-- `docs/adr/` com as decisões de arquitetura (ADR 0001: ciclo de vida do disco).
-- `scripts/screenshots.ps1`: regenera as capturas de `docs/images/` a partir dos dados fixos dos
-  testes da interface (navegador headless em 2× DPI), sem nada da máquina.
+- Metric catalog (`src/catalog.rs`): one walk per snapshot, with a stable key, label and
+  formatter, used by `--check`, `--check --json`, the debug log and the footer failure count.
+  `--check --json` gains a `key` field (e.g. `memory.standby`, `disk.3.free`), the same key as in
+  `wintop-debug.log`; the `name` field keeps the label.
+- `GLOSSARY.md` with the domain terms (snapshot, source, device, metric, key).
+- `docs/adr/` with the architecture decisions (ADR 0001: disk lifecycle).
+- `scripts/screenshots.ps1`: regenerates the captures in `docs/images/` from the fixed data of the
+  interface tests (headless browser at 2× DPI), with nothing from the machine.
 
-### Corrigido
+### Fixed
 
-- `--check` não mostrava a memória em standby e a modificada (que a interface e o log de debug
-  já acompanhavam): uma falha nelas não aparecia no diagnóstico. A memória total e a em uso
-  passam a ter linhas próprias.
-- Com duas GPUs e as listas das threads rápida e lenta em ordens diferentes, a aba GPU e o
-  rodapé juntavam os dados pela posição (podiam mostrar processos ou contar a falha de outra
-  GPU). A junção agora é sempre pelo índice da GPU, e a dos discos sempre por número e modelo,
-  numa regra única (`State::slow_of`, `State::disk_readings`).
-- Estado neutro "no volume" (disco sem volume) aparecia em inglês na interface pt-BR. Um teste
-  agora lê os fontes e falha se algum estado neutro fixo ficar sem tradução.
+- `--check` did not show standby and modified memory (which the interface and the debug log
+  already tracked): a failure in them did not show in the diagnosis. Total and in-use memory now
+  have lines of their own.
+- With two GPUs and the fast and slow thread lists in different orders, the GPU tab and the
+  footer joined the data by position (they could show the processes or count the failure of
+  another GPU). The join is now always by GPU index, and the disk join always by number and
+  model, in a single rule (`State::slow_of`, `State::disk_readings`).
+- The neutral state "no volume" (disk without a volume) showed in English in the pt-BR
+  interface. A test now reads the sources and fails if a fixed neutral state has no translation.
 
-### Alterado
+### Changed
 
-- Aba Sensores e mínimo/máximo da sessão saem de um percurso único (`sensors_tab::walk`) com
-  identidade tipada (`SensorId`): a sessão não monta mais texto a cada coleta, e um sensor
-  renomeado não perde o histórico em silêncio. Sem mudança visível.
-- Preferências da interface (intervalo, tema, recolhimento do pool, caixa do jogo) num valor
-  único (`Prefs`): gravar o `config.toml`, trocar intervalo e tema e avisar o motor da aba
-  visível decorrem da comparação antes/depois de cada tecla ou clique, não de cada atalho. A
-  visão do motor só é avisada quando muda (Sensores -> Geral não a reenvia).
-- Cores trocáveis do tema numa tabela única (`theme::SLOTS`): nome, campo e validação do
-  `[colors]` saem dela; o teste confere que cada cor está documentada no `config.toml`.
-- Revisão de código com as regras de Rust idiomático (sem mudança visível na interface):
-  motivos de métrica sem dado (`Missing`) em `Cow<'static, str>` (literais sem alocar a cada
-  coleta), ordens atômicas mínimas e documentadas, um único helper para buffers `u64` vistos
-  como bytes (5 blocos `unsafe` a menos), falta de acesso do SMART reconhecida por constante (não
-  por substring), e as funções mais longas divididas (`--check`, threads do motor, GET do
-  atualizador, laço de eventos).
-- Cooldown de dependências: `cargo update` ignora versões publicadas há menos de 7 dias
+- The Sensors tab and the session minimum/maximum come from one walk (`sensors_tab::walk`) with
+  a typed identity (`SensorId`): the session no longer builds text on every collection, and a
+  renamed sensor does not silently lose its history. No visible change.
+- Interface preferences (interval, theme, pool collapse, game box) in a single value (`Prefs`):
+  saving `config.toml`, changing the interval and theme and telling the engine which tab is
+  visible follow from comparing before/after each key or click, not from each shortcut. The
+  engine view is only sent when it changes (Sensors -> Overview does not resend it).
+- Swappable theme colors in a single table (`theme::SLOTS`): the name, field and validation of
+  `[colors]` come from it; the test checks that each color is documented in `config.toml`.
+- Code review against idiomatic Rust rules (no visible change): reasons for metrics without data
+  (`Missing`) in `Cow<'static, str>` (literals without allocating on each collection), minimal
+  and documented atomic orderings, a single helper for `u64` buffers seen as bytes (5 fewer
+  `unsafe` blocks), SMART access denial recognized by a constant (not by substring), and the
+  longest functions split (`--check`, engine threads, updater GET, event loop).
+- Dependency cooldown: `cargo update` ignores versions published less than 7 days ago
   (`.cargo/config.toml`).
 
-### Testes
+### Tests
 
-- Teste de propriedade da comparação de versões do atualizador (oferta e barreira contra
-  downgrade).
+- Property test of the updater's version comparison (offer and downgrade barrier).
 
 ## [1.4.8] - 2026-12-01
 
-### Adicionado
+### Added
 
-- Frame Generation cross-vendor via provider ETW `Intel-PresentMon`
-  (`{ECAA4712-4644-442F-B94C-A32F6CF8A499}`): detecta FPS real e razão efetiva para **AMD FSR
-  Frame Generation**, **Intel XeSS-FG** e **AMD AFMF** (além de DLSS/Reflex), com classificação
-  por frame (`PresentFrameType`/`FlipFrameType`) e fallback por `AppSimulationStart` sem
-  duplicar contagem quando o Reflex dispara junto. Validado ao vivo em D3D12 (STALKER 2: DLSS,
-  FSR e XeSS-FG) e Vulkan (Indiana Jones).
-- Documentação repaginada: `README.md` em inglês + `README.pt-BR.md`, screenshots em 2× DPI das
-  quatro abas e nova suíte técnica em `docs/` (`benchmarks.md`, `architecture.md`,
-  `configuration.md`, `metrics.md` e `divergences.md`).
+- Cross-vendor frame generation through the `Intel-PresentMon` ETW provider
+  (`{ECAA4712-4644-442F-B94C-A32F6CF8A499}`): detects real FPS and the effective ratio for **AMD
+  FSR Frame Generation**, **Intel XeSS-FG** and **AMD AFMF** (besides DLSS/Reflex), classifying
+  each frame (`PresentFrameType`/`FlipFrameType`) with a fallback through `AppSimulationStart`
+  that does not double count when Reflex fires at the same time. Validated live on D3D12
+  (STALKER 2: DLSS, FSR and XeSS-FG) and Vulkan (Indiana Jones).
+- Documentation redone: `README.md` in English + `README.pt-BR.md`, 2× DPI screenshots of the
+  four tabs and a new technical set in `docs/` (`benchmarks.md`, `architecture.md`,
+  `configuration.md`, `metrics.md` and `divergences.md`).
 
-### Corrigido
+### Fixed
 
-- Tabela de discos: membros do Storage Space (`└ dN`) agora ficam imediatamente abaixo do disco
-  virtual, evitando que pendrives USB (com ou sem letra) apareçam entre o disco virtual e seus
-  membros.
-- Segurança: `curve25519-dalek` atualizado de `5.0.0` para `5.1.0` (`RUSTSEC-2026-0620`).
+- Disk table: Storage Space members (`└ dN`) now sit right below the virtual disk, so USB sticks
+  (with or without a letter) no longer appear between the virtual disk and its members.
+- Security: `curve25519-dalek` updated from `5.0.0` to `5.1.0` (`RUSTSEC-2026-0620`).
 
 ## [1.4.7] - 2026-11-28
 
-### Alterado
+### Changed
 
-- CI: o Inno Setup, se não vier na imagem, é baixado na versão 6.7.3 com SHA-256 e assinatura
-  conferidos (`scripts/ensure-inno.ps1`), em vez do Chocolatey sem versão fixada.
-- `src/install.rs` dividido em `src/install/` (ACL, tarefa e atalho, exe e módulos,
-  desinstalação), sem mudança de comportamento.
+- CI: Inno Setup, when missing from the image, is downloaded at version 6.7.3 with its SHA-256
+  and signature checked (`scripts/ensure-inno.ps1`), instead of Chocolatey without a pinned
+  version.
+- `src/install.rs` split into `src/install/` (ACL, task and shortcut, exe and modules,
+  uninstall), with no change in behavior.
 
-### Corrigido
+### Fixed
 
-- Instalador: a caixa "Abrir o wintop" da tela final dava o erro 740 ("a operação requer
-  elevação"), porque o Inno Setup roda essa caixa como o usuário sem elevação; agora o wintop é
-  aberto pela tarefa agendada, como o atalho do Menu Iniciar (sem UAC).
-- Coluna `free` em 80 colunas: o espaço livre abaixo de 10% substitui a capacidade (antes o
-  alerta laranja sumia no terminal pequeno).
-- Desinstalação: recusa com o wintop aberto (antes de remover qualquer coisa) e só apaga a
-  entrada de "Aplicativos instalados" depois que a pasta saiu; se a pasta falhar, a
-  desinstalação pode ser repetida por lá.
-- Caixas modais de erro crítico do Windows desligadas (`SetErrorMode`): um cartão removido entre
-  duas leituras não abre mais "não há disco na unidade" travando a coleta.
-- Atualização automática: o pacote é recusado com entradas `..`, barra invertida, `:` ou nomes
-  repetidos, e com um `wintop.exe` que não seja executável (defesa em profundidade; o zip já
-  tem a assinatura conferida).
-- Memória comprometida de 91 MB (em vez de ~35 MB) com a janela maximizada na abertura
-  (`start_maximized`, o padrão): o `ShowWindow` síncrono na janela do conhost fazia o Windows
-  comprometer ~54 MB no processo do wintop. Agora a maximização é pedida com
-  `ShowWindowAsync`.
+- Installer: the "Open wintop" box on the last page gave error 740 ("the requested operation
+  requires elevation"), because Inno Setup runs that box as the unelevated user; wintop is now
+  opened through the scheduled task, like the Start menu shortcut (no UAC).
+- `free` column at 80 columns: free space below 10% replaces the capacity (the orange alert used
+  to disappear on a small terminal).
+- Uninstall: refused while wintop is open (before removing anything), and the "Installed apps"
+  entry is only deleted after the folder is gone; if the folder fails, the uninstall can be run
+  again from there.
+- Windows critical-error message boxes turned off (`SetErrorMode`): a card removed between two
+  reads no longer opens "there is no disk in the drive", which stalled the collection.
+- Auto-update: the package is refused with `..` entries, a backslash, `:` or repeated names, and
+  with a `wintop.exe` that is not an executable (defense in depth; the zip signature is already
+  checked).
+- 91 MB of committed memory (instead of ~35 MB) with the window maximized at startup
+  (`start_maximized`, the default): the synchronous `ShowWindow` on the conhost window made Windows
+  commit ~54 MB in the wintop process. Maximizing now uses `ShowWindowAsync`.
 
 ## [1.4.6] - 2026-11-27
 
-### Adicionado
+### Added
 
-- Instalador `wintop-<versão>-setup.exe` (Inno Setup, português e inglês): instala em
-  `C:\Program Files\wintop` pelo mesmo `--install` endurecido, instala o PawnIO se faltar
-  (release oficial 2.2.0, SHA-256 conferido), oferece a página do RTSS e abre o wintop no fim.
-  Gerado pelo `package.ps1` e publicado na release junto do zip, com atestado de procedência.
-- `wintop --install` registra o wintop em "Aplicativos instalados"; desinstalar ali (ou
-  `wintop --uninstall`) remove tudo, inclusive a pasta quando o comando roda a partir dela.
-- Coluna `free` na tabela de discos: espaço livre somado dos volumes do disco, em laranja
-  (cor `disk_low`, configurável em `[colors]`) abaixo de 10%; também no `--check`.
+- Installer `wintop-<version>-setup.exe` (Inno Setup, Portuguese and English): installs to
+  `C:\Program Files\wintop` through the same hardened `--install`, installs PawnIO when missing
+  (official release 2.2.0, SHA-256 checked), offers the RTSS page and opens wintop at the end.
+  Built by `package.ps1` and published in the release next to the zip, with a provenance
+  attestation.
+- `wintop --install` registers wintop in "Installed apps"; uninstalling there (or
+  `wintop --uninstall`) removes everything, including the folder when the command runs from it.
+- `free` column in the disk table: free space summed over the disk's volumes, in orange (color
+  `disk_low`, configurable in `[colors]`) below 10%; also in `--check`.
 
 ## [1.4.5] - 2026-11-27
 
-### Adicionado
+### Added
 
-- Temperatura e potência de processadores Intel pelo PawnIO (módulo oficial `IntelMSR`, LGPL-2.1,
-  em `modules/`): pacote, cada núcleo (lido com a thread presa no núcleo) a partir do TjMax e
-  potência do pacote pelo RAPL. A caixa da CPU mostra o pacote e o núcleo mais quente; a aba
-  Sensores, todos os núcleos.
-- Opção `graph_symbols` (`auto`, `braille`, `block`) no `config.toml`.
+- Temperature and power of Intel processors through PawnIO (official `IntelMSR` module,
+  LGPL-2.1, in `modules/`): package, each core (read with the thread pinned to the core) from
+  TjMax, and package power from RAPL. The CPU box shows the package and the hottest core; the
+  Sensors tab, every core.
+- `graph_symbols` option (`auto`, `braille`, `block`) in `config.toml`.
 
-### Corrigido
+### Fixed
 
-- Gráficos e barras como quadrados vazios no console clássico do Windows 10: a fonte padrão
-  (Consolas) não tem braille e o conhost não faz fallback de fonte. Agora o wintop confere a
-  fonte na abertura; sem braille, troca para uma fonte monoespaçada instalada que tenha (e
-  restaura a original ao sair) ou, sem nenhuma, desenha com blocos.
-- Discos USB (pendrives, leitores de cartão, pontes USB) sem falsas falhas: tipo de mídia não
-  informado vira "n/a", a capacidade tenta a geometria e o `READ CAPACITY` quando
-  `IOCTL_DISK_GET_LENGTH_INFO` é recusado (leitor sem cartão = "empty") e a temperatura de um
-  disco USB sem SMART vira "n/a".
+- Graphs and bars as empty squares on the classic Windows 10 console: the default font
+  (Consolas) has no braille and conhost does no font fallback. wintop now checks the font at
+  startup; without braille it switches to an installed monospaced font that has it (and restores
+  the original on exit) or, if there is none, draws with blocks.
+- USB disks (sticks, card readers, USB bridges) without false failures: an unreported media type
+  becomes "n/a", the capacity tries the geometry and `READ CAPACITY` when
+  `IOCTL_DISK_GET_LENGTH_INFO` is refused (a reader without a card = "empty"), and the
+  temperature of a USB disk without SMART becomes "n/a".
 
-### Observação
+### Note
 
-- A atualização automática a partir da 1.4.4 ou anterior não copia o `IntelMSR.bin` (a lista de
-  módulos é a da versão em uso). Em CPUs Intel, reinstalar pelo zip completo
-  (`wintop --install`) ou extrair o zip de novo na pasta portátil.
+- Auto-update from 1.4.4 or earlier does not copy `IntelMSR.bin` (the module list is that of the
+  running version). On Intel CPUs, reinstall from the full zip (`wintop --install`) or extract the
+  zip again in the portable folder.
 
 ## [1.4.4] - 2026-11-27
 
-### Corrigido
+### Fixed
 
-- Alinhamento de buffers em chamadas Win32/NT (`memory`, `instance` e `win`), ordem de `Drop` e
-  fechamento seguro do namespace privado de instância única, rejeição de seções file-backed em
-  `SharedView` (evita falha SEH `EXCEPTION_IN_PAGE_ERROR`) e proteção `catch_unwind` nos callbacks
-  FFI de ETW e console.
-- Endurecimento de segurança no instalador, atualizador e leitores de arquivos: leitura segura dos
-  módulos PawnIO (sem seguir reparse points, hardlinks ou caminhos não-locais), leitura anti-TOCTOU
-  do próprio executável, `VerifiedZip` exigindo verificação ed25519 antes de `unpack`, bloqueio de
-  downgrade e allowlist de hosts no atualizador, limpeza de variáveis de ambiente ao iniciar o RTSS
-  e remoção de `CREATOR OWNER` na ACL da tarefa agendada.
-- Percentual `(69%)` da barra de VRAM não é mais cortado no piso de terminal 80×24; modais de
-  confirmação e atualização agora quebram linhas e ajustam altura automaticamente em telas estreitas.
-- `Esc` no nível raiz não fecha mais o wintop acidentalmente (mantendo `q` e `Ctrl+C` para sair;
-  `Esc` continua fechando modais, filtro e zoom).
-- Movimentos simples de mouse (`Moved`) não acordam mais o laço principal em idle, reduzindo
-  consumo de CPU; bracketed paste ativado para colar com segurança apenas no filtro (`/`).
+- Buffer alignment in Win32/NT calls (`memory`, `instance` and `win`), `Drop` order and safe
+  closing of the private single-instance namespace, file-backed sections refused in `SharedView`
+  (avoids the SEH fault `EXCEPTION_IN_PAGE_ERROR`), and `catch_unwind` in the ETW and console FFI
+  callbacks.
+- Security hardening in the installer, the updater and the file readers: safe reading of the
+  PawnIO modules (no reparse points, hardlinks or non-local paths), anti-TOCTOU reading of the
+  executable itself, `VerifiedZip` requiring the ed25519 check before `unpack`, a downgrade
+  barrier and a host allowlist in the updater, environment variables cleared when starting RTSS,
+  and `CREATOR OWNER` removed from the scheduled task ACL.
+- The `(69%)` of the VRAM bar is no longer cut at the 80×24 minimum terminal; confirmation and
+  update dialogs now wrap lines and adjust their height on narrow screens.
+- `Esc` at the root level no longer closes wintop by accident (`q` and `Ctrl+C` still quit;
+  `Esc` still closes dialogs, the filter and zoom).
+- Plain mouse moves (`Moved`) no longer wake the main loop when idle, lowering CPU use; bracketed
+  paste turned on, so pasting is only accepted in the filter (`/`).
 
-### Alterado
+### Changed
 
-- Desempenho e concorrência: eliminação de polling de 20 ms na coleta lenta (`WaitForSingleObject`),
-  cálculo de 1%/0,1% lows em O(n) sem alocação no RTSS, `drain` em O(1) no ETW, pré-cálculo único
-  por quadro na caixa da GPU (`PreparedGpu`), renderização direta de divisores/linhas e caminho sem
-  alocação em `i18n::tr`.
-- Usabilidade e acessibilidade: `Tab`/`Shift+Tab` ciclam entre as 4 abas, `End` rola até o fim em
-  Sensores, janela de ajuda (`?`) rolável, rodapé indica `p resume` quando pausado, trilha distinta
-  (`⣀`) e seleção invertida (`REVERSED`) sob `NO_COLOR`/tema `mono`, e sincronização de quadro
-  (`BeginSynchronizedUpdate`/`EndSynchronizedUpdate`) com restauração do título da janela ao sair.
-- CI e release: `cargo-audit` fixado por versão, verificação de integridade SHA-256 antes de assinar
-  e publicar, `environment: release` no job de publicação e Dependabot semanal para GitHub Actions.
+- Performance and concurrency: no more 20 ms polling in the slow collection
+  (`WaitForSingleObject`), 1%/0.1% lows in O(n) without allocation in RTSS, O(1) `drain` in ETW,
+  one precomputation per frame in the GPU box (`PreparedGpu`), direct drawing of dividers/lines and
+  an allocation-free path in `i18n::tr`.
+- Usability and accessibility: `Tab`/`Shift+Tab` cycle through the 4 tabs, `End` scrolls to the
+  end on Sensors, scrollable help window (`?`), the footer shows `p resume` when paused, a distinct
+  track (`⣀`) and inverted selection (`REVERSED`) under `NO_COLOR`/the `mono` theme, and frame
+  synchronization (`BeginSynchronizedUpdate`/`EndSynchronizedUpdate`) with the window title
+  restored on exit.
+- CI and release: `cargo-audit` pinned by version, SHA-256 integrity check before signing and
+  publishing, `environment: release` on the publish job and weekly Dependabot for GitHub Actions.
 
 ## [1.4.3] - 2026-11-26
 
-### Adicionado
+### Added
 
-- Atalho `f` na aba Geral para ocultar ou mostrar a caixa de jogo (FPS e frametime), reaproveitando
-  a área liberada para expandir os gráficos de CPU/GPU e a caixa de discos; o estado é salvo em
-  `show_game` no `config.toml` e o ciclo de zoom (`z`) pula a caixa de jogo quando oculta.
+- `f` on the Overview tab hides or shows the game box (FPS and frametime), using the freed area to
+  enlarge the CPU/GPU graphs and the disk box; the state is saved as `show_game` in `config.toml`
+  and the zoom cycle (`z`) skips the game box while it is hidden.
 
 ## [1.4.2] - 2026-11-25
 
-### Alterado
+### Changed
 
-- Linha `clk` da GPU agora exibe `MHz` ao lado de cada contador (`gfx`, `SM`, `mem` e `video`) no
-  mesmo padrão de potência e temperatura, removendo `(MHz)` do rótulo.
-- Divisor `── memory ──` exibe apenas as especificações de hardware da RAM (sem `hw res`, mantido
-  no `--check`).
-- Cabeçalho da caixa de CPU atualizado para exibir núcleos físicos e threads (`N cores · M threads`
-  / `N núcleos · M threads`), movendo a duração total do buffer de histórico (`history 16m40s`) para
-  o rodapé ao lado da versão e consumo do wintop.
+- The GPU `clk` line now shows `MHz` next to each counter (`gfx`, `SM`, `mem` and `video`), like
+  power and temperature, and `(MHz)` leaves the label.
+- The `── memory ──` divider shows only the RAM hardware specifications (without `hw res`, which
+  stays in `--check`).
+- The CPU box header shows physical cores and threads (`N cores · M threads` /
+  `N núcleos · M threads`), and the total duration of the history buffer (`history 16m40s`) moves
+  to the footer next to the version and wintop's own usage.
 
 ## [1.4.1] - 2026-11-25
 
-### Adicionado
+### Added
 
-- Memória compartilhada da GPU (`shared`) dividida por categoria (`game`, `app`, `compositor`,
-  `browser`, `system`, `kernel`, `free`) via `\GPU Process Memory(*)\Shared Usage` na mesma
-  consulta PDH da VRAM, com barra segmentada em braille, legenda própria na caixa da GPU e entrada
-  `GPU N shared by kind` no `--check`.
+- GPU shared memory (`shared`) split by category (`game`, `app`, `compositor`, `browser`,
+  `system`, `kernel`, `free`) through `\GPU Process Memory(*)\Shared Usage` in the same PDH query
+  as the VRAM, with a segmented braille bar, its own legend in the GPU box and a
+  `GPU N shared by kind` entry in `--check`.
 
-### Alterado
+### Changed
 
-- Unidades padronizadas no formato completo (`B`/`KB`/`MB`/`GB`/`TB` e `GHz`) nas legendas de RAM
-  e VRAM, tabela de discos e grade de clocks por núcleo da CPU (removendo abreviações `G`/`M`/`K`);
-  unidade de clock da GPU movida para o cabeçalho `clk (MHz)`.
-- Linha `phys` da VRAM posicionada antes de `session VRAM` na mesma linha (`phys ... │ session
-  VRAM ...`) para comportar a legenda de `shared` sem consumir espaço extra dos gráficos da GPU.
-- Gráfico espelhado de rede revertido para upload (`↑ send`) em cima e download (`↓ receive`)
-  embaixo, com a cor de download fortalecida nos temas.
-- Instalador (`--install`, `--uninstall` e abertura da cópia instalada) migrado de subprocesso
-  `schtasks.exe` + XML temporário em disco para a API COM nativa `ITaskService`.
+- Units in their full form (`B`/`KB`/`MB`/`GB`/`TB` and `GHz`) in the RAM and VRAM legends, the
+  disk table and the per-core CPU clock grid (no more `G`/`M`/`K` abbreviations); the GPU clock
+  unit moves to the `clk (MHz)` header.
+- The VRAM `phys` line sits before `session VRAM` on the same line (`phys ... │ session VRAM
+  ...`) to fit the `shared` legend without taking space from the GPU graphs.
+- The mirrored network graph goes back to upload (`↑ send`) on top and download (`↓ receive`)
+  below, with a stronger download color in the themes.
+- Installer (`--install`, `--uninstall` and opening the installed copy) moved from a
+  `schtasks.exe` subprocess + temporary XML on disk to the native COM API `ITaskService`.
 
 ## [1.4.0] - 2026-11-25
 
-### Adicionado
+### Added
 
-- Memória comprimida exibida na barra segmentada e na legenda da RAM (`compressed` com tamanho
-  original estimado em `raw`, via `NtQuerySystemInformation` classe `109`), com cor configurável
-  `ram_compressed` em `[colors]` nos 5 temas.
-- Especificações de hardware da RAM no divisor `── memory ──` (geração, velocidade e slots
-  ocupados via SMBIOS Type 17, além de memória reservada para hardware), pico de commit desde o
-  boot (`boot peak`), paginação real em disco (`paging in/out/s`) e alerta silencioso de páginas
-  defeituosas (`bad RAM pages > 0`).
-- Versão atual do wintop exibida no rodapé (`wintop v1.4.0`) e suporte à variável de ambiente
-  `NO_COLOR`.
+- Compressed memory shown in the segmented bar and the RAM legend (`compressed`, with the
+  estimated original size as `raw`, through `NtQuerySystemInformation` class `109`), with a
+  configurable `ram_compressed` color in `[colors]` in the 5 themes.
+- RAM hardware specifications in the `── memory ──` divider (generation, speed and occupied slots
+  through SMBIOS Type 17, plus memory reserved for hardware), commit peak since boot
+  (`boot peak`), real paging to disk (`paging in/out/s`) and a quiet alert for bad pages
+  (`bad RAM pages > 0`).
+- Current wintop version in the footer (`wintop v1.4.0`) and support for the `NO_COLOR`
+  environment variable.
 
-### Alterado
+### Changed
 
-- Coleta de memória migrada integralmente de PDH para chamadas diretas `NtQuerySystemInformation`
-  (`80`, `18` e `2`), somada a leitura streaming sem alocações no PDH, cache de nomes de
-  adaptadores de rede e pré-cálculo de cores fora dos laços de renderização dos widgets.
-- Caixa da GPU compactada e sem espaços vazios: `drv` e `VBIOS` removidos da Visão geral
-  (mantidos na aba Sensores e no `--check`), `PCIe` posicionado ao lado de `fans`, altura uniforme
-  entre o gráfico principal e as engines, e `min · max` na mesma linha da porcentagem tanto em CPU
-  quanto em GPU.
-- Demarcação e alinhamento visual aprimorados: divisores verticais entre gráfico principal,
-  núcleos/engines e termômetro; linhas de base sutis nos gráficos; bordas direitas alinhadas entre
-  barras de RAM/commit/pagefile e VRAM/shared; `scale` em linha própria acima do gráfico espelhado
-  de rede; hierarquia de cores semânticas refinada na Visão geral, tabelas e aba Sensores.
-- Refatoração interna: RAII para `SecurityDescriptor`, `PdhError` tipado, snapshots imutáveis com
-  `Arc`, controlador de UI puro com gravação assíncrona do `config.toml` e separação das abas em
-  módulos dedicados.
+- Memory collection moved entirely from PDH to direct `NtQuerySystemInformation` calls (`80`,
+  `18` and `2`), plus allocation-free streaming reads in PDH, a cache of network adapter names and
+  colors precomputed outside the widget drawing loops.
+- Compact GPU box without empty space: `drv` and `VBIOS` leave the Overview (they stay on the
+  Sensors tab and in `--check`), `PCIe` sits next to `fans`, the main graph and the engines have
+  the same height, and `min · max` is on the same line as the percentage on both CPU and GPU.
+- Better visual separation and alignment: vertical dividers between the main graph, the
+  cores/engines and the thermometer; subtle baselines in the graphs; right edges aligned between
+  the RAM/commit/pagefile and VRAM/shared bars; `scale` on its own line above the mirrored network
+  graph; refined semantic color hierarchy on the Overview, the tables and the Sensors tab.
+- Internal refactoring: RAII for `SecurityDescriptor`, typed `PdhError`, immutable snapshots with
+  `Arc`, a pure UI controller with asynchronous saving of `config.toml`, and the tabs split into
+  modules of their own.
 
-### Corrigido
+### Fixed
 
-- Aba Sensores: correspondência de GPUs pelo índice real (`g.index`) em sistemas multi-GPU e
-  tratamento consistente de temperaturas SMART em trocas de disco.
-- Visão geral em terminais 80×24: prioridade de altura ajustada para exibir o primeiro disco em
-  vez de ocultar toda a seção; texto neutro de GPUs sem NVML exibido em largura total abaixo das
-  engines em vez de quebrar em colunas estreitas.
-- Cor `fps_over` no tema padrão corrigida para `#60A5FA` (alinhada ao cabeçalho e ao gráfico de
-  FPS), textos literais de hardware/usuário preservados sem tradução (`raw_text`) e traduções
-  `pt-BR` faltantes completadas.
+- Sensors tab: GPUs matched by their real index (`g.index`) on multi-GPU systems, and consistent
+  handling of SMART temperatures when disks change.
+- Overview on 80×24 terminals: height priority adjusted to show the first disk instead of hiding
+  the whole section; the neutral text of GPUs without NVML is shown at full width below the
+  engines instead of wrapping in narrow columns.
+- The `fps_over` color of the default theme fixed to `#60A5FA` (matching the FPS header and
+  graph), literal hardware/user texts kept untranslated (`raw_text`) and missing `pt-BR`
+  translations completed.
 
 ## [1.3.2] - 2026-11-24
 
-### Corrigido
+### Fixed
 
-- CPU: erros transitórios de cálculo diferencial do PDH (`PDH 0x800007D6` / `PDH_CALC_NEGATIVE_DENOMINATOR`,
-  `0x800007D7` e `0x800007D8`, que podem ocorrer numa coleta isolada durante ajustes de relógio ou
-  delta negativo) agora repetem a última leitura válida por até 3 coletas seguidas (registrando em
-  `wintop-debug.log`) em vez de piscar falha e zerar a grade de núcleos; se só `_Total` vier `NaN`,
-  usa a média dos lógicos válidos.
+- CPU: transient errors in PDH differential calculations (`PDH 0x800007D6` /
+  `PDH_CALC_NEGATIVE_DENOMINATOR`, `0x800007D7` and `0x800007D8`, which can happen in a single
+  collection during clock adjustments or a negative delta) now repeat the last valid reading for
+  up to 3 collections in a row (logged in `wintop-debug.log`) instead of flashing a failure and
+  clearing the core grid; if only `_Total` comes as `NaN`, the mean of the valid logical
+  processors is used.
 
 ## [1.3.1] - 2026-11-24
 
-### Alterado
+### Changed
 
-- Barras horizontais (`RAM`, `commit`, `pagefile`, `VRAM` e `shared`) convertidas de blocos sólidos
-  (`■`) para braille (`⡇`/`⣿`, com trilha apagada em `dim`), alinhadas ao padrão visual dos
-  gráficos e dos termômetros verticais.
-- Caixa de rede invertida para mostrar download (`↓ receive`) na metade superior e upload
-  (`↑ send`) na metade inferior, mantendo a mesma ordem no cabeçalho e na linha de taxas.
+- Horizontal bars (`RAM`, `commit`, `pagefile`, `VRAM` and `shared`) moved from solid blocks
+  (`■`) to braille (`⡇`/`⣿`, with a dimmed track in `dim`), matching the graphs and the vertical
+  thermometers.
+- The network box is flipped to show download (`↓ receive`) in the upper half and upload
+  (`↑ send`) in the lower half, keeping the same order in the header and the rate line.
 
 ## [1.3.0] - 2026-11-24
 
-### Adicionado
+### Added
 
-- Modo debug opcional no `config.toml` (`debug = false` por padrão, com recarga ao vivo):
-  registra em `wintop-debug.log` (na pasta do config, via `userfile`, com rotação em 2 MiB para
-  `.1`) transições de falha e recuperação das fontes, erros transitórios/tolerados (recusas do
-  SMART na janela de tolerância, `NaN` de processadores lógicos no PDH, eventos descartados no
-  ETW), pânicos isolados de coletores/threads e falhas silenciosas de config ou atualização.
-- Termômetro vertical de temperatura à direita das caixas da CPU (`Tctl`) e da GPU (NVML), com
-  limite de referência no topo, barra vertical em braille no gradiente do tema e leitura atual
-  embaixo (oculto automaticamente em terminais estreitos ou GPUs sem NVML).
-- RAM do jogo em foco destacada como categoria `game` na barra segmentada e na legenda da RAM
-  (como na VRAM), coletada na thread lenta por `SystemProcessInformation` sem abrir o processo do
-  jogo.
-- Razão efetiva dinâmica `(Nx)` no frame generation (ex.: `2.5x` em MFG dinâmico), a partir da
-  razão `apresentados / reais` no ETW quando diferente do multiplicador nominal.
-- Cores semânticas configuráveis em `[colors]` (`accent`, `ok`, `warn`) em todos os 5 temas
-  (mantendo o tema `mono` em tons de cinza exceto falhas) para destacar valores principais,
-  estados saudáveis (`all OK`, `virt enabled`, `throttle none`, `SMART OK`, link conectado) e
-  alertas (`throttle` ativo, temperaturas elevadas, limitado pela GPU).
+- Optional debug mode in `config.toml` (`debug = false` by default, reloaded live): logs to
+  `wintop-debug.log` (in the config folder, through `userfile`, rotated at 2 MiB to `.1`) source
+  failure and recovery transitions, transient/tolerated errors (SMART refusals within the
+  tolerance window, `NaN` from logical processors in PDH, events dropped in ETW), isolated panics
+  of collectors/threads and silent config or update failures.
+- Vertical temperature thermometer to the right of the CPU (`Tctl`) and GPU (NVML) boxes, with the
+  reference limit on top, a vertical braille bar in the theme gradient and the current reading
+  below (hidden automatically on narrow terminals or GPUs without NVML).
+- RAM of the game in focus highlighted as the `game` category in the segmented bar and the RAM
+  legend (as in the VRAM), collected on the slow thread through `SystemProcessInformation` without
+  opening the game process.
+- Dynamic effective ratio `(Nx)` in frame generation (e.g. `2.5x` with dynamic MFG), from the
+  `presented / real` ratio in ETW when it differs from the nominal multiplier.
+- Configurable semantic colors in `[colors]` (`accent`, `ok`, `warn`) in all 5 themes (the
+  `mono` theme stays gray except for failures) to highlight main values, healthy states
+  (`all OK`, `virt enabled`, `throttle none`, `SMART OK`, link connected) and alerts (active
+  `throttle`, high temperatures, GPU bound).
 
-### Alterado
+### Changed
 
-- Caixa da GPU reorganizada no mesmo padrão da CPU + memória: gráfico, engines e dados da placa
-  (`clk`, `temp`, `fans`, `PCIe`/`drv`/`VBIOS`) ficam separados da seção de VRAM (`VRAM`,
-  legenda, `shared`, `phys`, `session VRAM`) por um divisor horizontal rotulado `── vram ──`, e os
-  mini gráficos das engines (`copy`/3D, `encode`, `decode`, `mem act`) acompanham a largura dos
-  núcleos da CPU com altura e espaçamento idênticos entre si (e linha de base sutil em `0%`), num
-  balanço `56% / 44%` entre CPU e GPU.
-- Gráficos de FPS e frametime continuam avançando no ritmo da UI mesmo no ocioso (sem jogo em
-  foco), desenhando linha de base apagada enquanto o histórico anterior sai pela esquerda até `r`.
-- Barra de `pagefile` alinhada no mesmo padrão de `RAM` e `commit`, mostrando `usado / total (%)`
-  em bytes.
-- Cor de `ram_modified` ajustada nos temas coloridos para se distinguir claramente da categoria
-  `game` na barra da RAM.
+- The GPU box follows the CPU + memory layout: graph, engines and board data (`clk`, `temp`,
+  `fans`, `PCIe`/`drv`/`VBIOS`) are separated from the VRAM section (`VRAM`, legend, `shared`,
+  `phys`, `session VRAM`) by a horizontal divider labeled `── vram ──`, and the engine mini graphs
+  (`copy`/3D, `encode`, `decode`, `mem act`) follow the width of the CPU cores with the same height
+  and spacing (and a subtle baseline at `0%`), in a `56% / 44%` balance between CPU and GPU.
+- FPS and frametime graphs keep moving at the UI pace even when idle (no game in focus), drawing a
+  dimmed baseline while the previous history scrolls out to the left until `r`.
+- The `pagefile` bar follows the `RAM` and `commit` layout, showing `used / total (%)` in bytes.
+- The `ram_modified` color adjusted in the colored themes to tell it clearly apart from the
+  `game` category in the RAM bar.
 
-### Corrigido
+### Fixed
 
-- SMART de SSDs SATA (`IOCTL_STORAGE_PREDICT_FAILURE` retornando `error 0x1F` /
-  `ERROR_GEN_FAILURE` de forma intermitente): leitura de temperatura e `PredictFailure` unificadas
-  num único IOCTL (eliminando a 2ª chamada imediata), checagem de estado de energia
-  (`GetDevicePowerState`) estendida a SSDs SATA em DevSleep/D3, tentativas rápidas também para
-  discos que falharam na descoberta inicial e reserva via `SMART_RCV_DRIVE_DATA` (`0x07C088`).
+- SMART of SATA SSDs (`IOCTL_STORAGE_PREDICT_FAILURE` returning `error 0x1F` /
+  `ERROR_GEN_FAILURE` intermittently): temperature and `PredictFailure` read in a single IOCTL
+  (no second immediate call), the power state check (`GetDevicePowerState`) extended to SATA SSDs
+  in DevSleep/D3, quick retries also for disks that failed at the initial discovery, and a
+  fallback through `SMART_RCV_DRIVE_DATA` (`0x07C088`).
 
 ## [1.2.1] - 2026-11-22
 
-A 1.2.0 não foi publicada (a tag existe, sem release): esta versão inclui tudo o que estava nela.
+1.2.0 was not published (the tag exists, without a release): this version includes everything in
+it.
 
-### Adicionado
+### Added
 
-- Primeira abertura de uma cópia não instalada: o wintop pergunta se deve instalar (cópia em
-  Program Files com o atalho sem UAC, e abre a cópia instalada) ou rodar portátil na pasta, com o
-  `config.toml` ao lado do executável. A pasta portátil pode ficar na raiz de um disco ou
-  pendrive (`D:\wintop`) e ter qualquer dono; continua sem seguir links.
-- Atualização automática: a cada abertura, consulta a última release no GitHub (sem API, pelo
-  redirecionamento de `releases/latest`, via WinHTTP) e pergunta se deve atualizar; o zip só é
-  usado com a assinatura ed25519 válida (chave pública embutida) e na versão anunciada, e só o
-  executável e os módulos saem dele (lidos na memória). Depois da troca, o wintop reabre no
-  mesmo console, com o executável novo travado e conferido até o reinício (na cópia portátil,
-  a pasta é do usuário). Opção `check_updates` no `config.toml`.
-- FPS por ETW (a lógica do PresentMon, enxuta): DXGI `Present_Start` do jogo com filtro de
-  PID, frametime exato também para jogos abertos antes do wintop ("ETW: exact"). O pipe do RTSS
-  e a Shared Memory ficam de reserva (Vulkan, OpenGL, D3D9 ou ETW indisponível); o RTSS continua
-  escolhendo o jogo e dando API, resolução e tempo de GPU.
-- Frame generation (DLSS FG): pelos marcadores Reflex do `PCLStatsTraceLoggingProvider`, o
-  cabeçalho do gráfico mostra "FPS 190 · real 47 (4x)" e os frames reais aparecem em tom escuro
-  dentro do gráfico de FPS. `--check` informa a sessão ETW e o FPS real.
-- `fps_probe --fg N` imita um jogo com frame gen Nx (marcadores do Reflex) para os testes.
-- Releases com `<zip>.sig` (assinatura ed25519 feita no workflow, conferida antes de anexar).
+- First start of a copy that is not installed: wintop asks whether to install (a copy in Program
+  Files with the no-UAC shortcut, then the installed copy opens) or run portable in the folder,
+  with `config.toml` next to the executable. The portable folder can be at the root of a disk or
+  USB stick (`D:\wintop`) and have any owner; it still does not follow links.
+- Auto-update: at each start, checks the latest release on GitHub (no API, through the
+  `releases/latest` redirect, via WinHTTP) and asks whether to update; the zip is only used with a
+  valid ed25519 signature (embedded public key) and at the announced version, and only the
+  executable and the modules are taken from it (read in memory). After the swap wintop reopens in
+  the same console, with the new executable locked and checked until the restart (in the portable
+  copy, the folder belongs to the user). `check_updates` option in `config.toml`.
+- FPS through ETW (PresentMon's logic, trimmed down): the game's DXGI `Present_Start` with a PID
+  filter, exact frametime also for games opened before wintop ("ETW: exact"). The RTSS pipe and
+  Shared Memory stay as a fallback (Vulkan, OpenGL, D3D9 or ETW unavailable); RTSS still picks the
+  game and gives the API, resolution and GPU time.
+- Frame generation (DLSS FG): from the Reflex markers of `PCLStatsTraceLoggingProvider`, the graph
+  header shows "FPS 190 · real 47 (4x)" and the real frames appear in a dark tone inside the FPS
+  graph. `--check` reports the ETW session and the real FPS.
+- `fps_probe --fg N` imitates a game with Nx frame gen (Reflex markers) for the tests.
+- Releases with `<zip>.sig` (ed25519 signature made in the workflow, checked before attaching).
 
-### Corrigido
+### Fixed
 
-- CPU: um processador lógico sem dado válido numa coleta do PDH saía da lista; uso, kernel e
-  clock por lógico ficavam com tamanhos diferentes (falha piscando) e a grade de gráficos da CPU
-  era recriada, perdendo o histórico. Agora ele mantém a posição com o último valor válido.
-- Temperatura e saúde de SSD SATA que recusa a consulta SMART em economia de energia: o último
-  valor bom fica por até 10 minutos (antes, ~30 s) e uma consulta recusada não apaga o "OK" da
-  saúde; só sem nenhuma leitura boa nesse prazo a falha aparece.
+- CPU: a logical processor without valid data in a PDH collection dropped out of the list; usage,
+  kernel and clock per logical processor ended up with different lengths (flashing failure) and
+  the CPU graph grid was recreated, losing the history. It now keeps its position with the last
+  valid value.
+- Temperature and health of a SATA SSD that refuses the SMART query in power saving: the last good
+  value is kept for up to 10 minutes (before, ~30 s) and a refused query does not clear the
+  health "OK"; the failure only shows without any good reading in that time.
 
 ## [1.1.1] - 2026-11-22
 
-### Alterado
+### Changed
 
-- Gradiente do tema padrão: #1E1B4B embaixo, #7E57C2 no meio, #FF8A65 no alto. Atividade
-  pequena nos gráficos de uma linha e as porcentagens das tabelas continuam legíveis no fundo.
-- Cores do jogo no tema padrão: FPS #108981, frametime #8386F1, picos do frametime #FF8A65
-  (cor nova `frametime_spike` em `[colors]`; nos outros temas, a cor de falha).
-- Gráfico de FPS com teto na taxa de atualização do monitor principal (relida a cada 10 s);
-  acima dela a coluna fica #1E1B4B e abaixo de 30 FPS, #FF8A65 (cores `fps_over` e `fps_low`).
-- Caixa da GPU no estilo da caixa da CPU: valor e engine no alto do gráfico com o mínimo e o
-  máximo embaixo; ao lado, uma grade de mini gráficos (com o gradiente) com o 3D, ou a engine
-  mais usada fora o 3D e o vídeo quando o 3D já está no gráfico principal, mais encoder, decoder
-  e atividade da memória; temperatura, potência e clock com o máximo da sessão ao lado do
-  valor e a VRAM numa linha "session VRAM" (como a "session RAM").
-- A consulta `\GPU Engine(*)` da thread rápida vale para todas as GPUs (antes só sem NVML),
-  para a engine fora o 3D e o vídeo (~1 ms por coleta); nova linha no `--check`.
-- A caixa do jogo tem a mesma altura antes e depois do primeiro jogo (o layout não pula).
-- Rede: os gráficos ocupam a altura toda da caixa, e uma linha de base apagada mostra o eixo
-  com a placa parada.
+- Default theme gradient: #1E1B4B at the bottom, #7E57C2 in the middle, #FF8A65 at the top. Low
+  activity in single-line graphs and the table percentages stay readable on the background.
+- Game colors in the default theme: FPS #108981, frametime #8386F1, frametime spikes #FF8A65 (new
+  color `frametime_spike` in `[colors]`; in the other themes, the failure color).
+- FPS graph capped at the refresh rate of the main monitor (read again every 10 s); above it the
+  column is #1E1B4B and below 30 FPS, #FF8A65 (colors `fps_over` and `fps_low`).
+- The GPU box in the style of the CPU box: value and engine at the top of the graph with the
+  minimum and maximum below; beside it, a grid of mini graphs (with the gradient) with 3D, or the
+  busiest engine other than 3D and video when 3D is already in the main graph, plus encoder,
+  decoder and memory activity; temperature, power and clock with the session maximum next to the
+  value, and the VRAM on a "session VRAM" line (like "session RAM").
+- The fast thread's `\GPU Engine(*)` query covers every GPU (before, only without NVML), for the
+  engine other than 3D and video (~1 ms per collection); new line in `--check`.
+- The game box has the same height before and after the first game (the layout does not jump).
+- Network: the graphs take the whole height of the box, and a dimmed baseline shows the axis when
+  the adapter is idle.
 
 ## [1.1.0] - 2026-11-22
 
-### Adicionado
+### Added
 
-- Várias GPUs: a tecla `g` troca a GPU das abas Geral e GPU; a aba Sensores e o `--check`
-  mostram todas.
-- GPUs sem NVML (AMD, Intel, ou NVIDIA com o NVML em falha): nome, driver, uso, encoder,
-  decoder e VRAM pelo DXGI e pelos contadores do Windows (mesma conta do Gerenciador de
-  Tarefas); os campos só do NVML aparecem numa linha com o motivo.
-- Idioma da interface: `language = "pt-BR"` no `config.toml` (português do Brasil, com vírgula
-  decimal); `en-US` continua o padrão.
-- Aba GPU com ordenação por coluna (`←`/`→`, `i`) e filtro (`/`), como a aba Processos.
-- Pausa da tela (`p` ou Espaço), com aviso visível; a coleta continua.
-- Ajuda na tela (`?`), com as teclas e as siglas.
-- Aba Processos: árvore de processos pais e filhos (`e`) e encerrar o processo selecionado
-  (`Del`), com confirmação.
-- Mouse: clique nas abas, nas linhas e nos cabeçalhos (ordena); rodinha rola as listas (opção
-  `mouse` no config).
-- Aba Geral: ampliar uma caixa para a aba inteira (`z`); aba Sensores com rolagem quando não
-  cabe.
-- Discos: IOPS, fila e alerta de falha prevista do SMART (sem acordar HDD em repouso). Rede:
-  erros de pacote.
-- CPU: clock por núcleo na grade e pico e média na linha de velocidade.
-- `config.toml` ao vivo (mudanças valem em até 2 s, inclusive a lista de apps ignorados do
-  RTSS), limite de alerta do frametime (`frametime_alert_ms`) e unidade da rede (`net_unit`).
-- `--check`: auditoria das permissões das pastas do RTSS, do PawnIO e da cópia instalada, e saída
-  `--json`. `--install` atualiza a cópia instalada mesmo com o wintop aberto.
-- Console clássico maximizado ao abrir (`start_maximized`) e título na janela; ícone do
-  programa.
-- CI: pacote em toda execução, fuzz longo semanal e snapshots em 120x30.
+- Several GPUs: `g` switches the GPU of the Overview and GPU tabs; the Sensors tab and `--check`
+  show all of them.
+- GPUs without NVML (AMD, Intel, or NVIDIA with NVML failing): name, driver, usage, encoder,
+  decoder and VRAM through DXGI and the Windows counters (the same calculation as Task Manager);
+  the NVML-only fields show on a line with the reason.
+- Interface language: `language = "pt-BR"` in `config.toml` (Brazilian Portuguese, with a decimal
+  comma); `en-US` stays the default.
+- GPU tab with sorting by column (`←`/`→`, `i`) and a filter (`/`), like the Processes tab.
+- Screen pause (`p` or Space), with a visible notice; collection goes on.
+- On-screen help (`?`), with the keys and the abbreviations.
+- Processes tab: a tree of parent and child processes (`e`) and ending the selected process
+  (`Del`), with confirmation.
+- Mouse: click on tabs, rows and headers (sorts); the wheel scrolls the lists (`mouse` option in
+  the config).
+- Overview tab: enlarge a box to the whole tab (`z`); the Sensors tab scrolls when it does not
+  fit.
+- Disks: IOPS, queue and the SMART predicted-failure alert (without waking an idle HDD). Network:
+  packet errors.
+- CPU: clock per core in the grid, and peak and mean on the speed line.
+- Live `config.toml` (changes apply within 2 s, including the list of apps RTSS ignores), a
+  frametime alert threshold (`frametime_alert_ms`) and the network unit (`net_unit`).
+- `--check`: audit of the folder permissions of RTSS, PawnIO and the installed copy, and `--json`
+  output. `--install` updates the installed copy even while wintop is open.
+- Classic console maximized at start (`start_maximized`) and a window title; program icon.
+- CI: package on every run, weekly long fuzz and snapshots at 120x30.
 
-### Alterado
+### Changed
 
-- Abas Processos e GPU: a seleção fica na linha (os processos mudam embaixo dela) em vez de
-  seguir o processo, que fazia a lista pular a cada reordenação por CPU.
-- Instância única num namespace privado de Administradores: um processo sem elevação não
-  consegue mais impedir o wintop de abrir.
-- Aba Geral: CPU e memória num bloco só, rede compacta, gráficos com o gradiente lavanda,
-  violeta e índigo, e várias melhorias de legibilidade (nada cortado em terminais pequenos;
-  barra do topo e rodapé encolhem por prioridade).
-- Leituras de arrays do PDH reaproveitam o buffer entre as coletas (menos alocações).
+- Processes and GPU tabs: the selection stays on the row (the processes change under it) instead
+  of following the process, which made the list jump at each reorder by CPU.
+- Single instance in a private Administrators namespace: an unelevated process can no longer stop
+  wintop from opening.
+- Overview tab: CPU and memory in one block, compact network, graphs with the lavender, violet and
+  indigo gradient, and many readability improvements (nothing cut on small terminals; the top bar
+  and the footer shrink by priority).
+- PDH array reads reuse the buffer between collections (fewer allocations).
 
 ## [1.0.0] - 2026-11-21
 
-Primeira versão.
+First version.
 
-### Adicionado
+### Added
 
-- Interface em terminal no estilo do btop, com quatro abas:
-  - **Geral:** uso de CPU (total e por núcleo, com a parte do kernel), temperatura (Tctl e CCD)
-    e potência do processador, RAM por composição e memória confirmada, discos (atividade,
-    leitura e escrita, resposta média, temperatura, membros de Storage Spaces), rede por placa,
-    GPU (engine mais usada, temperatura, potência, clocks, PCIe) e VRAM por categoria, FPS,
-    frametime e lows (1% e 0,1%) do jogo em foco, com mínimos e máximos da sessão (`r`).
-  - **Processos:** lista sem abrir nenhum processo, com ordem, filtro e seleção estável.
-  - **GPU:** uso de engine e VRAM por processo; runtimes de GPU sob demanda (`Enter`), nunca em
-    aplicativos com o hook do RTSS.
-  - **Sensores:** todas as leituras físicas (temperaturas, potências, clocks, ventoinhas) numa
-    tabela, com mínimo e máximo.
-- Fontes: APIs nativas do Windows (sem WMI), NVML para a GPU NVIDIA, PawnIO para a CPU AMD
-  (módulo LGPL em arquivo separado), RTSS para FPS (pipe de frametime exato; modo aproximado
-  pela Shared Memory quando o jogo abriu antes do wintop). Temperatura de disco nativa (NVMe) ou
-  SMART (SATA), sem acordar HDD em repouso.
-- Intervalo de atualização ajustável com `+` e `-` (passos de 100 ms), valendo na hora.
-- `wintop --check`: diagnóstico de todas as métricas, sem interface.
-- `%APPDATA%\wintop\config.toml`: intervalo, tema (`t`: default, nord, gruvbox, dracula, mono),
-  cores avulsas, recolhimento do Storage Space, aplicativos que não são jogos; regravado
-  preservando os comentários.
-- `wintop --install` / `--uninstall`: cópia para `C:\Program Files\wintop` e atalho no Menu
-  Iniciar que abre o wintop elevado sem a janela do UAC (tarefa agendada).
-- Instância única por sessão; parada limpa com `q`, `Esc`, Ctrl+C, Ctrl+Break ou fechando a
-  janela.
-- Consumo medido do próprio wintop (fica abaixo de 0,1% de CPU somando o terminal, ~26 MB).
+- A terminal interface in the style of btop, with four tabs:
+  - **Overview:** CPU usage (total and per core, with the kernel part), processor temperature
+    (Tctl and CCD) and power, RAM by composition and committed memory, disks (activity, read and
+    write, average response, temperature, Storage Spaces members), network per adapter, GPU
+    (busiest engine, temperature, power, clocks, PCIe) and VRAM by category, FPS, frametime and
+    lows (1% and 0.1%) of the game in focus, with session minimums and maximums (`r`).
+  - **Processes:** a list that opens no process, with sorting, filter and stable selection.
+  - **GPU:** engine usage and VRAM per process; GPU runtimes on demand (`Enter`), never in apps
+    with the RTSS hook.
+  - **Sensors:** every physical reading (temperatures, power, clocks, fans) in one table, with
+    minimum and maximum.
+- Sources: native Windows APIs (no WMI), NVML for the NVIDIA GPU, PawnIO for the AMD CPU (LGPL
+  module in a separate file), RTSS for FPS (exact frametime pipe; approximate mode through Shared
+  Memory when the game opened before wintop). Native disk temperature (NVMe) or SMART (SATA),
+  without waking an idle HDD.
+- Refresh interval adjustable with `+` and `-` (100 ms steps), applied at once.
+- `wintop --check`: diagnosis of every metric, without the interface.
+- `%APPDATA%\wintop\config.toml`: interval, theme (`t`: default, nord, gruvbox, dracula, mono),
+  individual colors, Storage Space collapse, apps that are not games; rewritten keeping the
+  comments.
+- `wintop --install` / `--uninstall`: a copy in `C:\Program Files\wintop` and a Start menu
+  shortcut that opens wintop elevated without the UAC prompt (scheduled task).
+- Single instance per session; clean stop with `q`, `Esc`, Ctrl+C, Ctrl+Break or closing the
+  window.
+- wintop's own usage measured (below 0.1% CPU including the terminal, ~26 MB).
 
-### Segurança
+### Security
 
-- Processo elevado endurecido: DLLs só de System32 (inclusive as importações estáticas), exceto
-  a `PawnIOLib.dll`, carregada por caminho absoluto da instalação do PawnIO (HKLM); caminhos do
-  registro só locais e sem expansão, Shared Memory só leitura e com limites, pipe do
-  RTSS com DACL própria e tetos de memória, arquivos do usuário sem seguir links nem
-  redirecionamentos, instalação recusada se um usuário sem elevação puder alterar a pasta.
-- Anticheat: nenhum processo é aberto para leitura automaticamente; os runtimes de GPU só são
-  lidos sob demanda (`Enter`), nunca em processos com o hook do RTSS ou recém-iniciados, e
-  acesso negado aparece como "protected".
-- Parsers de dados externos cobertos por fuzz (milhões de entradas, com checagem de overflow).
+- Hardened elevated process: DLLs only from System32 (static imports included), except
+  `PawnIOLib.dll`, loaded by the absolute path of the PawnIO installation (HKLM); registry paths
+  only local and without expansion, Shared Memory read-only and bounded, the RTSS pipe with its own
+  DACL and memory caps, user files without following links or redirections, install refused if an
+  unelevated user could change the folder.
+- Anticheat: no process is opened for reading automatically; GPU runtimes are only read on demand
+  (`Enter`), never in processes with the RTSS hook or just started, and denied access shows as
+  "protected".
+- Parsers of external data covered by fuzzing (millions of inputs, with overflow checks).
