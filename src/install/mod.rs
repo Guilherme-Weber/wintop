@@ -25,9 +25,25 @@ use windows::core::PCWSTR;
 
 use crate::win::{SecurityDescriptor, known_folder, own, sid_string, wide};
 
+#[expect(
+    unsafe_code,
+    reason = "security descriptors and ACL checks (SDDL, GetNamedSecurityInfoW)"
+)]
 mod acl;
+#[expect(
+    unsafe_code,
+    reason = "image path of a running process (QueryFullProcessImageNameW)"
+)]
 mod exe;
+#[expect(
+    unsafe_code,
+    reason = "Task Scheduler COM interfaces for the no-UAC shortcut"
+)]
 mod task;
+#[expect(
+    unsafe_code,
+    reason = "Installed Apps registry entry and removal through Win32"
+)]
 mod uninstall;
 
 use acl::{check_tree, is_link, secure, secure_owner_tree, unsafe_acl};
@@ -385,6 +401,7 @@ mod tests {
     /// Conexão somente leitura ao Agendador de Tarefas via COM (`ITaskService`), sem alterar
     /// nenhuma tarefa (valida que o binding COM e a inicialização funcionam sem elevação).
     #[test]
+    #[expect(unsafe_code, reason = "test-only: reads ITaskFolder::Path through COM")]
     fn task_scheduler_com_conecta_na_pasta_raiz() {
         with_task_folder("connect", |folder| {
             // SAFETY: `folder` é um `ITaskFolder` válido retornado por `GetFolder("\\")`.

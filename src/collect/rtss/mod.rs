@@ -7,7 +7,15 @@ use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
 use windows::Win32::System::Threading::WaitForSingleObject;
 
+#[expect(
+    unsafe_code,
+    reason = "overlapped named pipe server for the RTSS frametime stream"
+)]
 mod pipe;
+#[expect(
+    unsafe_code,
+    reason = "RTSS Shared Memory layout read through raw offsets"
+)]
 mod shm;
 
 use pipe::PipeServer;
@@ -715,6 +723,10 @@ impl RtssCollector {
 
     /// Atende o pipe até `deadline` (conclusões de conexão e leitura). Volta na hora se `stop`
     /// (evento manual) for sinalizado; devolve `true` nesse caso.
+    #[expect(
+        unsafe_code,
+        reason = "waits on the stop event between pipe completions (WaitForSingleObject)"
+    )]
     pub fn pump(&mut self, deadline: Instant, stop: HANDLE) -> bool {
         let Ok(pipe) = &mut self.pipe else {
             let left = deadline.saturating_duration_since(Instant::now());
@@ -1219,6 +1231,10 @@ mod tests {
     /// registros chegam inteiros, inclusive partidos em mensagens; a 9ª conexão é recusada
     /// (as 8 instâncias são todas nossas); o evento de parada interrompe a espera na hora.
     #[test]
+    #[expect(
+        unsafe_code,
+        reason = "test-only: stop event for the pipe server thread"
+    )]
     fn servidor_do_pipe_com_clientes_falsos() {
         use std::io::Write;
         use std::os::windows::io::FromRawHandle;
