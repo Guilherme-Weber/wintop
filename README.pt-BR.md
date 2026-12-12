@@ -27,7 +27,7 @@ Todas as métricas seguem uma regra direta: aberto como administrador, nada falh
 <details>
 <summary><strong>Mais capturas de tela: abas Processos, GPU por processo e Sensores</strong></summary>
 
-<p><strong>Aba Processos:</strong> listagem sem abrir handles via <code>SystemProcessInformation</code>, árvore de processos (<code>e</code>), filtro ao vivo (<code>/</code>), balões sob demanda de afinidade de CPU em grade (<code>a</code>) e prioridade (<code>n</code>) para o processo ou toda a árvore, a pasta do executável no Explorer (<code>o</code>) e encerramento com confirmação (<code>Del</code>).</p>
+<p><strong>Aba Processos:</strong> listagem sem abrir handles via <code>SystemFullProcessInformation</code> (classe 148) com colunas <code>User</code> e <code>Disk</code> real, árvore de processos (<code>e</code>), filtro ao vivo (<code>/</code>), painel de detalhe com minigráficos de CPU/RAM e linha de comando sob demanda (<code>Enter</code>), balões de afinidade de CPU em grade (<code>a</code>) e prioridade (<code>n</code>) para o processo ou toda a árvore, pasta do executável no Explorer (<code>o</code>) e encerramento com confirmação (<code>Del</code>).</p>
 <p><img src="docs/images/processes.png" alt="Aba Processos do wintop" width="100%" /></p>
 
 <p><strong>Aba GPU:</strong> VRAM local, compartilhada e paginada por processo, carga por engine e detecção sob demanda de runtimes (<code>Enter</code>, ignorada em jogos com hook do RTSS).</p>
@@ -59,9 +59,9 @@ Os números abaixo foram medidos num AMD Ryzen 7 5700X3D (16 threads), NVIDIA RT
 
 - **Consumo de CPU:** média de `0,050%` da CPU do sistema para o `wintop.exe` em 3,07 horas contínuas (`0,075%` `wintop.exe` + `0,296%` `conhost.exe` numa janela ao vivo de 30 s; `0,06%–0,10%` combinados no Windows Terminal em tela cheia).
 - **Memória:** `12,4 MiB` de working set e `38,8 MiB` de commit privado após 3 horas (`nvml.dll` responde por ~26 MiB; trocar o PDH de disco por `IOCTL_DISK_PERFORMANCE` economizou ~54 MiB).
-- **Seguro para anticheats:** a listagem de processos usa uma única chamada `NtQuerySystemInformation` sem abrir handles de processo; a inspeção sob demanda de runtimes da GPU (que lê a memória do processo) recusa abrir o jogo ativo ou qualquer PID com o hook do RTSS. A afinidade e a prioridade nunca leem a memória do processo (o mesmo acesso do Gerenciador de Tarefas) e por isso também funcionam em jogos; se o anticheat negar o acesso, o processo aparece como `protected`. Abrir o local do arquivo (`o`) pega o caminho do executável no kernel pelo PID, sem abrir o processo.
+- **Seguro para anticheats:** a listagem de processos usa uma única chamada `NtQuerySystemInformation` (`SystemFullProcessInformation`, classe 148) sem abrir handles de processo; a inspeção sob demanda de runtimes da GPU e a leitura da linha de comando recusam abrir o jogo ativo ou qualquer PID com o hook do RTSS. A afinidade e a prioridade nunca leem a memória do processo (o mesmo acesso do Gerenciador de Tarefas) e por isso também funcionam em jogos; se o anticheat negar o acesso, o processo aparece como `protected`. Abrir o local do arquivo (`o`) pega o caminho do executável no kernel pelo PID, sem abrir o processo.
 - **Execução elevada endurecida:** carregamento de DLLs travado em `System32`, instalação em `<Program Files>\wintop` com verificação de ACL por lista branca e tarefa agendada via COM `ITaskService` sem UAC, fronteira anti-symlink/junction para arquivos do usuário e atualização automática assinada com Ed25519. Detalhes em [docs/architecture.md](docs/architecture.md).
-- **Parsers verificados:** 338 testes na biblioteca (311 ativos + 27 ignorados: integração em hardware e o gerador das capturas), 15 testes nos `examples/` e 19 alvos de fuzzing executados por 2.000.000 de iterações cada com checagem de overflow ativada (mais execução semanal no Miri).
+- **Parsers verificados:** 351 testes na biblioteca (324 ativos + 27 ignorados: integração em hardware e o gerador das capturas), 15 testes nos `examples/` e 21 alvos de fuzzing executados por 2.000.000 de iterações cada com checagem de overflow ativada (mais execução semanal no Miri).
 
 ## Instalação
 
@@ -140,7 +140,7 @@ wintop --version        # Exibe a versão
 | `z` / `f` | Geral/Sensores: ampliar painel ou gráficos de temp. / ocultar caixa de jogo |
 | `r` / `g` | Zerar mínimos, máximos e histórico de temp. / alternar GPU ativa |
 | `↑↓` `←→` `i` `/` | Abas Processos e GPU: selecionar linha, mudar coluna de ordem, inverter ordem, filtrar por nome ou PID |
-| `e` / `a` / `n` / `o` / `Del` / `Enter` | Processos: visão em árvore / grade de afinidade / prioridade (processo ou árvore) / abrir o local do arquivo / encerrar; GPU: runtimes sob demanda |
+| `e` / `a` / `n` / `o` / `Del` / `Enter` | Processos: visão em árvore / grade de afinidade / prioridade (processo ou árvore) / abrir o local do arquivo / encerrar / painel de detalhe (linha de comando sob demanda com `c`); GPU: runtimes sob demanda |
 | Mouse | Clicar abas, `[F2 Opções]`, linhas e cabeçalhos; rolar listas (`Shift+arrastar` seleciona texto) |
 | `?` / `q` ou `Ctrl+C` | Abrir ajuda / sair |
 

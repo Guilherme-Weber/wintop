@@ -10,6 +10,14 @@ All notable changes to this project. The format is based on
 
 ### Added
 
+- **Processes** tab: upgraded collection to `NtQuerySystemInformation(SystemFullProcessInformation)`
+  (class 148, zero process handles, automatic fallback to class 5 when non-elevated), adding
+  sortable `User` and real `Disk` columns (toggleable in `F2` Options -> Processes and saved as
+  `proc_user_col`/`proc_disk_col`) plus a live **Process Detail** modal (`Enter`) showing kernel
+  image path, on-demand command line (`c`, `PROCESS_QUERY_LIMITED_INFORMATION` only and refused on
+  games/RTSS-hooked apps), account, session, parent, start time, priority, CPU user/kernel time,
+  context switches, private/peak/virtual memory, hard faults, real disk vs total I/O, Store
+  package, and live CPU/RAM mini-graphs.
 - Interactive **Options** menu (`F2` or clickable `[F2 Options]` button in the tab bar) organized
   into five sections (*Interface*, *Overview*, *Processes*, *Alerts and events*, *Updates and
   debug*). Changes apply immediately and persist to `config.toml` (keeping comments, `[rtss]`, and

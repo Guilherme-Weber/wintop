@@ -699,6 +699,13 @@ fn causa_longa_de_falha_quebra_sem_cortar() {
 // --- Abas Processos, GPU e Sensores ---
 
 fn proc(pid: u32, name: &str, cpu: f64, mem_mb: u64) -> crate::model::Proc {
+    let user = if pid <= 4 {
+        Some(std::sync::Arc::from("NT AUTHORITY\\SYSTEM"))
+    } else if name == "dwm.exe" {
+        Some(std::sync::Arc::from("Window Manager\\DWM-1"))
+    } else {
+        Some(std::sync::Arc::from("weber\\guilw"))
+    };
     crate::model::Proc {
         pid,
         parent: 4,
@@ -711,6 +718,22 @@ fn proc(pid: u32, name: &str, cpu: f64, mem_mb: u64) -> crate::model::Proc {
         handles: pid % 900 + 10,
         io_read: f64::from(pid % 7) * 100_000.0,
         io_write: 0.0,
+        disk_read: f64::from(pid % 5) * 40_000.0,
+        disk_write: f64::from(pid % 3) * 10_000.0,
+        user_time: u64::from(pid) * 1_000_000,
+        kernel_time: u64::from(pid) * 200_000,
+        peak_ws: (mem_mb + 200) * MB,
+        virtual_size: (mem_mb * 4 + 512) * MB,
+        hard_faults: pid % 500,
+        base_priority: 8,
+        session_id: u32::from(pid > 4),
+        io_read_total: (mem_mb + 100) * MB,
+        io_write_total: (mem_mb / 2 + 10) * MB,
+        disk_read_total: Some((mem_mb + 20) * MB),
+        disk_write_total: Some((mem_mb / 4 + 5) * MB),
+        ctx_switches: Some(u64::from(pid) * 10_000),
+        user,
+        package: None,
     }
 }
 
@@ -2039,6 +2062,19 @@ fn pt_br_sem_texto_esquecido() {
             });
             out.push(pt_br(st, 120, 30));
         }
+        // Process Detail modal in pt-BR (with package, disk counters, and idle command).
+        {
+            let mut st = tab_state(view::Tab::Processes);
+            let mut p = proc(9120, "firefox.exe", 4.7, 1450);
+            p.package = Some("Mozilla.Firefox_130.0_x64".into());
+            let mut ui = view::ProcDetailUi::new(p, Some("explorer.exe".into()));
+            ui.path =
+                view::DetailPath::Ready(Ok(r"C:\Program Files\Mozilla Firefox\firefox.exe".into()));
+            ui.started_at = Some("2026-12-12 09:14".into());
+            ui.elapsed_secs = Some(3 * 3600 + 12 * 60);
+            st.modal = view::Modal::ProcDetail(Box::new(ui));
+            out.push(pt_br(st, 120, 30));
+        }
         out
     };
     let missed = crate::i18n::misses::record(|| {
@@ -2190,6 +2226,7 @@ const SAME_IN_PT_BR: &[&str] = &[
     "handles",
     "kern",
     "kernel",
+    "virtual",
     "link",
     "mem",
     "mouse",
@@ -2790,6 +2827,42 @@ fn options_menu_renders_and_records_hitboxes() {
         st_narrow.hits.options_btn.is_some(),
         "button missing at 80x24"
     );
+}
+
+/// Process Detail modal snapshot (en-US and pt-BR) and clickable [o]/[c] hitboxes.
+#[test]
+fn proc_detail_modal_renders_and_records_hitboxes() {
+    let make_detail = || {
+        let mut st = tab_state(view::Tab::Processes);
+        let p = proc(9120, "firefox.exe", 12.4, 1450);
+        let mut ui = view::ProcDetailUi::new(p, Some("explorer.exe".into()));
+        ui.path =
+            view::DetailPath::Ready(Ok(r"C:\Program Files\Mozilla Firefox\firefox.exe".into()));
+        ui.started_at = Some("2026-12-12 09:14".into());
+        ui.elapsed_secs = Some(3 * 3600 + 12 * 60);
+        ui.cpu_hist = std::collections::VecDeque::from([3.0, 6.0, 12.4, 9.0, 14.0]);
+        ui.mem_hist = std::collections::VecDeque::from([
+            (1300 * MB) as f64,
+            (1380 * MB) as f64,
+            (1450 * MB) as f64,
+        ]);
+        st.modal = view::Modal::ProcDetail(Box::new(ui));
+        st
+    };
+
+    let mut st_en = make_detail();
+    let en = render(&mut st_en, 120, 30);
+    assert!(matches!(
+        &st_en.hits.modal,
+        Some(view::ModalHit::ProcDetail {
+            open_btn: Some(_),
+            cmd_btn: Some(_)
+        })
+    ));
+    insta::assert_snapshot!("proc_detail", en);
+
+    let st_pt = make_detail();
+    insta::assert_snapshot!("proc_detail_pt_br", pt_br(st_pt, 120, 30));
 }
 
 /// As duas threads refazem as listas cada uma no seu tempo: a junção é sempre pelo `index` da

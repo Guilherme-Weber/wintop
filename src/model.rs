@@ -338,7 +338,7 @@ impl GpuProc {
 }
 
 /// Um processo (aba Processos; RAM e CPU da aba GPU).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Proc {
     pub pid: u32,
     pub parent: u32,
@@ -353,9 +353,50 @@ pub struct Proc {
     pub commit: u64,
     pub threads: u32,
     pub handles: u32,
-    /// Bytes por segundo (todo I/O do processo).
+    /// Bytes por segundo (todo I/O do processo: disco, rede e cache).
     pub io_read: f64,
     pub io_write: f64,
+    /// Real disk bytes/s (`DiskCounters` from `SystemFullProcessInformation` class 148).
+    pub disk_read: f64,
+    pub disk_write: f64,
+    /// Cumulative CPU time (user / kernel, 100 ns units).
+    pub user_time: u64,
+    pub kernel_time: u64,
+    /// Peak working set and current virtual size (bytes).
+    pub peak_ws: u64,
+    pub virtual_size: u64,
+    /// Hard page faults count (`HardFaultCount`).
+    pub hard_faults: u32,
+    /// Kernel base priority (`BasePriority`).
+    pub base_priority: i32,
+    /// Windows session ID (`SessionId`).
+    pub session_id: u32,
+    /// Cumulative total I/O bytes (read + write, including cache/network).
+    pub io_read_total: u64,
+    pub io_write_total: u64,
+    /// Cumulative real disk bytes from class 148 (`None` when falling back to class 5).
+    pub disk_read_total: Option<u64>,
+    pub disk_write_total: Option<u64>,
+    /// Context switch count from class 148.
+    pub ctx_switches: Option<u64>,
+    /// Account name (`DOMAIN\user` or SID string), shared across processes via `Arc<str>`.
+    pub user: Option<std::sync::Arc<str>>,
+    /// Store/MSIX package full name from class 148, when present.
+    pub package: Option<String>,
+}
+
+impl Proc {
+    /// Short account name for the `User` table column (`DOMAIN\user` -> `user`).
+    pub fn short_user(&self) -> Option<&str> {
+        self.user
+            .as_deref()
+            .map(|u| u.rsplit_once('\\').map_or(u, |(_, name)| name))
+    }
+
+    /// Combined real disk transfer rate (bytes/s).
+    pub fn disk_rate(&self) -> f64 {
+        self.disk_read + self.disk_write
+    }
 }
 
 /// Quais abas com coleta própria estão visíveis (o motor só coleta o que aparece).

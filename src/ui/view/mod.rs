@@ -28,6 +28,7 @@ mod gpu;
 pub(super) mod gpu_tab;
 mod net;
 mod options_modal;
+mod proc_detail;
 mod proc_modals;
 pub(super) mod procs_tab;
 pub(super) mod sensors_tab;
@@ -46,6 +47,8 @@ use gpu::{
 use net::draw_net;
 #[cfg(test)]
 pub use options_modal::{OptionsFocus, OptionsSection, OptionsUi};
+#[cfg(test)]
+pub use proc_detail::{DetailCmd, DetailPath, ProcDetailUi};
 #[cfg(test)]
 pub use procs_tab::ProcSort;
 use state::MinMax;
@@ -486,6 +489,7 @@ pub fn draw(frame: &mut Frame<'_>, st: &mut State) {
             }
             Modal::Affinity(ui) => proc_modals::draw_affinity(frame, body, ui),
             Modal::Priority(ui) => proc_modals::draw_priority(frame, body, ui),
+            Modal::ProcDetail(ui) => proc_detail::draw_proc_detail(frame, body, ui),
         }
     };
     st.hits.modal = modal_hit;
@@ -599,7 +603,7 @@ const HELP: &[(&str, &str)] = &[
     ("/  esc", "filter by name or PID / clear the filter"),
     (
         "enter",
-        "GPU tab: GPU runtimes of the selected process (on demand)",
+        "Processes: detail panel; GPU: runtimes (on demand)",
     ),
     (
         "e, del",
@@ -995,6 +999,7 @@ fn draw_footer(frame: &mut Frame<'_>, area: Rect, st: &State) {
             ("i", " invert  "),
             ("/", " filter  "),
             ("esc", " clear filter  "),
+            ("enter", " detail  "),
             ("e", " tree  "),
             ("a", " affinity  "),
             ("n", " priority  "),
@@ -1006,6 +1011,7 @@ fn draw_footer(frame: &mut Frame<'_>, area: Rect, st: &State) {
             ("←→", " sort  "),
             ("i", " invert  "),
             ("/", " filter  "),
+            ("enter", " detail  "),
             ("e", " tree  "),
             ("a", " affinity  "),
             ("n", " priority  "),

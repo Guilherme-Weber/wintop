@@ -6,6 +6,7 @@ use ratatui::crossterm::event::{
 };
 
 use super::options_modal::{OptionsFocus, OptionsSection, OptionsUi, apply_item};
+use super::proc_detail::ProcDetailUi;
 use super::table::{TableInput, TableOps};
 use super::{ApplyScope, Modal, ModalHit, Prefs, RuntimeJob, SensorsView, State, Tab, UpdateUi};
 use crate::collect::proc_ctl::{Priority, ProcTarget};
@@ -50,6 +51,11 @@ pub(in crate::ui) enum Effect {
         targets: Vec<ProcTarget>,
     },
     OpenLocation(ProcTarget),
+    ReadProcPath(ProcTarget),
+    ReadProcCommand {
+        target: ProcTarget,
+        hooked: Vec<u32>,
+    },
     ApplyPriority {
         targets: Vec<ProcTarget>,
         priority: Priority,
@@ -151,6 +157,8 @@ impl State {
             language: c.language,
             check_updates: c.check_updates,
             debug: c.debug,
+            proc_user_col: c.proc_user_col,
+            proc_disk_col: c.proc_disk_col,
         });
         self.notice = warnings.first().cloned();
     }
@@ -391,6 +399,38 @@ impl State {
                 }
                 return (dirty, effects);
             }
+            // Process detail modal: Esc closes; `o` opens location; `c` reads command line on demand;
+            // `a` / `n` jump directly to affinity / priority for this process.
+            Modal::ProcDetail(ui) => {
+                if ctrl_c {
+                    effects.push(Effect::Quit);
+                    return (true, effects);
+                }
+                let target = ui.target.clone();
+                let mut dirty = true;
+                match lower(k.code) {
+                    KeyCode::Esc => self.modal = Modal::None,
+                    KeyCode::Char('o') => effects.push(Effect::OpenLocation(target)),
+                    KeyCode::Char('c') => {
+                        if let Some((t, hooked)) = self.request_proc_command() {
+                            effects.push(Effect::ReadProcCommand { target: t, hooked });
+                        }
+                    }
+                    KeyCode::Char('a') => {
+                        let targets = self.subtree_of(&target);
+                        let has_smt = self.cpu_has_smt();
+                        self.modal = Modal::None;
+                        effects.push(Effect::OpenAffinity { targets, has_smt });
+                    }
+                    KeyCode::Char('n') => {
+                        let targets = self.subtree_of(&target);
+                        self.modal = Modal::None;
+                        effects.push(Effect::OpenPriority { targets });
+                    }
+                    _ => dirty = false,
+                }
+                return (dirty, effects);
+            }
             // Options menu: Esc / F2 closes; Tab switches pane; ↑↓ navigate; ←→/Enter/Space edit.
             Modal::Options(ui) => {
                 if ctrl_c {
@@ -593,9 +633,36 @@ impl State {
                 };
                 self.gpu_table.apply(step);
             }
+            // Skip hidden optional columns (`User`, `Disk`) when cycling sort on Processes tab.
+            if self.tab == Tab::Processes {
+                let step = match input {
+                    TableInput::PrevSort => TableInput::PrevSort,
+                    _ => TableInput::NextSort,
+                };
+                for _ in 0..2 {
+                    let hidden = (self.proc_table.sort == super::procs_tab::ProcSort::User
+                        && !self.proc_user_col)
+                        || (self.proc_table.sort == super::procs_tab::ProcSort::Disk
+                            && !self.proc_disk_col);
+                    if hidden {
+                        self.proc_table.apply(step);
+                    } else {
+                        break;
+                    }
+                }
+            }
             return true;
         }
         match code {
+            KeyCode::Enter if self.tab == Tab::Processes => {
+                let Some(p) = self.selected_proc() else {
+                    return false;
+                };
+                let parent = self.parent_name_of(&p);
+                let target = ProcTarget::from(&p);
+                self.modal = Modal::ProcDetail(Box::new(ProcDetailUi::new(p, parent)));
+                effects.push(Effect::ReadProcPath(target));
+            }
             KeyCode::Char('e') if self.tab == Tab::Processes => self.proc_tree = !self.proc_tree,
             KeyCode::Char('a') if self.tab == Tab::Processes => {
                 if let Some(targets) = self.selected_proc_tree() {
@@ -706,6 +773,27 @@ impl State {
                 if let Some(&(_, idx)) = rows.iter().find(|(r, _)| in_rect(*r)) {
                     ui.selected = idx;
                     return (true, Vec::new());
+                }
+            }
+            return (false, Vec::new());
+        }
+        if let Modal::ProcDetail(ui) = &self.modal {
+            if matches!(m.kind, MouseEventKind::Down(MouseButton::Left))
+                && let Some(ModalHit::ProcDetail { open_btn, cmd_btn }) = &self.hits.modal
+            {
+                let in_rect = |r: ratatui::layout::Rect| {
+                    (r.x..r.x + r.width).contains(&m.column)
+                        && (r.y..r.y + r.height).contains(&m.row)
+                };
+                if open_btn.is_some_and(in_rect) {
+                    return (true, vec![Effect::OpenLocation(ui.target.clone())]);
+                }
+                if cmd_btn.is_some_and(in_rect) {
+                    let mut effects = Vec::new();
+                    if let Some((target, hooked)) = self.request_proc_command() {
+                        effects.push(Effect::ReadProcCommand { target, hooked });
+                    }
+                    return (true, effects);
                 }
             }
             return (false, Vec::new());

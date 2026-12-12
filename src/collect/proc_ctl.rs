@@ -523,13 +523,9 @@ mod tests {
             parent,
             name: name.into(),
             create,
-            cpu: 0.0,
-            mem: 0,
-            commit: 0,
             threads: 1,
             handles: 1,
-            io_read: 0.0,
-            io_write: 0.0,
+            ..Default::default()
         }
     }
 

@@ -23,12 +23,14 @@ use crate::win::printable;
 pub enum ProcSort {
     Pid,
     Name,
+    User,
     #[default]
     Cpu,
     Mem,
     Commit,
     Threads,
     Handles,
+    Disk,
     Read,
     Write,
 }
@@ -37,31 +39,45 @@ impl SortCol for ProcSort {
     const ALL: &'static [Self] = &[
         Self::Pid,
         Self::Name,
+        Self::User,
         Self::Cpu,
         Self::Mem,
         Self::Commit,
         Self::Threads,
         Self::Handles,
+        Self::Disk,
         Self::Read,
         Self::Write,
     ];
 
     fn natural_desc(self) -> bool {
-        !matches!(self, Self::Pid | Self::Name)
+        !matches!(self, Self::Pid | Self::Name | Self::User)
     }
 }
 
-const PROC_COLS: [Col; 9] = [
-    col("PID", 7, true, 0),
-    flex("Name", 16),
-    col("CPU%", 6, true, 0),
-    col("Memory", 10, true, 0),
-    col("Commit", 10, true, 4),
-    col("Threads", 8, true, 3),
-    col("Handles", 8, true, 5),
-    col("Read", 11, true, 1),
-    col("Write", 11, true, 2),
-];
+fn proc_cols(show_user: bool, show_disk: bool) -> [Col; 11] {
+    [
+        col("PID", 7, true, 0),
+        flex("Name", 16),
+        if show_user {
+            col("User", 12, false, 5)
+        } else {
+            col("", 0, false, 0)
+        },
+        col("CPU%", 6, true, 0),
+        col("Memory", 10, true, 0),
+        col("Commit", 10, true, 4),
+        col("Threads", 8, true, 3),
+        col("Handles", 8, true, 6),
+        if show_disk {
+            col("Disk", 11, true, 1)
+        } else {
+            col("", 0, true, 0)
+        },
+        col("Read", 11, true, 2),
+        col("Write", 11, true, 3),
+    ]
+}
 
 /// Lista filtrada e ordenada (separada do desenho para teste).
 pub(super) fn sorted_procs<'a>(
@@ -80,11 +96,15 @@ pub(super) fn sorted_procs<'a>(
         let o = match sort {
             ProcSort::Pid => a.pid.cmp(&b.pid),
             ProcSort::Name => cmp_name_ascii(&a.name, &b.name),
+            ProcSort::User => {
+                cmp_name_ascii(a.short_user().unwrap_or(""), b.short_user().unwrap_or(""))
+            }
             ProcSort::Cpu => a.cpu.total_cmp(&b.cpu),
             ProcSort::Mem => a.mem.cmp(&b.mem),
             ProcSort::Commit => a.commit.cmp(&b.commit),
             ProcSort::Threads => a.threads.cmp(&b.threads),
             ProcSort::Handles => a.handles.cmp(&b.handles),
+            ProcSort::Disk => a.disk_rate().total_cmp(&b.disk_rate()),
             ProcSort::Read => a.io_read.total_cmp(&b.io_read),
             ProcSort::Write => a.io_write.total_cmp(&b.io_write),
         };
@@ -175,13 +195,14 @@ pub(super) fn draw_processes(frame: &mut Frame<'_>, area: Rect, st: &mut State) 
     let block = boxed_subject("processes", None, &right);
     let inner = block.inner(area);
     frame.render_widget(block, area);
+    let cols = proc_cols(st.proc_user_col, st.proc_disk_col);
     let game = game_pid(st);
     render_table(
         frame,
         inner,
         &mut st.proc_table,
         &mut st.hits.list,
-        &PROC_COLS,
+        &cols,
         &rows,
         |(p, _)| p.pid,
         |(p, prefix)| {
@@ -190,14 +211,24 @@ pub(super) fn draw_processes(frame: &mut Frame<'_>, area: Rect, st: &mut State) 
             } else {
                 Style::new().fg(th().text)
             };
+            let user_cell = p
+                .short_user()
+                .map_or_else(|| dim("-".into()), |u| plain(printable(u)));
+            let disk_cell = if p.disk_read_total.is_some() {
+                rate(p.disk_rate())
+            } else {
+                dim("-".into())
+            };
             vec![
                 dim(p.pid.to_string()),
                 (format!("{prefix}{}", printable(&p.name)), name_style),
+                user_cell,
                 pct_cell(p.cpu),
                 plain(bytes(p.mem)),
                 plain(bytes(p.commit)),
                 plain(p.threads.to_string()),
                 plain(p.handles.to_string()),
+                disk_cell,
                 rate(p.io_read),
                 rate(p.io_write),
             ]
