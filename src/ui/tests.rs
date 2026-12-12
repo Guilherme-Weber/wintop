@@ -252,6 +252,7 @@ pub(crate) fn slow() -> Slow {
         ]),
         procs: None,
         game_ram: Some((4242, 6 * GB)),
+        proc_conns: None,
         took: Duration::from_millis(60),
     }
 }
@@ -1742,6 +1743,7 @@ fn mouse_abas_cabecalho_linhas_e_rodinha() {
             vec![view::Effect::SetView(crate::model::View {
                 procs: false,
                 gpu: true,
+                conns: false,
             })]
         )
     );
@@ -2925,6 +2927,53 @@ fn proc_detail_modal_renders_and_records_hitboxes() {
     st_conns.proc_conns_col = true;
     let out = render(&mut st_conns, 140, 16);
     assert!(out.contains("Conns"), "missing Conns header:\n{out}");
+}
+
+/// The socket tables are read only while the `Conns` column is on screen, and a table that
+/// cannot be read shows up as a failure instead of a count of 0.
+#[test]
+fn conns_column_drives_collection_and_shows_table_failure() {
+    let mut st = tab_state(view::Tab::Processes);
+    assert!(!st.view().conns, "column off by default: no socket tables");
+    st.proc_conns_col = true;
+    assert!(st.view().conns);
+    st.set_tab(view::Tab::Gpu);
+    assert!(!st.view().conns, "GPU tab never shows the column");
+    st.set_tab(view::Tab::Processes);
+
+    // `proc_conns_col` edited in config.toml reaches the engine through `SetView`.
+    let cfg = crate::config::Config {
+        proc_conns_col: true,
+        ..Default::default()
+    };
+    let eff = st.apply_config(&cfg, &[], false);
+    assert!(
+        eff.contains(&view::Effect::SetView(crate::model::View {
+            procs: true,
+            gpu: false,
+            conns: true,
+        })),
+        "{eff:?}"
+    );
+
+    let mut s = slow();
+    s.procs = Some(Ok(proc_list()));
+    s.proc_conns = Some(crate::model::Missing::Fail(
+        "GetExtendedTcpTable(2): error 87".into(),
+    ));
+    st.push_slow(s);
+    let out = render(&mut st, 160, 16);
+    assert!(
+        out.contains("connections: GetExtendedTcpTable(2): error 87"),
+        "{out}"
+    );
+    assert!(out.contains("fail"), "{out}");
+    let pt = pt_br(st, 160, 16);
+    assert!(
+        pt.contains("conexões: GetExtendedTcpTable(2): error 87"),
+        "{pt}"
+    );
+    assert!(pt.contains("falha"), "{pt}");
 }
 
 #[test]

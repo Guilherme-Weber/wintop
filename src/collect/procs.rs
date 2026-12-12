@@ -26,7 +26,7 @@ use windows::Win32::Foundation::{
 };
 use windows::Win32::System::Threading::GetSystemTimes;
 
-use crate::model::{Metric, Proc, fail};
+use crate::model::{Metric, Missing, Proc, fail};
 use crate::win::filetime;
 
 /// `SystemFullProcessInformation` (not in the `windows` crate): same fixed header as class 5,
@@ -493,6 +493,8 @@ pub(super) struct ProcCollector {
     use_full: bool,
     /// Cache of binary SID -> `DOMAIN\Account` (typically ~6 entries across all processes).
     sid_cache: HashMap<Vec<u8>, Arc<str>>,
+    /// Failure of the last socket count (`None`: counted fine, or not asked for).
+    conns_err: Option<Missing>,
 }
 
 impl ProcCollector {
@@ -504,6 +506,7 @@ impl ProcCollector {
             prev_sys: None,
             use_full: true,
             sid_cache: HashMap::new(),
+            conns_err: None,
         }
     }
 
@@ -560,10 +563,31 @@ impl ProcCollector {
         self.query()
     }
 
-    pub(super) fn read(&mut self) -> Metric<Vec<Proc>> {
+    /// Failure of the socket count in the last `read(true)`.
+    pub(super) fn conns_error(&self) -> Option<Missing> {
+        self.conns_err.clone()
+    }
+
+    /// Reads every process. `conns`: also count each one's sockets (only while the `Conns`
+    /// column is visible: four system-wide tables per read).
+    pub(super) fn read(&mut self, conns: bool) -> Metric<Vec<Proc>> {
         let raw = self.query_full().or_else(fail)?;
         let sys = system_time().or_else(fail)?;
-        let conns = super::proc_net::connection_counts();
+        let counts = if conns {
+            match super::proc_net::connection_counts() {
+                Ok(c) => {
+                    self.conns_err = None;
+                    Some(c)
+                }
+                Err(e) => {
+                    self.conns_err = Some(Missing::Fail(e.into()));
+                    None
+                }
+            }
+        } else {
+            self.conns_err = None;
+            None
+        };
         let now = Instant::now();
         let prev_sys = self.prev_sys.replace((sys, now));
         let mut next = HashMap::with_capacity(raw.len());
@@ -646,7 +670,7 @@ impl ProcCollector {
                 ctx_switches: r.ctx_switches,
                 user,
                 package: r.package,
-                connections: Some(conns.get(&r.pid).copied().unwrap_or(0)),
+                connections: counts.as_ref().map(|c| c.get(&r.pid).copied().unwrap_or(0)),
             });
         }
         self.prev = next;
@@ -658,18 +682,35 @@ impl ProcCollector {
 mod tests {
     use super::*;
 
+    /// Sockets are counted only when asked for (the `Conns` column), and then the own
+    /// process's listener is seen.
+    #[test]
+    fn socket_count_only_when_asked() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let me = std::process::id();
+        let mut c = ProcCollector::new();
+        let off = c.read(false).expect("read without sockets");
+        assert!(off.iter().all(|p| p.connections.is_none()));
+        assert_eq!(c.conns_error(), None);
+        let on = c.read(true).expect("read with sockets");
+        let own = on.iter().find(|p| p.pid == me).expect("own process");
+        assert!(own.connections.is_some_and(|n| n >= 1), "{own:?}");
+        assert_eq!(c.conns_error(), None);
+        drop(listener);
+    }
+
     /// PID reaproveitado (instante de criação diferente): não herda o tempo do processo antigo.
     #[test]
     fn pid_reaproveitado_nao_herda_o_tempo() {
         let mut c = ProcCollector::new();
-        c.read().expect("1ª leitura");
+        c.read(false).expect("1ª leitura");
         let me = std::process::id();
         // O "antigo" dono do PID tinha tempo 0 e outro instante de criação.
         let (create, ..) = c.prev[&me];
         c.prev
             .insert(me, (create.wrapping_add(1), 0, 0, 0, Some(0), Some(0)));
         std::thread::sleep(std::time::Duration::from_millis(50));
-        let list = c.read().expect("2ª leitura");
+        let list = c.read(false).expect("2ª leitura");
         let p = list
             .iter()
             .find(|p| p.pid == me)
@@ -894,7 +935,7 @@ mod tests {
             }
         });
         let mut c = ProcCollector::new();
-        c.read().expect("1ª leitura");
+        c.read(false).expect("1ª leitura");
         let t0 = std::time::Instant::now();
         let path = std::env::temp_dir().join(format!("wintop_io_{}.bin", std::process::id()));
         {
@@ -907,7 +948,7 @@ mod tests {
             f.sync_all().expect("sync");
         }
         std::thread::sleep(std::time::Duration::from_millis(1500));
-        let list = c.read().expect("2ª leitura");
+        let list = c.read(false).expect("2ª leitura");
         let secs = t0.elapsed().as_secs_f64();
         stop.store(true, Ordering::Relaxed);
         spin.join().expect("thread");
@@ -934,10 +975,10 @@ mod tests {
     fn lista_real_tem_o_proprio_processo() {
         let mut c = ProcCollector::new();
         assert!(!c.primed());
-        c.read().expect("1ª leitura");
+        c.read(false).expect("1ª leitura");
         assert!(c.primed());
         std::thread::sleep(std::time::Duration::from_millis(200));
-        let list = c.read().expect("2ª leitura");
+        let list = c.read(false).expect("2ª leitura");
         let me = std::process::id();
         let p = list
             .iter()

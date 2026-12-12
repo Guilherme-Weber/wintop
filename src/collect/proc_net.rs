@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
-use windows::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, NO_ERROR};
+use windows::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_NOT_SUPPORTED, NO_ERROR};
 use windows::Win32::NetworkManagement::IpHelper::{
     GetExtendedTcpTable, GetExtendedUdpTable, MIB_TCP6ROW_OWNER_PID, MIB_TCPROW_OWNER_PID,
     MIB_UDP6ROW_OWNER_PID, MIB_UDPROW_OWNER_PID, TCP_TABLE_OWNER_PID_ALL, UDP_TABLE_OWNER_PID,
@@ -224,11 +224,25 @@ pub(crate) fn parse_udp6_table(buf: &[u8], mut emit: impl FnMut(u32, ProcConn)) 
     }
 }
 
+/// A system without an IPv6 stack answers the IPv6 tables with `ERROR_NOT_SUPPORTED`: that is
+/// an empty table, not a failure.
+fn ipv6_absent(af: u32, rc: u32) -> bool {
+    af == AF_INET6 && rc == ERROR_NOT_SUPPORTED.0
+}
+
+/// A table with `dwNumEntries` = 0.
+fn empty_table() -> Vec<u8> {
+    0u32.to_le_bytes().to_vec()
+}
+
 fn query_tcp(af: u32) -> Result<Vec<u8>, String> {
     let mut size = 0u32;
     // SAFETY: size probe with NULL buffer writes required byte length into `size`.
     let rc =
         unsafe { GetExtendedTcpTable(None, &raw mut size, false, af, TCP_TABLE_OWNER_PID_ALL, 0) };
+    if ipv6_absent(af, rc) {
+        return Ok(empty_table());
+    }
     if rc != ERROR_INSUFFICIENT_BUFFER.0 && rc != NO_ERROR.0 {
         return Err(format!("GetExtendedTcpTable({af}): error {rc}"));
     }
@@ -266,6 +280,9 @@ fn query_udp(af: u32) -> Result<Vec<u8>, String> {
     let mut size = 0u32;
     // SAFETY: size probe with NULL buffer writes required byte length into `size`.
     let rc = unsafe { GetExtendedUdpTable(None, &raw mut size, false, af, UDP_TABLE_OWNER_PID, 0) };
+    if ipv6_absent(af, rc) {
+        return Ok(empty_table());
+    }
     if rc != ERROR_INSUFFICIENT_BUFFER.0 && rc != NO_ERROR.0 {
         return Err(format!("GetExtendedUdpTable({af}): error {rc}"));
     }
@@ -300,63 +317,37 @@ fn query_udp(af: u32) -> Result<Vec<u8>, String> {
 }
 
 /// Counts active TCP + UDP sockets per PID across IPv4 and IPv6 (zero process handles).
-/// Tolerates IPv6 disabled or transient errors on individual tables.
-pub fn connection_counts() -> HashMap<u32, u32> {
+///
+/// A table that cannot be read fails the whole count: a partial count would show a wrong
+/// number with no sign of the gap. A missing IPv6 stack is an empty table (`ipv6_absent`).
+pub fn connection_counts() -> Result<HashMap<u32, u32>, String> {
     let mut counts: HashMap<u32, u32> = HashMap::new();
     let mut bump = |pid: u32, _: ProcConn| {
         let e = counts.entry(pid).or_insert(0);
         *e = e.saturating_add(1);
     };
-    if let Ok(b) = query_tcp(AF_INET) {
-        parse_tcp4_table(&b, &mut bump);
-    }
-    if let Ok(b) = query_tcp(AF_INET6) {
-        parse_tcp6_table(&b, &mut bump);
-    }
-    if let Ok(b) = query_udp(AF_INET) {
-        parse_udp4_table(&b, &mut bump);
-    }
-    if let Ok(b) = query_udp(AF_INET6) {
-        parse_udp6_table(&b, &mut bump);
-    }
-    counts
+    parse_tcp4_table(&query_tcp(AF_INET)?, &mut bump);
+    parse_tcp6_table(&query_tcp(AF_INET6)?, &mut bump);
+    parse_udp4_table(&query_udp(AF_INET)?, &mut bump);
+    parse_udp6_table(&query_udp(AF_INET6)?, &mut bump);
+    Ok(counts)
 }
 
 /// Lists TCP and UDP sockets owned by `pid` (sorted: ESTABLISHED, active TCP, LISTEN, UDP;
 /// capped at `MAX_CONNS_PER_PID`). Never opens a process handle.
 pub fn connections_for_pid(pid: u32) -> Result<Vec<ProcConn>, String> {
     let mut out = Vec::new();
-    let mut any_ok = false;
-    let mut first_err: Option<String> = None;
-
-    macro_rules! collect_table {
-        ($res:expr, $parser:ident) => {
-            match $res {
-                Ok(buf) => {
-                    any_ok = true;
-                    $parser(&buf, |owner, conn| {
-                        if owner == pid && out.len() < MAX_CONNS_PER_PID {
-                            out.push(conn);
-                        }
-                    });
-                }
-                Err(e) => {
-                    if first_err.is_none() {
-                        first_err = Some(e);
-                    }
-                }
-            }
-        };
-    }
-
-    collect_table!(query_tcp(AF_INET), parse_tcp4_table);
-    collect_table!(query_tcp(AF_INET6), parse_tcp6_table);
-    collect_table!(query_udp(AF_INET), parse_udp4_table);
-    collect_table!(query_udp(AF_INET6), parse_udp6_table);
-
-    if !any_ok {
-        return Err(first_err.unwrap_or_else(|| "socket table query failed".into()));
-    }
+    // Same rule as `connection_counts`: an unreadable table fails the list instead of hiding
+    // part of it.
+    let mut keep = |owner: u32, conn: ProcConn| {
+        if owner == pid && out.len() < MAX_CONNS_PER_PID {
+            out.push(conn);
+        }
+    };
+    parse_tcp4_table(&query_tcp(AF_INET)?, &mut keep);
+    parse_tcp6_table(&query_tcp(AF_INET6)?, &mut keep);
+    parse_udp4_table(&query_udp(AF_INET)?, &mut keep);
+    parse_udp6_table(&query_udp(AF_INET6)?, &mut keep);
     out.sort_by_key(ProcConn::sort_key);
     Ok(out)
 }
@@ -482,7 +473,7 @@ mod tests {
         let port = listener.local_addr().expect("local_addr").port();
         let pid = std::process::id();
 
-        let counts = connection_counts();
+        let counts = connection_counts().expect("connection_counts");
         assert!(
             counts.get(&pid).copied().unwrap_or(0) >= 1,
             "connection_counts did not see own listener on port {port}"

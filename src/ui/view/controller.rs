@@ -192,6 +192,8 @@ impl State {
             Effect::SetGraphSymbols(c.graph_symbols),
             Effect::SetRtssIgnored(c.rtss_ignored.clone()),
             Effect::SetMouse(c.mouse),
+            // `proc_conns_col` edited in the file changes what the slow thread collects.
+            Effect::SetView(self.view()),
         ]);
         effects
     }

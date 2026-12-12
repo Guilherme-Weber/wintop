@@ -782,7 +782,8 @@ mod controller_tests {
             eff,
             vec![Effect::SetView(crate::model::View {
                 procs: true,
-                gpu: false
+                gpu: false,
+                conns: false,
             })]
         );
         let _ = st.on_key(key(KeyCode::Char('/')), &[], false);

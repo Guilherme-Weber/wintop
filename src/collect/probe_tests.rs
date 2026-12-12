@@ -182,6 +182,7 @@ fn probe_aparece_na_aba_gpu() {
     let view = View {
         procs: true,
         gpu: true,
+        conns: false,
     };
     let s = slow
         .collect(
@@ -441,6 +442,7 @@ fn probe_dois_jogos_segue_o_foco() {
     let view = View {
         procs: true,
         gpu: true,
+        conns: false,
     };
     let s = slow
         .collect(
