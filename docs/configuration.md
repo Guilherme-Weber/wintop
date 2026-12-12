@@ -20,8 +20,8 @@ Debug logs (when `debug = true`) are written as `wintop-debug.log` in the same d
 | Key | Type | Default | Range or values | Description |
 | --- | --- | --- | --- | --- |
 | `interval_ms` | integer | `1000` | `100` to `10000` (100 ms steps) | Main collection and UI refresh interval. Changed live with `+` / `-`. |
-| `theme` | string | `"default"` | `"default"`, `"nord"`, `"gruvbox"`, `"dracula"`, `"mono"` | Active color palette. Cycled live with `t`. |
-| `fold_pool` | string | `"auto"` | `"auto"`, `"fold"`, `"expand"` | Controls Storage Space member disks in the disk table (`auto` folds when more than 12 disks exist). Toggled live with `d`. |
+| `theme` | string | `"default"` | `"default"`, `"nord"`, `"gruvbox"`, `"dracula"`, `"mono"` | Active color palette. Changed live in the `F2` Options menu. |
+| `fold_pool` | string | `"auto"` | `"auto"`, `"fold"`, `"expand"` | Controls Storage Space member disks in the disk table (`auto` folds when more than 12 disks exist). Changed live in the `F2` Options menu. |
 | `show_game` | bool | `true` | `true`, `false` | Shows or hides the game box (FPS and frametime) on the Overview tab. Toggled live with `f`. |
 | `frametime_alert_ms` | float | `33.3` | `4.0` to `1000.0` | Frametime threshold (ms) above which spikes highlight in `frametime_spike` color (`33.3` ms = under 30 FPS). |
 | `net_unit` | string | `"bits"` | `"bits"`, `"bytes"` | Network throughput display unit (`bits` matches Task Manager; `bytes` displays B/s, KB/s, MB/s). |
@@ -31,6 +31,8 @@ Debug logs (when `debug = true`) are written as `wintop-debug.log` in the same d
 | `language` | string | `"en-US"` | `"en-US"`, `"pt-BR"` | Interface language (`pt-BR` uses comma decimal separators). System and driver error strings remain as reported by Windows. |
 | `check_updates` | bool | `true` | `true`, `false` | Checks GitHub Releases once on startup and offers an Ed25519-verified in-place update when a newer version exists. |
 | `debug` | bool | `false` | `true`, `false` | Writes all collector errors (including transient/tolerated ones) to `wintop-debug.log`. |
+| `proc_user_col` | bool | `true` | `true`, `false` | Shows or hides the `User` column on the **Processes** tab. Toggled live in `F2` Options. |
+| `proc_disk_col` | bool | `true` | `true`, `false` | Shows or hides the real `Disk` column (separate from logical `I/O`) on the **Processes** tab. Toggled live in `F2` Options. |
 | `[rtss] ignored` | array of strings | 13 defaults | Lowercase `.exe` names | Executables hooked by RTSS that are never treated as the active game (browsers, overlays, Electron apps). |
 | `[colors]` | table | empty | `"#rrggbb"` hex strings | Per-token overrides layered over the selected `theme`. |
 
@@ -49,6 +51,8 @@ graph_symbols = "auto"
 language = "en-US"
 check_updates = true
 debug = false
+proc_user_col = true
+proc_disk_col = true
 
 [rtss]
 ignored = [
@@ -109,7 +113,7 @@ Any individual color token can be overridden under `[colors]` using `"#rrggbb"` 
 | `1` – `4` or `Tab` / `Shift+Tab` | Switch tabs: **Overview**, **Processes**, **GPU**, **Sensors** |
 | `+` / `-` | Decrease or increase refresh interval in 100 ms steps (saved to `config.toml`) |
 | `p` or `Space` | Pause or resume screen updates (collectors keep running in the background) |
-| `F2` | Open or close the **Options** menu (also clickable via `[F2 Options]` in the tab bar): theme, language, graph symbols, network unit, mouse, start maximized, refresh interval, game box, Storage Space folding, process tree, frametime alert, update checks, debug log, and open config folder (changes save immediately to `config.toml`) |
+| `F2` | Open or close the **Options** menu (also clickable via `[F2 Options]` in the tab bar): theme, language, graph symbols, network unit, mouse, start maximized, refresh interval, game box, Storage Space folding, process tree, `User` and `Disk` process columns, frametime alert, update checks, debug log, and open config folder (changes save immediately to `config.toml`) |
 | `r` | Reset session min/max values, the temperature history and the game FPS/frametime history |
 | `g` | Switch active GPU when more than one GPU is present (**Overview** and **GPU** tabs) |
 | `?` | Open or close the scrollable help overlay |
@@ -125,6 +129,7 @@ Any individual color token can be overridden under `[colors]` using `"#rrggbb"` 
 | Processes, GPU | `←` / `→` | Change sort column |
 | Processes, GPU | `i` | Invert sort direction |
 | Processes, GPU | `/` then type (`Esc` clears) | Filter rows by process name or PID (supports bracketed paste) |
+| Processes | `Enter` | Open the live **Process detail** modal (executable path, on-demand command line via `c` skipped on active games/RTSS-hooked apps, user, session, parent, start time, priority, threads, handles, CPU/user/kernel times, context switches, peak/virtual memory, hard faults, real disk vs logical I/O, and live CPU/RAM mini-graphs) |
 | Processes | `e` | Toggle parent/child process tree view |
 | Processes | `o` | Opens the folder of the selected process's executable in Explorer, with the file selected (the path comes from the kernel by PID; the process is not opened) |
 | Processes | `Del` | Terminate selected process after confirmation modal |

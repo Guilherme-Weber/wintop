@@ -101,6 +101,10 @@ pub struct Config {
     pub check_updates: bool,
     /// Modo debug: registra todos os erros (inclusive transitórios) em `wintop-debug.log`.
     pub debug: bool,
+    /// Show the `User` column on the Processes tab (class 148 SID).
+    pub proc_user_col: bool,
+    /// Show the real `Disk` column on the Processes tab (class 148 `DiskCounters`).
+    pub proc_disk_col: bool,
 }
 
 /// Faixa aceita do limite de alerta do frametime (ms).
@@ -127,6 +131,8 @@ impl Default for Config {
             language: crate::i18n::Lang::EnUs,
             check_updates: true,
             debug: false,
+            proc_user_col: true,
+            proc_disk_col: true,
         }
     }
 }
@@ -192,6 +198,10 @@ fn template(c: &Config) -> String {
          # next to this file, rotating at 2 MB.\n\
          debug = {}\n\
          \n\
+         # Optional Processes tab columns (also in F2 Options -> Processes).\n\
+         proc_user_col = {}\n\
+         proc_disk_col = {}\n\
+         \n\
          [rtss]\n\
          # Apps hooked by RTSS that are never treated as the game (lowercase executable names).\n\
          ignored = [\n{}]\n\
@@ -215,6 +225,8 @@ fn template(c: &Config) -> String {
         c.language.code(),
         c.check_updates,
         c.debug,
+        c.proc_user_col,
+        c.proc_disk_col,
         ignored.concat()
     )
 }
@@ -512,6 +524,18 @@ fn from_doc(doc: &DocumentMut, warn: &mut Vec<String>) -> Config {
             None => warn.push("config: debug must be true or false".into()),
         }
     }
+    if let Some(v) = doc.get("proc_user_col") {
+        match v.as_bool() {
+            Some(b) => c.proc_user_col = b,
+            None => warn.push("config: proc_user_col must be true or false".into()),
+        }
+    }
+    if let Some(v) = doc.get("proc_disk_col") {
+        match v.as_bool() {
+            Some(b) => c.proc_disk_col = b,
+            None => warn.push("config: proc_disk_col must be true or false".into()),
+        }
+    }
     if let Some(v) = doc.get("mouse") {
         match v.as_bool() {
             Some(b) => c.mouse = b,
@@ -579,6 +603,8 @@ fn update_doc(doc: &mut DocumentMut, c: &Config) {
     doc["language"] = value(c.language.code());
     doc["check_updates"] = value(c.check_updates);
     doc["debug"] = value(c.debug);
+    doc["proc_user_col"] = value(c.proc_user_col);
+    doc["proc_disk_col"] = value(c.proc_disk_col);
     // A lista do RTSS só entra se a tabela não existe (um `rtss` que não é tabela fica como
     // o usuário deixou: indexar nele derrubaria o programa).
     if doc.get("rtss").is_none() {
@@ -925,10 +951,6 @@ mod tests {
                     back.net_bytes,
                     back.mouse,
                     back.start_maximized,
-                    back.graph_symbols,
-                    back.language,
-                    back.check_updates,
-                    back.debug,
                 ),
                 (
                     c.interval_ms,
@@ -939,10 +961,24 @@ mod tests {
                     c.net_bytes,
                     c.mouse,
                     c.start_maximized,
+                )
+            );
+            assert_eq!(
+                (
+                    back.graph_symbols,
+                    back.language,
+                    back.check_updates,
+                    back.debug,
+                    back.proc_user_col,
+                    back.proc_disk_col,
+                ),
+                (
                     c.graph_symbols,
                     c.language,
                     c.check_updates,
                     c.debug,
+                    c.proc_user_col,
+                    c.proc_disk_col,
                 )
             );
         });

@@ -262,6 +262,8 @@ impl LoopRuntime<'_> {
                 c.language = p.language;
                 c.check_updates = p.check_updates;
                 c.debug = p.debug;
+                c.proc_user_col = p.proc_user_col;
+                c.proc_disk_col = p.proc_disk_col;
                 if let Some(ev) = self.cfg.save(&c) {
                     handle_store_event(ev, self.cfg, st);
                 }
@@ -346,6 +348,57 @@ impl LoopRuntime<'_> {
                     });
                 if let Err(e) = spawned {
                     st.show_toast(format!("Explorer: {e}"), true, Instant::now());
+                }
+            }
+            Effect::ReadProcPath(target) => {
+                let tx = self.jobs_tx.clone();
+                let job_target = target.clone();
+                let spawned =
+                    std::thread::Builder::new()
+                        .name("proc-path".into())
+                        .spawn(move || {
+                            let path =
+                                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                    crate::collect::proc_path::image_path_of(&job_target)
+                                }))
+                                .unwrap_or_else(|_| Err("location opener panicked".into()));
+                            let started_at = crate::win::format_filetime_local(job_target.create);
+                            let now_ft = crate::win::now_filetime();
+                            let elapsed_secs = (job_target.create > 0
+                                && now_ft >= job_target.create)
+                                .then(|| (now_ft - job_target.create) / 10_000_000);
+                            let _ = tx.send(BgJob::ProcPath {
+                                target: job_target,
+                                path,
+                                started_at,
+                                elapsed_secs,
+                            });
+                        });
+                if let Err(e) = spawned {
+                    st.finish_proc_path(&target, Err(e.to_string()), None, None);
+                }
+            }
+            Effect::ReadProcCommand { target, hooked } => {
+                let tx = self.jobs_tx.clone();
+                let job_target = target.clone();
+                let spawned =
+                    std::thread::Builder::new()
+                        .name("proc-cmd".into())
+                        .spawn(move || {
+                            let cmd =
+                                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                    crate::collect::proc_path::command_line_of(&job_target, &hooked)
+                                }))
+                                .unwrap_or_else(|_| {
+                                    crate::model::fail("command line reader panicked")
+                                });
+                            let _ = tx.send(BgJob::ProcCommand {
+                                target: job_target,
+                                cmd,
+                            });
+                        });
+                if let Err(e) = spawned {
+                    st.finish_proc_command(&target, crate::model::fail(e.to_string()));
                 }
             }
             Effect::ApplyPriority { targets, priority } => {
@@ -441,6 +494,13 @@ fn event_loop(
             match job {
                 BgJob::Runtimes(pid, name, r) => st.finish_runtimes(pid, name, r),
                 BgJob::Toast { text, err } => st.show_toast(text, err, Instant::now()),
+                BgJob::ProcPath {
+                    target,
+                    path,
+                    started_at,
+                    elapsed_secs,
+                } => st.finish_proc_path(&target, path, started_at, elapsed_secs),
+                BgJob::ProcCommand { target, cmd } => st.finish_proc_command(&target, cmd),
             }
             dirty = true;
         }
@@ -556,10 +616,24 @@ fn tick_clock(st: &mut view::State, last_second: &mut (u16, u16, u16)) -> bool {
     st.interval_ms > 1000
 }
 
-/// Result of a short background job spawned by the UI loop (on-demand runtimes, file location).
+/// Result of a short background job spawned by the UI loop (on-demand runtimes, file location,
+/// process detail path/command line).
 enum BgJob {
     Runtimes(u32, String, crate::model::Metric<Vec<&'static str>>),
-    Toast { text: String, err: bool },
+    Toast {
+        text: String,
+        err: bool,
+    },
+    ProcPath {
+        target: crate::collect::proc_ctl::ProcTarget,
+        path: Result<String, String>,
+        started_at: Option<String>,
+        elapsed_secs: Option<u64>,
+    },
+    ProcCommand {
+        target: crate::collect::proc_ctl::ProcTarget,
+        cmd: crate::model::Metric<String>,
+    },
 }
 
 /// Hora local (hora, minuto, segundo) para a barra de abas.
@@ -961,8 +1035,7 @@ mod controller_tests {
                 commit: 2048,
                 threads: 4,
                 handles: 20,
-                io_read: 0.0,
-                io_write: 0.0,
+                ..Default::default()
             },
             crate::model::Proc {
                 pid: 200,
@@ -974,8 +1047,7 @@ mod controller_tests {
                 commit: 1024,
                 threads: 2,
                 handles: 10,
-                io_read: 0.0,
-                io_write: 0.0,
+                ..Default::default()
             },
         ]));
 
@@ -1145,5 +1217,68 @@ mod controller_tests {
         // F2 closes the modal.
         let (dirty, eff) = st.on_key(key(KeyCode::F(2)), &[], false);
         assert!(dirty && eff.is_empty() && st.modal == view::Modal::None);
+    }
+
+    #[test]
+    fn proc_detail_enter_command_anticheat_and_hidden_columns() {
+        let mut st = view::State::new(1000);
+        st.set_tab(view::Tab::Processes);
+        st.procs = Some(Ok(vec![
+            crate::model::Proc {
+                pid: 100,
+                parent: 4,
+                name: "app.exe".into(),
+                create: 10,
+                cpu: 15.0,
+                mem: 1024,
+                ..Default::default()
+            },
+            crate::model::Proc {
+                pid: 4,
+                parent: 0,
+                name: "System".into(),
+                create: 1,
+                cpu: 1.0,
+                ..Default::default()
+            },
+        ]));
+
+        // Enter on Processes tab opens ProcDetail and requests kernel image path (no handle).
+        let (dirty, eff) = st.on_key(key(KeyCode::Enter), &[], false);
+        assert!(dirty && matches!(st.modal, view::Modal::ProcDetail(_)));
+        assert!(matches!(
+            eff.as_slice(),
+            [Effect::ReadProcPath(t)] if t.pid == 100 && t.name == "app.exe" && t.create == 10
+        ));
+
+        // Pressing `c` without RTSS hooked list skips safely without emitting ReadProcCommand.
+        let (dirty, eff) = st.on_key(key(KeyCode::Char('c')), &[], false);
+        assert!(dirty && eff.is_empty());
+        assert!(matches!(
+            &st.modal,
+            view::Modal::ProcDetail(ui) if matches!(
+                ui.command,
+                view::DetailCmd::Ready(Err(crate::model::Missing::Neutral(_)))
+            )
+        ));
+
+        // Pressing `o` inside ProcDetail emits OpenLocation without closing the modal.
+        let (_, eff) = st.on_key(key(KeyCode::Char('o')), &[], false);
+        assert!(matches!(eff.as_slice(), [Effect::OpenLocation(t)] if t.pid == 100));
+        assert!(matches!(st.modal, view::Modal::ProcDetail(_)));
+
+        // Esc closes ProcDetail.
+        let _ = st.on_key(key(KeyCode::Esc), &[], false);
+        assert_eq!(st.modal, view::Modal::None);
+
+        // Hiding User and Disk columns skips them when cycling sort with Left/Right.
+        st.proc_user_col = false;
+        st.proc_disk_col = false;
+        st.proc_table.sort = view::ProcSort::Name;
+        let _ = st.on_key(key(KeyCode::Right), &[], false);
+        assert_eq!(st.proc_table.sort, view::ProcSort::Cpu);
+        st.proc_table.sort = view::ProcSort::Handles;
+        let _ = st.on_key(key(KeyCode::Right), &[], false);
+        assert_eq!(st.proc_table.sort, view::ProcSort::Read);
     }
 }

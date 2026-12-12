@@ -20,8 +20,8 @@ O log de depuração (com `debug = true`) é gravado como `wintop-debug.log` na 
 | Chave | Tipo | Padrão | Faixa ou valores | Descrição |
 | --- | --- | --- | --- | --- |
 | `interval_ms` | inteiro | `1000` | `100` a `10000` (passos de 100 ms) | Intervalo da coleta principal e da atualização da tela. Muda na hora com `+` / `-`. |
-| `theme` | texto | `"default"` | `"default"`, `"nord"`, `"gruvbox"`, `"dracula"`, `"mono"` | Paleta de cores. Troca na hora com `t`. |
-| `fold_pool` | texto | `"auto"` | `"auto"`, `"fold"`, `"expand"` | Membros do Storage Space na tabela de discos (`auto` recolhe quando há mais de 12 discos). Alterna na hora com `d`. |
+| `theme` | texto | `"default"` | `"default"`, `"nord"`, `"gruvbox"`, `"dracula"`, `"mono"` | Paleta de cores. Troca na hora pelo menu de Opções (`F2`). |
+| `fold_pool` | texto | `"auto"` | `"auto"`, `"fold"`, `"expand"` | Membros do Storage Space na tabela de discos (`auto` recolhe quando há mais de 12 discos). Troca na hora pelo menu de Opções (`F2`). |
 | `show_game` | booleano | `true` | `true`, `false` | Mostra ou esconde a caixa do jogo (FPS e frametime) na aba Geral. Alterna na hora com `f`. |
 | `frametime_alert_ms` | decimal | `33.3` | `4.0` a `1000.0` | Limite do frametime (ms) acima do qual os picos aparecem na cor `frametime_spike` (`33.3` ms = abaixo de 30 FPS). |
 | `net_unit` | texto | `"bits"` | `"bits"`, `"bytes"` | Unidade da rede (`bits` como no Gerenciador de Tarefas; `bytes` mostra B/s, KB/s, MB/s). |
@@ -31,6 +31,8 @@ O log de depuração (com `debug = true`) é gravado como `wintop-debug.log` na 
 | `language` | texto | `"en-US"` | `"en-US"`, `"pt-BR"` | Idioma da interface (`pt-BR` usa vírgula decimal). Mensagens de erro do sistema e dos drivers ficam como o Windows as dá. |
 | `check_updates` | booleano | `true` | `true`, `false` | Consulta as releases do GitHub uma vez na abertura e oferece a atualização, conferida por Ed25519, quando há versão nova. |
 | `debug` | booleano | `false` | `true`, `false` | Grava todos os erros dos coletores (inclusive os transitórios ou tolerados) no `wintop-debug.log`. |
+| `proc_user_col` | booleano | `true` | `true`, `false` | Mostra ou esconde a coluna `Usuário` na aba **Processos**. Alterna na hora pelo menu `F2`. |
+| `proc_disk_col` | booleano | `true` | `true`, `false` | Mostra ou esconde a coluna de `Disco` real (separada da `E/S` lógica) na aba **Processos**. Alterna na hora pelo menu `F2`. |
 | `[rtss] ignored` | lista de textos | 13 padrões | Nomes `.exe` em minúsculas | Executáveis com o hook do RTSS que nunca contam como o jogo ativo (navegadores, overlays, apps Electron). |
 | `[colors]` | tabela | vazia | Textos `"#rrggbb"` | Cores avulsas por cima do `theme` escolhido. |
 
@@ -49,6 +51,8 @@ graph_symbols = "auto"
 language = "pt-BR"
 check_updates = true
 debug = false
+proc_user_col = true
+proc_disk_col = true
 
 [rtss]
 ignored = [
@@ -111,7 +115,7 @@ A interface em pt-BR usa as mesmas teclas; só os textos mudam.
 | `1` – `4` ou `Tab` / `Shift+Tab` | Troca de aba: **Geral**, **Processos**, **GPU**, **Sensores** |
 | `+` / `-` | Diminui ou aumenta o intervalo de atualização em passos de 100 ms (gravado no `config.toml`) |
 | `p` ou `Espaço` | Pausa ou retoma a tela (a coleta continua em segundo plano) |
-| `F2` | Abre ou fecha o menu de **Opções** (também clicável em `[F2 Opções]` na barra de abas): tema, idioma, símbolos dos gráficos, unidade de rede, mouse, iniciar maximizado, intervalo de atualização, caixa de jogo, Storage Space, árvore de processos, alerta de frametime, checar atualizações, log de depuração e abrir pasta do config (gravado na hora no `config.toml`) |
+| `F2` | Abre ou fecha o menu de **Opções** (também clicável em `[F2 Opções]` na barra de abas): tema, idioma, símbolos dos gráficos, unidade de rede, mouse, iniciar maximizado, intervalo de atualização, caixa de jogo, Storage Space, árvore de processos, colunas `Usuário` e `Disco` de processos, alerta de frametime, checar atualizações, log de depuração e abrir pasta do config (gravado na hora no `config.toml`) |
 | `r` | Zera o mínimo/máximo da sessão, o histórico de temperaturas e o histórico de FPS/frametime do jogo |
 | `g` | Próxima GPU, quando há mais de uma (abas **Geral** e **GPU**) |
 | `?` | Abre ou fecha a ajuda (rolável) |
@@ -127,6 +131,7 @@ A interface em pt-BR usa as mesmas teclas; só os textos mudam.
 | Processos, GPU | `←` / `→` | Troca a coluna de ordenação |
 | Processos, GPU | `i` | Inverte a ordem |
 | Processos, GPU | `/` e digitar (`Esc` limpa) | Filtra por nome do processo ou PID (aceita colar) |
+| Processos | `Enter` | Abre o painel ao vivo de **detalhes do processo** (caminho do executável, linha de comando sob demanda em `c` pulada em jogos ativos/apps com hook do RTSS, usuário, sessão, pai, hora de início, prioridade, threads, handles, tempos CPU/usuário/kernel, trocas de contexto, pico/memória virtual, falhas de página, disco real vs E/S lógica e minigráficos de CPU/RAM) |
 | Processos | `e` | Liga ou desliga a árvore de processos pais e filhos |
 | Processos | `o` | Abre no Explorer a pasta do executável do processo selecionado, com o arquivo selecionado (o caminho vem do kernel pelo PID; o processo não é aberto) |
 | Processos | `Del` | Encerra o processo selecionado, depois da confirmação |

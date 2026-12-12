@@ -10,6 +10,14 @@ Todas as mudanças relevantes do projeto. Formato baseado em
 
 ### Adicionado
 
+- Aba **Processos**: coleta atualizada para `NtQuerySystemInformation(SystemFullProcessInformation)`
+  (classe 148, sem abrir handles de processo, com fallback automático para a classe 5 sem elevação),
+  adicionando as colunas ordenáveis `Usuário` e `Disco` real (alternáveis em `F2` Opções ->
+  Processos e salvas em `proc_user_col`/`proc_disk_col`) e o painel de **detalhe do processo**
+  (`Enter`) com caminho pelo kernel, linha de comando sob demanda (`c`, só
+  `PROCESS_QUERY_LIMITED_INFORMATION` e recusada em jogos/apps com hook do RTSS), usuário, sessão,
+  pai, início, prioridade, tempo de CPU usuário/kernel, trocas de contexto, memória privada/pico/virtual,
+  faltas de disco, disco real vs E/S total, pacote Store e minigráficos ao vivo de CPU/RAM.
 - Menu interativo de **Opções** (`F2` ou botão clicável `[F2 Opções]` na barra de abas) organizado
   em cinco seções (*Interface*, *Geral*, *Processos*, *Alertas e eventos*, *Atualizações e
   depuração*). As mudanças valem na hora e são salvas no `config.toml` (mantendo comentários,

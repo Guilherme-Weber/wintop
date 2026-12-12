@@ -86,7 +86,11 @@ impl OptionsSection {
                 OptionItem::GameBox,
                 OptionItem::StorageSpace,
             ],
-            Self::Processes => &[OptionItem::ProcessTree],
+            Self::Processes => &[
+                OptionItem::ProcessTree,
+                OptionItem::UserColumn,
+                OptionItem::DiskColumn,
+            ],
             Self::Alerts => &[OptionItem::FrametimeAlert],
             Self::UpdatesDebug => &[
                 OptionItem::CheckUpdates,
@@ -127,6 +131,8 @@ pub enum OptionItem {
     GameBox,
     StorageSpace,
     ProcessTree,
+    UserColumn,
+    DiskColumn,
     FrametimeAlert,
     CheckUpdates,
     DebugLog,
@@ -146,6 +152,8 @@ impl OptionItem {
             Self::GameBox => "Game box",
             Self::StorageSpace => "Storage Space",
             Self::ProcessTree => "Process tree",
+            Self::UserColumn => "User column",
+            Self::DiskColumn => "Disk column",
             Self::FrametimeAlert => "Frametime alert",
             Self::CheckUpdates => "Check for updates",
             Self::DebugLog => "Debug log",
@@ -296,6 +304,12 @@ pub(super) fn apply_item(st: &mut State, item: OptionItem, dir: i8) -> bool {
         OptionItem::ProcessTree => {
             st.proc_tree = !st.proc_tree;
         }
+        OptionItem::UserColumn => {
+            st.proc_user_col = !st.proc_user_col;
+        }
+        OptionItem::DiskColumn => {
+            st.proc_disk_col = !st.proc_disk_col;
+        }
         OptionItem::FrametimeAlert => {
             let step = if dir == 0 { 1 } else { dir };
             st.frametime_alert_ms = step_frametime_alert(st.frametime_alert_ms, step);
@@ -370,6 +384,14 @@ fn control_value(st: &State, item: OptionItem) -> ControlValue {
         OptionItem::ProcessTree => ControlValue::Toggle {
             on: st.proc_tree,
             note: Some(format!("({})", tr("e on Processes"))),
+        },
+        OptionItem::UserColumn => ControlValue::Toggle {
+            on: st.proc_user_col,
+            note: None,
+        },
+        OptionItem::DiskColumn => ControlValue::Toggle {
+            on: st.proc_disk_col,
+            note: Some(format!("({})", tr("real disk, not cache"))),
         },
         OptionItem::FrametimeAlert => {
             let fps = (1000.0 / st.frametime_alert_ms.max(1.0)).round() as u32;

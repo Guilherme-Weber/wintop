@@ -11,15 +11,28 @@ use std::os::windows::process::CommandExt;
 use std::path::Path;
 
 use windows::Wdk::System::SystemInformation::{NtQuerySystemInformation, SYSTEM_INFORMATION_CLASS};
-use windows::Win32::Foundation::{HANDLE, UNICODE_STRING};
+use windows::Wdk::System::Threading::{NtQueryInformationProcess, PROCESSINFOCLASS};
+use windows::Win32::Foundation::{
+    ERROR_ACCESS_DENIED, HANDLE, STATUS_ACCESS_DENIED, STATUS_BUFFER_TOO_SMALL,
+    STATUS_INFO_LENGTH_MISMATCH, UNICODE_STRING,
+};
 use windows::Win32::Storage::FileSystem::{GetLogicalDrives, QueryDosDeviceW};
+use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
 use windows::core::{PCWSTR, PWSTR};
 
 use super::proc_ctl::ProcTarget;
 use super::procs::identity_of;
+use crate::model::{Metric, fail, neutral};
+use crate::win::{now_filetime, own};
 
 /// `SystemProcessIdInformation` (not in the `windows` crate): PID in, image name out.
 const SYSTEM_PROCESS_ID_INFORMATION: SYSTEM_INFORMATION_CLASS = SYSTEM_INFORMATION_CLASS(88);
+/// `ProcessCommandLineInformation`: command line `UNICODE_STRING` without `PROCESS_VM_READ`.
+const PROCESS_COMMAND_LINE_INFORMATION: PROCESSINFOCLASS = PROCESSINFOCLASS(60);
+/// Minimum process age before on-demand handle open (matches `modules.rs` anticheat rule).
+const MIN_AGE: u64 = 5 * 10_000_000;
+/// Cap on command line buffer size (64 KiB; Windows command lines are <= 32767 UTF-16 units).
+const MAX_CMD_BUF: usize = 64 << 10;
 
 /// `SYSTEM_PROCESS_ID_INFORMATION` from the NT headers.
 #[repr(C)]
@@ -125,10 +138,9 @@ fn strip_prefix_ignore_case<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
         .then(|| &s[prefix.len()..])
 }
 
-/// Opens Explorer on the folder of `target`'s executable with the file selected and returns the
-/// path. The process is never opened: the path comes from the kernel by PID, and the identity
-/// (name and creation time) is checked after the query, so a reused PID is refused.
-pub fn open_location(target: &ProcTarget) -> Result<String, String> {
+/// Resolves `target`'s executable DOS path via the kernel (`SystemProcessIdInformation`),
+/// verifying process identity without opening a process handle (ADR 0004).
+pub fn image_path_of(target: &ProcTarget) -> Result<String, String> {
     let ProcTarget { pid, name, create } = target;
     if *pid <= 4 {
         return Err(format!("{name} has no executable file"));
@@ -147,8 +159,127 @@ pub fn open_location(target: &ProcTarget) -> Result<String, String> {
         Some(_) => return Err("process changed: select it again".into()),
         None => return Err(format!("{name} (PID {pid}) already exited")),
     }
-    let path = dos_path(&nt, &dos_devices())
-        .ok_or_else(|| format!("{name} has no executable file on a drive"))?;
+    dos_path(&nt, &dos_devices()).ok_or_else(|| format!("{name} has no executable file on a drive"))
+}
+
+/// Decodes a `UNICODE_STRING` returned inside `buf` (at address `base`) by
+/// `NtQueryInformationProcess(ProcessCommandLineInformation)`. Pure and bounded for fuzz/Miri.
+pub(crate) fn parse_unicode_string_buf(buf: &[u8], base: usize) -> Option<String> {
+    if buf.len() < 16 {
+        return None;
+    }
+    let len = usize::from(u16::from_le_bytes([buf[0], buf[1]]));
+    if len == 0 {
+        return Some(String::new());
+    }
+    let ptr = u64::from_le_bytes(buf[8..16].try_into().ok()?) as usize;
+    let start = ptr.checked_sub(base)?;
+    let end = start.checked_add(len)?;
+    let raw = buf.get(start..end)?;
+    Some(
+        char::decode_utf16(
+            raw.as_chunks::<2>()
+                .0
+                .iter()
+                .map(|c| u16::from_le_bytes(*c)),
+        )
+        .map(|r| r.unwrap_or(char::REPLACEMENT_CHARACTER))
+        .collect(),
+    )
+}
+
+/// Reads `target`'s command line **on demand only**, using `PROCESS_QUERY_LIMITED_INFORMATION`
+/// and `NtQueryInformationProcess(ProcessCommandLineInformation)` (no `PROCESS_VM_READ`).
+///
+/// Never opens the active game, any RTSS-hooked PID, or processes younger than 5 s (ADR 0004).
+#[expect(
+    clippy::disallowed_methods,
+    reason = "on-demand command line with PROCESS_QUERY_LIMITED_INFORMATION only, after anticheat and identity checks"
+)]
+pub fn command_line_of(target: &ProcTarget, hooked: &[u32]) -> Metric<String> {
+    use std::os::windows::io::AsRawHandle;
+
+    const SKIP: &str = "skipped: 3D app hooked by RTSS (anticheat safety)";
+    let ProcTarget { pid, name, create } = target;
+    if hooked.contains(pid) {
+        return neutral(SKIP);
+    }
+    if *pid <= 4 {
+        return neutral("protected");
+    }
+    match super::rtss::hooked_now() {
+        Ok(now) if now.contains(pid) => return neutral(SKIP),
+        Ok(_) => {}
+        Err(e) => return neutral(format!("skipped: {e} (anticheat safety)")),
+    }
+    match identity_of(*pid) {
+        Ok(Some((n, c))) if n == *name && c == *create => {
+            if now_filetime().saturating_sub(c) < MIN_AGE {
+                return neutral("skipped: started less than 5 s ago (anticheat safety)");
+            }
+        }
+        Ok(Some(_)) => return neutral("process changed: select it again"),
+        Ok(None) => return neutral(format!("{name} (PID {pid}) already exited")),
+        Err(e) => return fail(e),
+    }
+
+    // SAFETY: numeric PID; handle immediately wrapped in `own`.
+    let h = match unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, *pid) } {
+        Ok(h) => {
+            // SAFETY: OpenProcess succeeded; unique owner.
+            unsafe { own(h) }
+        }
+        Err(e) if e.code() == ERROR_ACCESS_DENIED.to_hresult() => return neutral("protected"),
+        Err(e) => return fail(format!("open {name} (PID {pid}): {e}")),
+    };
+
+    let mut buf = vec![0u64; 4096 / 8];
+    loop {
+        let bytes = buf.len() * 8;
+        let mut need = 0u32;
+        // SAFETY: valid handle with PROCESS_QUERY_LIMITED_INFORMATION; owned aligned buffer.
+        let st = unsafe {
+            NtQueryInformationProcess(
+                HANDLE(h.as_raw_handle()),
+                PROCESS_COMMAND_LINE_INFORMATION,
+                buf.as_mut_ptr().cast(),
+                bytes as u32,
+                &raw mut need,
+            )
+        };
+        if st == STATUS_BUFFER_TOO_SMALL || st == STATUS_INFO_LENGTH_MISMATCH {
+            let want = (need as usize).max(bytes) + 256;
+            if want > MAX_CMD_BUF {
+                return fail("command line exceeds 64 KB");
+            }
+            buf = vec![0u64; want.div_ceil(8)];
+            continue;
+        }
+        if st == STATUS_ACCESS_DENIED {
+            return neutral("protected");
+        }
+        if st.is_err() {
+            return fail(format!(
+                "command line: NtQueryInformationProcess 0x{:08X}",
+                st.0
+            ));
+        }
+        let len = (need as usize).min(bytes);
+        let slice = crate::win::u64_bytes(&buf, len);
+        return match parse_unicode_string_buf(slice, slice.as_ptr() as usize) {
+            Some(s) if !s.is_empty() => Ok(s),
+            Some(_) => neutral("empty"),
+            None => fail("command line buffer out of bounds"),
+        };
+    }
+}
+
+/// Opens Explorer on the folder of `target`'s executable with the file selected and returns the
+/// path. The process is never opened: the path comes from the kernel by PID, and the identity
+/// (name and creation time) is checked after the query, so a reused PID is refused.
+pub fn open_location(target: &ProcTarget) -> Result<String, String> {
+    let path = image_path_of(target)?;
+    let name = &target.name;
     // A quote cannot be part of a Windows file name; refusing it keeps the argument whole.
     if path.contains('"') {
         return Err(format!("{name}: unexpected path"));
@@ -303,5 +434,54 @@ mod tests {
                 }
             },
         );
+    }
+
+    #[test]
+    fn command_line_refuses_hooked_and_system_processes() {
+        let hooked = ProcTarget {
+            pid: 9999,
+            name: "game.exe".into(),
+            create: 1,
+        };
+        let r = command_line_of(&hooked, &[9999]);
+        assert!(
+            matches!(r, Err(crate::model::Missing::Neutral(ref s)) if s.contains("anticheat")),
+            "{r:?}"
+        );
+        let sys = ProcTarget {
+            pid: 4,
+            name: "System".into(),
+            create: 0,
+        };
+        assert_eq!(
+            command_line_of(&sys, &[]),
+            crate::model::neutral("protected")
+        );
+    }
+
+    #[test]
+    fn fuzz_command_line_buf() {
+        let base = 0x3000_0000usize;
+        let mut seed = vec![0u8; 16];
+        let cmd: Vec<u8> = "\"C:\\Tools\\app.exe\" --flag"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        seed[0..2].copy_from_slice(&(cmd.len() as u16).to_le_bytes());
+        seed[2..4].copy_from_slice(&(cmd.len() as u16).to_le_bytes());
+        seed[8..16].copy_from_slice(&((base + 16) as u64).to_le_bytes());
+        seed.extend_from_slice(&cmd);
+        assert_eq!(
+            parse_unicode_string_buf(&seed, base).as_deref(),
+            Some("\"C:\\Tools\\app.exe\" --flag")
+        );
+        crate::fuzz::run("command_line_buf", &[seed], 4096, |r, b| {
+            let base = if r.chance(8) {
+                usize::MAX - r.below(4096)
+            } else {
+                base
+            };
+            let _ = parse_unicode_string_buf(b, base);
+        });
     }
 }

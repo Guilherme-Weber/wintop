@@ -8,6 +8,7 @@ use ratatui::layout::Rect;
 use super::gpu::busiest_engine;
 use super::gpu_tab::{self, GpuSort};
 use super::options_modal::{OptionsSection, OptionsUi};
+use super::proc_detail::{DetailCmd, DetailPath, ProcDetailUi};
 use super::procs_tab::{self, ProcSort};
 use super::table::{TableOps, TableState};
 use crate::collect::proc_ctl::{AffinityInfo, Priority, ProcTarget, subtree_targets};
@@ -33,6 +34,8 @@ pub struct Prefs {
     pub language: Lang,
     pub check_updates: bool,
     pub debug: bool,
+    pub proc_user_col: bool,
+    pub proc_disk_col: bool,
 }
 
 /// Leitura de temperatura/SMART da thread lenta, ligada ao disco da coleta rápida.
@@ -357,7 +360,7 @@ impl PriorityUi {
 }
 
 /// Sobreposição ativa que captura o teclado (exclusivas por construção).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub enum Modal {
     #[default]
     None,
@@ -371,6 +374,8 @@ pub enum Modal {
     Affinity(AffinityUi),
     /// Balão de prioridade do processo (tecla `n` na aba Processos).
     Priority(PriorityUi),
+    /// Process detail modal (`Enter` on Processes tab).
+    ProcDetail(Box<ProcDetailUi>),
     /// Interactive Options menu (`F2` or `[F2 Options]`).
     Options(OptionsUi),
     /// Pergunta de atualização (versão nova encontrada) ou atualização em andamento.
@@ -609,6 +614,8 @@ pub struct State {
     pub language: Lang,
     pub check_updates: bool,
     pub debug: bool,
+    pub proc_user_col: bool,
+    pub proc_disk_col: bool,
     /// Taxa de atualização do monitor principal (teto do gráfico de FPS); vem de fora.
     pub refresh_hz: Option<u32>,
     /// Tema atual (menu de opções, gravado no config).
@@ -627,6 +634,8 @@ impl State {
             mouse: true,
             start_maximized: true,
             check_updates: true,
+            proc_user_col: true,
+            proc_disk_col: true,
             ..Default::default()
         }
     }
@@ -737,6 +746,8 @@ impl State {
             language: self.language,
             check_updates: self.check_updates,
             debug: self.debug,
+            proc_user_col: self.proc_user_col,
+            proc_disk_col: self.proc_disk_col,
         }
     }
 
@@ -754,6 +765,8 @@ impl State {
         self.language = p.language;
         self.check_updates = p.check_updates;
         self.debug = p.debug;
+        self.proc_user_col = p.proc_user_col;
+        self.proc_disk_col = p.proc_disk_col;
     }
 
     /// Posição da GPU exibida numa lista de `n` GPUs (a 1ª se a escolhida sumiu).
@@ -909,6 +922,11 @@ impl State {
         if let Some(p) = &s.procs
             && self.tab == Tab::Processes
         {
+            if let Ok(list) = p
+                && let Modal::ProcDetail(ui) = &mut self.modal
+            {
+                ui.update_from(list, Some(crate::win::now_filetime()));
+            }
             self.procs = Some(p.clone());
         }
         if self.tab == Tab::Gpu {
@@ -1023,6 +1041,78 @@ impl State {
         if self.runtimes.get(&pid).is_some_and(|(n, _)| *n == name) {
             self.runtimes.insert(pid, (name, RuntimeStatus::Ready(r)));
         }
+    }
+
+    /// Finishes the async kernel path + local start-time lookup for an open Process Detail modal.
+    pub fn finish_proc_path(
+        &mut self,
+        target: &ProcTarget,
+        path: Result<String, String>,
+        started_at: Option<String>,
+        elapsed_secs: Option<u64>,
+    ) {
+        if let Modal::ProcDetail(ui) = &mut self.modal
+            && ui.target == *target
+        {
+            ui.path = DetailPath::Ready(path);
+            if started_at.is_some() {
+                ui.started_at = started_at;
+            }
+            if elapsed_secs.is_some() {
+                ui.elapsed_secs = elapsed_secs;
+            }
+        }
+    }
+
+    /// Finishes the on-demand command line read for an open Process Detail modal.
+    pub fn finish_proc_command(&mut self, target: &ProcTarget, cmd: Metric<String>) {
+        if let Modal::ProcDetail(ui) = &mut self.modal
+            && ui.target == *target
+        {
+            ui.command = DetailCmd::Ready(cmd);
+        }
+    }
+
+    /// Parent process name of `p` from the current process list (validating `create <= p.create`).
+    pub fn parent_name_of(&self, p: &Proc) -> Option<String> {
+        let Some(Ok(list)) = &self.procs else {
+            return None;
+        };
+        list.iter()
+            .find(|q| q.pid == p.parent && q.pid != p.pid && q.create <= p.create)
+            .map(|q| q.name.clone())
+    }
+
+    /// Subtree targets for a specific process (used by `a`/`n` inside the Process Detail modal).
+    pub fn subtree_of(&self, target: &ProcTarget) -> Vec<ProcTarget> {
+        if let Some(Ok(list)) = &self.procs
+            && let Some(p) = list
+                .iter()
+                .find(|p| p.pid == target.pid && p.create == target.create)
+        {
+            return subtree_targets(list, p);
+        }
+        vec![target.clone()]
+    }
+
+    /// Prepares an on-demand command-line read for the open Process Detail modal, applying the
+    /// same RTSS anticheat safety guard as GPU runtime inspection.
+    pub(super) fn request_proc_command(&mut self) -> Option<(ProcTarget, Vec<u32>)> {
+        let protected = self.protected_pids();
+        let Modal::ProcDetail(ui) = &mut self.modal else {
+            return None;
+        };
+        if !matches!(ui.command, DetailCmd::Idle) {
+            return None;
+        }
+        let Some(hooked) = protected else {
+            ui.command = DetailCmd::Ready(crate::model::neutral(
+                "skipped: waiting for RTSS to list the hooked apps (anticheat safety)",
+            ));
+            return None;
+        };
+        ui.command = DetailCmd::Loading;
+        Some((ui.target.clone(), hooked))
     }
 
     /// `true` quando a CPU tem SMT/Hyper-Threading (`logical == cores * 2`).
@@ -1405,6 +1495,10 @@ pub enum ModalHit {
     Options {
         sections: Vec<(Rect, OptionsSection)>,
         items: Vec<OptionItemHit>,
+    },
+    ProcDetail {
+        open_btn: Option<Rect>,
+        cmd_btn: Option<Rect>,
     },
 }
 

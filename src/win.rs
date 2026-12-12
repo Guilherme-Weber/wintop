@@ -556,6 +556,38 @@ pub fn filetime(ft: FILETIME) -> u64 {
     (u64::from(ft.dwHighDateTime) << 32) | u64::from(ft.dwLowDateTime)
 }
 
+/// Current UTC system time in `FILETIME` 100 ns units (same epoch as process creation time).
+pub fn now_filetime() -> u64 {
+    // SAFETY: no preconditions; returns the structure by value.
+    filetime(unsafe { windows::Win32::System::SystemInformation::GetSystemTimeAsFileTime() })
+}
+
+/// Formats a UTC `FILETIME` (100 ns since 1601) as local `YYYY-MM-DD HH:MM`.
+pub fn format_filetime_local(ft_100ns: u64) -> Option<String> {
+    if ft_100ns == 0 {
+        return None;
+    }
+    let utc = FILETIME {
+        dwLowDateTime: ft_100ns as u32,
+        dwHighDateTime: (ft_100ns >> 32) as u32,
+    };
+    let mut local = FILETIME::default();
+    let mut st = windows::Win32::Foundation::SYSTEMTIME::default();
+    // SAFETY: local input/output FILETIME and SYSTEMTIME structures.
+    unsafe {
+        windows::Win32::Storage::FileSystem::FileTimeToLocalFileTime(
+            &raw const utc,
+            &raw mut local,
+        )
+        .ok()?;
+        windows::Win32::System::Time::FileTimeToSystemTime(&raw const local, &raw mut st).ok()?;
+    }
+    Some(format!(
+        "{:04}-{:02}-{:02} {:02}:{:02}",
+        st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute
+    ))
+}
+
 /// Local wall-clock time (log timestamps, the clock on the tab bar).
 pub fn local_time() -> windows::Win32::Foundation::SYSTEMTIME {
     // SAFETY: no preconditions; returns the structure by value.

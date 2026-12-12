@@ -14,50 +14,90 @@
 //! do `windows::Win32::System::WindowsProgramming`, onde parte dos campos é "Reserved").
 
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::Instant;
 
-use windows::Wdk::System::SystemInformation::{NtQuerySystemInformation, SystemProcessInformation};
-use windows::Win32::Foundation::{FILETIME, STATUS_INFO_LENGTH_MISMATCH};
+use windows::Wdk::System::SystemInformation::{
+    NtQuerySystemInformation, SYSTEM_INFORMATION_CLASS, SystemProcessInformation,
+};
+use windows::Win32::Foundation::{
+    FILETIME, STATUS_ACCESS_DENIED, STATUS_INFO_LENGTH_MISMATCH, STATUS_INVALID_INFO_CLASS,
+    STATUS_NOT_IMPLEMENTED,
+};
 use windows::Win32::System::Threading::GetSystemTimes;
 
 use crate::model::{Metric, Proc, fail};
 use crate::win::filetime;
 
-// Offsets em `SYSTEM_PROCESS_INFORMATION` (x64).
+/// `SystemFullProcessInformation` (not in the `windows` crate): same fixed header as class 5,
+/// extended thread entries (`0x88` B each), followed by `SYSTEM_PROCESS_INFORMATION_EXTENSION`
+/// (real disk counters, context switches, user SID, Store package name). Requires admin.
+const SYSTEM_FULL_PROCESS_INFORMATION: SYSTEM_INFORMATION_CLASS = SYSTEM_INFORMATION_CLASS(148);
+
+// Offsets in `SYSTEM_PROCESS_INFORMATION` (x64).
 const NEXT: usize = 0x00;
 const THREADS: usize = 0x04;
 const WS_PRIVATE: usize = 0x08;
+const HARD_FAULTS: usize = 0x10;
 const CREATE_TIME: usize = 0x20;
 const USER_TIME: usize = 0x28;
 const KERNEL_TIME: usize = 0x30;
 const NAME_LEN: usize = 0x38;
 const NAME_PTR: usize = 0x40;
+const BASE_PRIORITY: usize = 0x48;
 const PID: usize = 0x50;
 const PARENT: usize = 0x58;
 const HANDLES: usize = 0x60;
+const SESSION_ID: usize = 0x64;
+const VIRTUAL_SIZE: usize = 0x78;
+const PEAK_WS: usize = 0x88;
 const PAGEFILE: usize = 0xB8;
 const READ_BYTES: usize = 0xE8;
 const WRITE_BYTES: usize = 0xF0;
-/// Tamanho da parte fixa (as threads vêm depois).
+/// Size of the fixed header (threads follow immediately).
 const ENTRY: usize = 0x100;
-/// Teto do buffer (milhares de processos com centenas de threads cabem em poucos MB).
+/// Size of `SYSTEM_EXTENDED_THREAD_INFORMATION` (x64) in class 148.
+const EXT_THREAD_SIZE: usize = 0x88;
+// Offsets inside `SYSTEM_PROCESS_INFORMATION_EXTENSION` (x64, relative to the extension start).
+const EXT_DISK_READ: usize = 0;
+const EXT_DISK_WRITE: usize = 8;
+const EXT_CTX_SWITCHES: usize = 40;
+const EXT_USER_SID_OFF: usize = 52;
+const EXT_PKG_OFF: usize = 56;
+/// Minimum readable extension header (through `PackageFullNameOffset`).
+const EXT_MIN: usize = 60;
+/// Buffer cap (thousands of processes with hundreds of threads fit in a few MB).
 const MAX_BUF: usize = 64 << 20;
 
-/// Um processo cru, antes das taxas.
+/// One raw process entry before rate computation.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Raw {
     pub pid: u32,
     pub parent: u32,
     pub name: String,
     pub create: u64,
+    /// User / kernel CPU time (100 ns units).
+    pub user_time: u64,
+    pub kernel_time: u64,
     /// Kernel + user, 100 ns.
     pub time: u64,
     pub threads: u32,
     pub handles: u32,
     pub mem: u64,
     pub commit: u64,
+    pub peak_ws: u64,
+    pub virtual_size: u64,
+    pub hard_faults: u32,
+    pub base_priority: i32,
+    pub session_id: u32,
     pub read: u64,
     pub write: u64,
+    /// Extension fields from class 148 (`None` when class 5 fallback is used).
+    pub disk_read: Option<u64>,
+    pub disk_write: Option<u64>,
+    pub ctx_switches: Option<u64>,
+    pub user_sid: Option<Vec<u8>>,
+    pub package: Option<String>,
 }
 
 fn u32_at(b: &[u8], o: usize) -> Option<u32> {
@@ -68,15 +108,129 @@ fn u64_at(b: &[u8], o: usize) -> Option<u64> {
     Some(u64::from_le_bytes(b.get(o..o + 8)?.try_into().ok()?))
 }
 
-/// Percorre as entradas. `base` = endereço do buffer na memória: o nome de cada processo é um
-/// ponteiro para dentro do mesmo buffer, aceito só se cair dentro dele.
+/// Walks `SYSTEM_PROCESS_INFORMATION` entries (class 5).
 pub(super) fn parse(b: &[u8], base: usize) -> Result<Vec<Raw>, String> {
+    parse_with_ext(b, base, false)
+}
+
+/// Parses a validated binary Windows SID slice inside `ext` starting at `rel_off`.
+fn read_sid(ext: &[u8], rel_off: usize) -> Option<Vec<u8>> {
+    if rel_off == 0 {
+        return None;
+    }
+    let head = ext.get(rel_off..rel_off.checked_add(8)?)?;
+    let rev = head[0];
+    let sub_count = usize::from(head[1]);
+    if rev != 1 || sub_count > 15 {
+        return None;
+    }
+    let total = 8usize.checked_add(sub_count.checked_mul(4)?)?;
+    let bytes = ext.get(rel_off..rel_off.checked_add(total)?)?;
+    Some(bytes.to_vec())
+}
+
+/// Reads a NUL-terminated UTF-16LE string inside `ext` starting at `rel_off` (capped at 512 units).
+fn read_utf16z(ext: &[u8], rel_off: usize) -> Option<String> {
+    if rel_off == 0 {
+        return None;
+    }
+    let slice = ext.get(rel_off..)?;
+    let mut units = Vec::new();
+    for &pair in slice.as_chunks::<2>().0.iter().take(512) {
+        let u = u16::from_le_bytes(pair);
+        if u == 0 {
+            break;
+        }
+        units.push(u);
+    }
+    (!units.is_empty()).then(|| String::from_utf16_lossy(&units))
+}
+
+/// Formats a validated binary Windows SID (`S-1-5-21-...`) in pure Rust (fallback when
+/// `LookupAccountSidW` cannot map a SID, e.g. capability or deleted SIDs).
+pub(super) fn format_sid(raw: &[u8]) -> Option<String> {
+    if raw.len() < 8 {
+        return None;
+    }
+    let rev = raw[0];
+    let count = usize::from(raw[1]);
+    if rev != 1 || count > 15 || raw.len() < 8 + count * 4 {
+        return None;
+    }
+    let auth = (u64::from(raw[2]) << 40)
+        | (u64::from(raw[3]) << 32)
+        | (u64::from(raw[4]) << 24)
+        | (u64::from(raw[5]) << 16)
+        | (u64::from(raw[6]) << 8)
+        | u64::from(raw[7]);
+    let mut out = format!("S-{rev}-{auth}");
+    for i in 0..count {
+        let o = 8 + i * 4;
+        let sub = u32::from_le_bytes([raw[o], raw[o + 1], raw[o + 2], raw[o + 3]]);
+        out.push('-');
+        out.push_str(&sub.to_string());
+    }
+    Some(out)
+}
+
+/// Resolves a validated binary Windows SID to `DOMAIN\Account` (or `Account` when domain is empty),
+/// falling back to the textual SID string if the OS has no account mapping.
+fn resolve_sid(raw: &[u8]) -> Arc<str> {
+    use windows::Win32::Security::{LookupAccountSidW, PSID, SID_NAME_USE};
+    use windows::core::{PCWSTR, PWSTR};
+
+    if raw.len() >= 8 {
+        let mut name_buf = [0u16; 256];
+        let mut dom_buf = [0u16; 256];
+        let mut name_len = name_buf.len() as u32;
+        let mut dom_len = dom_buf.len() as u32;
+        let mut use_kind = SID_NAME_USE::default();
+        // SAFETY: `raw` is a validated binary SID (revision 1, full sub-authority length);
+        // local buffers with their capacities in UTF-16 units.
+        let ok = unsafe {
+            LookupAccountSidW(
+                PCWSTR::null(),
+                PSID(raw.as_ptr().cast_mut().cast()),
+                Some(PWSTR(name_buf.as_mut_ptr())),
+                &raw mut name_len,
+                Some(PWSTR(dom_buf.as_mut_ptr())),
+                &raw mut dom_len,
+                &raw mut use_kind,
+            )
+        };
+        if ok.is_ok() && name_len > 0 {
+            let name =
+                String::from_utf16_lossy(&name_buf[..(name_len as usize).min(name_buf.len())]);
+            let dom = String::from_utf16_lossy(&dom_buf[..(dom_len as usize).min(dom_buf.len())]);
+            let full = if dom.is_empty() {
+                name
+            } else {
+                format!("{dom}\\{name}")
+            };
+            return Arc::from(full);
+        }
+    }
+    Arc::from(format_sid(raw).unwrap_or_else(|| "?".into()))
+}
+
+/// Walks `SYSTEM_PROCESS_INFORMATION` entries; when `full` is true (class 148), also parses
+/// `SYSTEM_PROCESS_INFORMATION_EXTENSION` after the extended threads array.
+pub(super) fn parse_with_ext(b: &[u8], base: usize, full: bool) -> Result<Vec<Raw>, String> {
     let oob = || "process list read out of bounds".to_string();
     let mut out = Vec::new();
     let mut off = 0usize;
     loop {
         let end = off.checked_add(ENTRY).ok_or_else(oob)?;
         let e = b.get(off..end).ok_or_else(oob)?;
+        let next = u32_at(e, NEXT).ok_or_else(oob)? as usize;
+        if next != 0 && next < ENTRY {
+            return Err(format!("process entry of {next} bytes is too small"));
+        }
+        let entry_end = if next == 0 {
+            b.len()
+        } else {
+            off.checked_add(next).ok_or_else(oob)?.min(b.len())
+        };
         let pid = u64_at(e, PID).ok_or_else(oob)? as u32;
         let len = usize::from(u16::from_le_bytes([e[NAME_LEN], e[NAME_LEN + 1]]));
         let ptr = u64_at(e, NAME_PTR).ok_or_else(oob)? as usize;
@@ -97,27 +251,66 @@ pub(super) fn parse(b: &[u8], base: usize) -> Result<Vec<Raw>, String> {
             .map(|r| r.unwrap_or(char::REPLACEMENT_CHARACTER))
             .collect()
         };
+        let threads = u32_at(e, THREADS).ok_or_else(oob)?;
+        let user_time = u64_at(e, USER_TIME).ok_or_else(oob)?;
+        let kernel_time = u64_at(e, KERNEL_TIME).ok_or_else(oob)?;
+
+        let (disk_read, disk_write, ctx_switches, user_sid, package) = if full {
+            let ext_off = usize::try_from(threads)
+                .ok()
+                .and_then(|n| n.checked_mul(EXT_THREAD_SIZE))
+                .and_then(|t| end.checked_add(t));
+            if let Some(x) = ext_off
+                && x.checked_add(EXT_MIN)
+                    .is_some_and(|e_min| e_min <= entry_end)
+                && let Some(ext) = b.get(x..entry_end)
+            {
+                let dr = u64_at(ext, EXT_DISK_READ);
+                let dw = u64_at(ext, EXT_DISK_WRITE);
+                let cs = u64_at(ext, EXT_CTX_SWITCHES);
+                let sid_off = u32_at(ext, EXT_USER_SID_OFF).unwrap_or(0) as usize;
+                let pkg_off = u32_at(ext, EXT_PKG_OFF).unwrap_or(0) as usize;
+                (
+                    dr,
+                    dw,
+                    cs,
+                    read_sid(ext, sid_off),
+                    read_utf16z(ext, pkg_off),
+                )
+            } else {
+                (None, None, None, None, None)
+            }
+        } else {
+            (None, None, None, None, None)
+        };
+
         out.push(Raw {
             pid,
             parent: u64_at(e, PARENT).ok_or_else(oob)? as u32,
             name,
             create: u64_at(e, CREATE_TIME).ok_or_else(oob)?,
-            time: u64_at(e, USER_TIME)
-                .ok_or_else(oob)?
-                .wrapping_add(u64_at(e, KERNEL_TIME).ok_or_else(oob)?),
-            threads: u32_at(e, THREADS).ok_or_else(oob)?,
+            user_time,
+            kernel_time,
+            time: user_time.wrapping_add(kernel_time),
+            threads,
             handles: u32_at(e, HANDLES).ok_or_else(oob)?,
             mem: u64_at(e, WS_PRIVATE).ok_or_else(oob)?,
             commit: u64_at(e, PAGEFILE).ok_or_else(oob)?,
+            peak_ws: u64_at(e, PEAK_WS).ok_or_else(oob)?,
+            virtual_size: u64_at(e, VIRTUAL_SIZE).ok_or_else(oob)?,
+            hard_faults: u32_at(e, HARD_FAULTS).ok_or_else(oob)?,
+            base_priority: u32_at(e, BASE_PRIORITY).ok_or_else(oob)? as i32,
+            session_id: u32_at(e, SESSION_ID).ok_or_else(oob)?,
             read: u64_at(e, READ_BYTES).ok_or_else(oob)?,
             write: u64_at(e, WRITE_BYTES).ok_or_else(oob)?,
+            disk_read,
+            disk_write,
+            ctx_switches,
+            user_sid,
+            package,
         });
-        let next = u32_at(e, NEXT).ok_or_else(oob)? as usize;
         if next == 0 {
             return Ok(out);
-        }
-        if next < ENTRY {
-            return Err(format!("process entry of {next} bytes is too small"));
         }
         off = off.checked_add(next).ok_or_else(oob)?;
     }
@@ -146,39 +339,42 @@ fn find_private_ws(b: &[u8], target_pid: u32) -> Result<Option<u64>, String> {
     }
 }
 
-/// Executa `NtQuerySystemInformation(SystemProcessInformation)` reaproveitando `buf` e retorna a
-/// fatia de bytes válida.
-fn query_raw_buf(buf: &mut Vec<u64>) -> Result<&[u8], String> {
+/// Executes `NtQuerySystemInformation(class)` reusing `buf`, returning the populated slice.
+fn query_raw_buf_class(
+    buf: &mut Vec<u64>,
+    class: SYSTEM_INFORMATION_CLASS,
+) -> Result<&[u8], windows::core::HRESULT> {
     if buf.is_empty() {
         *buf = vec![0; (512 << 10) / 8];
     }
     loop {
         let bytes = buf.len() * 8;
         let mut need = 0u32;
-        // SAFETY: buffer próprio de `bytes` bytes; `need` local.
+        // SAFETY: owned buffer of `bytes` bytes; local `need`.
         let st = unsafe {
-            NtQuerySystemInformation(
-                SystemProcessInformation,
-                buf.as_mut_ptr().cast(),
-                bytes as u32,
-                &raw mut need,
-            )
+            NtQuerySystemInformation(class, buf.as_mut_ptr().cast(), bytes as u32, &raw mut need)
         };
         if st == STATUS_INFO_LENGTH_MISMATCH {
-            // Folga para processos que surgem entre as duas chamadas.
             let want = (need as usize).max(bytes) + (64 << 10);
             if want > MAX_BUF {
-                return Err(format!("process list needs {want} bytes"));
+                return Err(windows::core::HRESULT(st.0));
             }
             *buf = vec![0; want.div_ceil(8)];
             continue;
         }
         if st.is_err() {
-            return Err(format!("NtQuerySystemInformation: 0x{:08X}", st.0));
+            return Err(windows::core::HRESULT(st.0));
         }
         let len = (need as usize).min(bytes);
         return Ok(crate::win::u64_bytes(buf, len));
     }
+}
+
+/// Executa `NtQuerySystemInformation(SystemProcessInformation)` reaproveitando `buf` e retorna a
+/// fatia de bytes válida.
+fn query_raw_buf(buf: &mut Vec<u64>) -> Result<&[u8], String> {
+    query_raw_buf_class(buf, SystemProcessInformation)
+        .map_err(|st| format!("NtQuerySystemInformation: 0x{:08X}", st.0))
 }
 
 /// Um processo da lista atual (sem abrir o processo).
@@ -283,8 +479,9 @@ fn system_time() -> Result<u64, String> {
     Ok(filetime(k) + filetime(u))
 }
 
-/// Leitura anterior de um processo: (instante de criação, tempo de CPU, bytes lidos, gravados).
-type Prev = (u64, u64, u64, u64);
+/// Previous reading of a process:
+/// `(create, cpu_time, io_read, io_write, disk_read, disk_write)`.
+type Prev = (u64, u64, u64, u64, Option<u64>, Option<u64>);
 
 pub(super) struct ProcCollector {
     /// Buffer reaproveitado (alinhado a 8: as entradas têm campos de 8 bytes).
@@ -292,6 +489,10 @@ pub(super) struct ProcCollector {
     prev: HashMap<u32, Prev>,
     /// Tempo do sistema e instante da leitura anterior.
     prev_sys: Option<(u64, Instant)>,
+    /// Use class 148 (`SystemFullProcessInformation`); turns `false` on non-elevated/unsupported.
+    use_full: bool,
+    /// Cache of binary SID -> `DOMAIN\Account` (typically ~6 entries across all processes).
+    sid_cache: HashMap<Vec<u8>, Arc<str>>,
 }
 
 impl ProcCollector {
@@ -301,6 +502,8 @@ impl ProcCollector {
             buf: Vec::new(),
             prev: HashMap::new(),
             prev_sys: None,
+            use_full: true,
+            sid_cache: HashMap::new(),
         }
     }
 
@@ -338,21 +541,43 @@ impl ProcCollector {
         parse(b, b.as_ptr() as usize)
     }
 
+    fn query_full(&mut self) -> Result<Vec<Raw>, String> {
+        if self.use_full {
+            match query_raw_buf_class(&mut self.buf, SYSTEM_FULL_PROCESS_INFORMATION) {
+                Ok(b) => return parse_with_ext(b, b.as_ptr() as usize, true),
+                Err(st)
+                    if st.0 == STATUS_ACCESS_DENIED.0
+                        || st.0 == STATUS_INVALID_INFO_CLASS.0
+                        || st.0 == STATUS_NOT_IMPLEMENTED.0 =>
+                {
+                    self.use_full = false;
+                }
+                Err(st) => {
+                    return Err(format!("NtQuerySystemInformation(148): 0x{:08X}", st.0));
+                }
+            }
+        }
+        self.query()
+    }
+
     pub(super) fn read(&mut self) -> Metric<Vec<Proc>> {
-        let raw = self.query().or_else(fail)?;
+        let raw = self.query_full().or_else(fail)?;
         let sys = system_time().or_else(fail)?;
         let now = Instant::now();
         let prev_sys = self.prev_sys.replace((sys, now));
         let mut next = HashMap::with_capacity(raw.len());
         let mut out = Vec::with_capacity(raw.len());
         for r in raw {
-            next.insert(r.pid, (r.create, r.time, r.read, r.write));
+            next.insert(
+                r.pid,
+                (r.create, r.time, r.read, r.write, r.disk_read, r.disk_write),
+            );
             // O Idle (PID 0) não é processo: o tempo dele é o ocioso da máquina.
             if r.pid == 0 {
                 continue;
             }
             let old = self.prev.get(&r.pid).filter(|p| p.0 == r.create);
-            let (cpu, io_read, io_write) = match (old, prev_sys) {
+            let (cpu, io_read, io_write, disk_read, disk_write) = match (old, prev_sys) {
                 (Some(p), Some((s0, t0))) => {
                     let ds = sys.saturating_sub(s0);
                     let secs = now.duration_since(t0).as_secs_f64();
@@ -368,10 +593,30 @@ impl ProcCollector {
                             0.0
                         }
                     };
-                    (cpu, rate(r.read, p.2), rate(r.write, p.3))
+                    let dr = match (r.disk_read, p.4) {
+                        (Some(a), Some(b)) => rate(a, b),
+                        _ => 0.0,
+                    };
+                    let dw = match (r.disk_write, p.5) {
+                        (Some(a), Some(b)) => rate(a, b),
+                        _ => 0.0,
+                    };
+                    (cpu, rate(r.read, p.2), rate(r.write, p.3), dr, dw)
                 }
-                _ => (0.0, 0.0, 0.0),
+                _ => (0.0, 0.0, 0.0, 0.0, 0.0),
             };
+            let user = r.user_sid.map(|sid| {
+                if let Some(cached) = self.sid_cache.get(&sid) {
+                    Arc::clone(cached)
+                } else {
+                    let resolved = resolve_sid(&sid);
+                    // Cap cache to guard against pathological ephemeral SIDs.
+                    if self.sid_cache.len() < 256 {
+                        self.sid_cache.insert(sid, Arc::clone(&resolved));
+                    }
+                    resolved
+                }
+            });
             out.push(Proc {
                 pid: r.pid,
                 parent: r.parent,
@@ -384,6 +629,22 @@ impl ProcCollector {
                 handles: r.handles,
                 io_read,
                 io_write,
+                disk_read,
+                disk_write,
+                user_time: r.user_time,
+                kernel_time: r.kernel_time,
+                peak_ws: r.peak_ws,
+                virtual_size: r.virtual_size,
+                hard_faults: r.hard_faults,
+                base_priority: r.base_priority,
+                session_id: r.session_id,
+                io_read_total: r.read,
+                io_write_total: r.write,
+                disk_read_total: r.disk_read,
+                disk_write_total: r.disk_write,
+                ctx_switches: r.ctx_switches,
+                user,
+                package: r.package,
             });
         }
         self.prev = next;
@@ -403,7 +664,8 @@ mod tests {
         let me = std::process::id();
         // O "antigo" dono do PID tinha tempo 0 e outro instante de criação.
         let (create, ..) = c.prev[&me];
-        c.prev.insert(me, (create.wrapping_add(1), 0, 0, 0));
+        c.prev
+            .insert(me, (create.wrapping_add(1), 0, 0, 0, Some(0), Some(0)));
         std::thread::sleep(std::time::Duration::from_millis(50));
         let list = c.read().expect("2ª leitura");
         let p = list
@@ -515,6 +777,103 @@ mod tests {
         let mut l = entry(8, "x.exe", 4, base, 0);
         l.extend(vec![0; ENTRY]);
         assert!(parse(&l, base).is_err());
+    }
+
+    /// Builds a valid class 148 (`SystemFullProcessInformation`) entry with 1 extended thread,
+    /// disk counters, context switches, a SYSTEM SID (`S-1-5-18`) and an optional package name.
+    fn full_entry(pid: u64, name: &str, pkg: &str, base: usize, at: usize) -> Vec<u8> {
+        let mut e = vec![0u8; ENTRY];
+        let w_name: Vec<u8> = name.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        e[THREADS..THREADS + 4].copy_from_slice(&1u32.to_le_bytes());
+        e[HARD_FAULTS..HARD_FAULTS + 4].copy_from_slice(&42u32.to_le_bytes());
+        e[BASE_PRIORITY..BASE_PRIORITY + 4].copy_from_slice(&8i32.to_le_bytes());
+        e[SESSION_ID..SESSION_ID + 4].copy_from_slice(&1u32.to_le_bytes());
+        e[VIRTUAL_SIZE..VIRTUAL_SIZE + 8].copy_from_slice(&(8u64 << 30).to_le_bytes());
+        e[PEAK_WS..PEAK_WS + 8].copy_from_slice(&(2u64 << 30).to_le_bytes());
+        e[PID..PID + 8].copy_from_slice(&pid.to_le_bytes());
+        e[WS_PRIVATE..WS_PRIVATE + 8].copy_from_slice(&(1u64 << 30).to_le_bytes());
+        // 1 extended thread (`EXT_THREAD_SIZE` bytes) immediately after the fixed header.
+        e.resize(ENTRY + EXT_THREAD_SIZE, 0);
+        let ext_start = e.len();
+        let mut ext = vec![0u8; EXT_MIN];
+        ext[EXT_DISK_READ..EXT_DISK_READ + 8].copy_from_slice(&(123_456u64).to_le_bytes());
+        ext[EXT_DISK_WRITE..EXT_DISK_WRITE + 8].copy_from_slice(&(654_321u64).to_le_bytes());
+        ext[EXT_CTX_SWITCHES..EXT_CTX_SWITCHES + 8].copy_from_slice(&(9_876_543u64).to_le_bytes());
+        // SID S-1-5-18 (NT AUTHORITY\SYSTEM): rev=1, sub_count=1, auth=5, sub[0]=18.
+        let sid_off = ext.len() as u32;
+        ext.extend_from_slice(&[1, 1, 0, 0, 0, 0, 0, 5]);
+        ext.extend_from_slice(&18u32.to_le_bytes());
+        ext[EXT_USER_SID_OFF..EXT_USER_SID_OFF + 4].copy_from_slice(&sid_off.to_le_bytes());
+        if !pkg.is_empty() {
+            let pkg_off = ext.len() as u32;
+            for u in pkg.encode_utf16().chain(std::iter::once(0)) {
+                ext.extend_from_slice(&u.to_le_bytes());
+            }
+            ext[EXT_PKG_OFF..EXT_PKG_OFF + 4].copy_from_slice(&pkg_off.to_le_bytes());
+        }
+        e.extend_from_slice(&ext);
+        let name_off = e.len();
+        e.extend_from_slice(&w_name);
+        e[NAME_LEN..NAME_LEN + 2].copy_from_slice(&(w_name.len() as u16).to_le_bytes());
+        let name_ptr = if w_name.is_empty() {
+            0
+        } else {
+            base + at + name_off
+        };
+        e[NAME_PTR..NAME_PTR + 8].copy_from_slice(&(name_ptr as u64).to_le_bytes());
+        e.resize(e.len().next_multiple_of(8), 0);
+        assert_eq!(ext_start, ENTRY + EXT_THREAD_SIZE);
+        e
+    }
+
+    #[test]
+    fn class148_parses_extension_sid_disk_and_package() {
+        let base = 0x2000_0000;
+        let buf = full_entry(4242, "app.exe", "Contoso.App_1.0_x64", base, 0);
+        let list = parse_with_ext(&buf, base, true).expect("class 148 parse");
+        assert_eq!(list.len(), 1);
+        let p = &list[0];
+        assert_eq!(p.pid, 4242);
+        assert_eq!(p.name, "app.exe");
+        assert_eq!(p.hard_faults, 42);
+        assert_eq!(p.base_priority, 8);
+        assert_eq!(p.session_id, 1);
+        assert_eq!(p.disk_read, Some(123_456));
+        assert_eq!(p.disk_write, Some(654_321));
+        assert_eq!(p.ctx_switches, Some(9_876_543));
+        assert_eq!(p.package.as_deref(), Some("Contoso.App_1.0_x64"));
+        let sid = p.user_sid.as_deref().expect("SID");
+        assert_eq!(format_sid(sid).as_deref(), Some("S-1-5-18"));
+    }
+
+    #[test]
+    fn fuzz_full_process_list() {
+        let base = 0x2000_0000;
+        let mut b = full_entry(4, "System", "", base, 0);
+        let next = b.len() as u32;
+        b[NEXT..NEXT + 4].copy_from_slice(&next.to_le_bytes());
+        b.extend(full_entry(
+            4242,
+            "app.exe",
+            "Contoso.App_1.0_x64",
+            base,
+            next as usize,
+        ));
+        crate::fuzz::run("full_process_list", &[b], 4096, |r, b| {
+            let base = if r.chance(8) {
+                usize::MAX - r.below(4096)
+            } else {
+                base
+            };
+            if let Ok(list) = parse_with_ext(b, base, true) {
+                assert!(!list.is_empty() && list.len() <= b.len() / ENTRY);
+                for p in &list {
+                    if let Some(sid) = &p.user_sid {
+                        assert!(format_sid(sid).is_some(), "read_sid must validate SID");
+                    }
+                }
+            }
+        });
     }
 
     /// Carga conhecida: uma thread ocupada o tempo todo = 1 lógico inteiro = 100/N % do
