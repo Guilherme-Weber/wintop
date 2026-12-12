@@ -293,6 +293,13 @@ impl LoopRuntime<'_> {
                     }
                 }
             }
+            Effect::OpenLocation(target) => {
+                let (msg, err) = match crate::collect::proc_path::open_location(&target) {
+                    Ok(_) => (format!("location opened: {}", target.name), false),
+                    Err(e) => (e, true),
+                };
+                st.show_toast(msg, err, Instant::now());
+            }
             Effect::ApplyPriority { targets, priority } => {
                 let outcome = crate::collect::proc_ctl::apply_priority(&targets, priority);
                 let single = (targets.len() == 1)
@@ -901,7 +908,15 @@ mod controller_tests {
             },
         ]));
 
-        // `a` emite OpenAffinity com o processo + descendente.
+        // `o` opens the location of the selected process only (CPU order: app.exe first).
+        let (dirty, eff) = st.on_key(key(KeyCode::Char('o')), &[], false);
+        assert!(dirty);
+        assert!(matches!(
+            eff.as_slice(),
+            [Effect::OpenLocation(t)] if t.pid == 100 && t.name == "app.exe" && t.create == 10
+        ));
+
+        // `a` emits OpenAffinity with the process and its descendant.
         let (dirty, eff) = st.on_key(key(KeyCode::Char('a')), &[], false);
         assert!(dirty);
         assert!(matches!(

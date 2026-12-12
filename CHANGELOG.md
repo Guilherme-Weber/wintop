@@ -10,6 +10,10 @@ All notable changes to this project. The format is based on
 
 ### Added
 
+- **Processes** tab: `o` opens the folder of the selected process's executable in Explorer,
+  with the file selected. The path comes from the kernel by PID
+  (`SystemProcessIdInformation`), so the process is never opened: it works the same on games,
+  apps with the RTSS hook and protected processes.
 - The configuration and controls guide is also in Portuguese
   ([docs/pt-BR/configuration.md](docs/pt-BR/configuration.md)), and both versions now list the
   affinity (`a`) and priority (`n`) keys of the Processes tab and the views of the Sensors tab

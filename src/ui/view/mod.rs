@@ -600,8 +600,8 @@ const HELP: &[(&str, &str)] = &[
         "Processes tab: process tree / end selected process (confirms)",
     ),
     (
-        "a, n",
-        "Processes tab: CPU affinity grid / priority (process or tree)",
+        "a, n, o",
+        "Processes tab: CPU affinity / priority / file location",
     ),
     (
         "mouse",
@@ -978,6 +978,7 @@ fn draw_footer(frame: &mut Frame<'_>, area: Rect, st: &State) {
             ("e", " tree  "),
             ("a", " affinity  "),
             ("n", " priority  "),
+            ("o", " location  "),
             ("del", " end process  "),
         ],
         Tab::Processes => &[
@@ -988,6 +989,7 @@ fn draw_footer(frame: &mut Frame<'_>, area: Rect, st: &State) {
             ("e", " tree  "),
             ("a", " affinity  "),
             ("n", " priority  "),
+            ("o", " location  "),
             ("del", " end process  "),
         ],
         Tab::Gpu if !st.filter.is_empty() => &[

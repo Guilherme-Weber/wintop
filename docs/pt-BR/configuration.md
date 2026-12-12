@@ -129,6 +129,7 @@ A interface em pt-BR usa as mesmas teclas; só os textos mudam.
 | Processos, GPU | `i` | Inverte a ordem |
 | Processos, GPU | `/` e digitar (`Esc` limpa) | Filtra por nome do processo ou PID (aceita colar) |
 | Processos | `e` | Liga ou desliga a árvore de processos pais e filhos |
+| Processos | `o` | Abre no Explorer a pasta do executável do processo selecionado, com o arquivo selecionado (o caminho vem do kernel pelo PID; o processo não é aberto) |
 | Processos | `Del` | Encerra o processo selecionado, depois da confirmação |
 | Processos | `a` | Afinidade de CPU do processo selecionado ou da árvore: grade de threads da CPU (setas ou `h` `j` `k` `l` movem, `Espaço` alterna, `a` marca todas, `c` limpa, `v` inverte, `e` marca as threads pares em CPUs com SMT, `Tab` troca entre o processo e a árvore, `Enter` aplica, `Esc` cancela) |
 | Processos | `n` | Prioridade do processo selecionado ou da árvore (`↑` / `↓` escolhem, `Tab` troca entre o processo e a árvore, `Enter` aplica; `Realtime` pede confirmação com `y`) |
