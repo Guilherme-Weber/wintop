@@ -136,11 +136,12 @@ wintop --version        # Exibe a versão
 | `1`–`4` ou `Tab` / `Shift+Tab` | Alterna abas: **Overview**, **Processes**, **GPU**, **Sensors** |
 | `+` / `-` | Ajusta o intervalo de atualização (passos de 100 ms, salvo no `config.toml`) |
 | `p` ou `Espaço` | Pausa ou retoma a atualização da tela |
-| `z` / `f` / `d` | Geral/Sensores: ampliar painel ou gráficos de temp. / ocultar caixa de jogo / recolher membros do Storage Space |
-| `r` / `t` / `g` | Zerar mínimos, máximos e histórico de temp. / trocar tema / alternar GPU ativa |
+| `F2` | Abrir ou fechar o menu interativo de **Opções** (também clicável em `[F2 Opções]` na barra de abas; salvo no `config.toml`) |
+| `z` / `f` | Geral/Sensores: ampliar painel ou gráficos de temp. / ocultar caixa de jogo |
+| `r` / `g` | Zerar mínimos, máximos e histórico de temp. / alternar GPU ativa |
 | `↑↓` `←→` `i` `/` | Abas Processos e GPU: selecionar linha, mudar coluna de ordem, inverter ordem, filtrar por nome ou PID |
 | `e` / `a` / `n` / `o` / `Del` / `Enter` | Processos: visão em árvore / grade de afinidade / prioridade (processo ou árvore) / abrir o local do arquivo / encerrar; GPU: runtimes sob demanda |
-| Mouse | Clicar abas, linhas e cabeçalhos; rolar listas (`Shift+arrastar` seleciona texto) |
+| Mouse | Clicar abas, `[F2 Opções]`, linhas e cabeçalhos; rolar listas (`Shift+arrastar` seleciona texto) |
 | `?` / `q` ou `Ctrl+C` | Abrir ajuda / sair |
 
 ## Configuração
@@ -152,7 +153,7 @@ interval_ms = 1000         # 100..10000 ms
 theme = "default"          # default, nord, gruvbox, dracula, mono (respeita NO_COLOR)
 language = "pt-BR"         # en-US (padrão) ou pt-BR
 show_game = true           # Caixa de jogo na Overview (tecla: f)
-fold_pool = "auto"         # Membros do Storage Space: auto, fold, expand (tecla: d)
+fold_pool = "auto"         # Membros do Storage Space: auto, fold, expand (F2 Opções)
 graph_symbols = "auto"     # auto, braille, block
 check_updates = true       # Busca de atualização verificada por Ed25519
 ```

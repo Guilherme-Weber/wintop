@@ -178,17 +178,7 @@ pub(super) fn draw_disks(
     };
     let members = all.iter().filter(|d| d.pool_member == Ok(true)).count();
     let folded = pool_folded(st, all.len());
-    let block = boxed(
-        "disks",
-        &format!(
-            "S=sys P=page{}",
-            match (members > 0, folded) {
-                (false, _) => "",
-                (true, true) => "  [d] expand pool",
-                (true, false) => "  [d] fold pool",
-            }
-        ),
-    );
+    let block = boxed("disks", "S=sys P=page");
     let inner = block.inner(area);
     frame.render_widget(block, area);
     // Atividade (5), resposta (8), leitura e escrita (10 cada) e temperatura (1 ou 2 + "! failed").

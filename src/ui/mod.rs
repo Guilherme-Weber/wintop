@@ -67,6 +67,11 @@ pub fn run(
     // Fonte do console antes de maximizar (a célula muda de tamanho) e da tela alternativa. A
     // guarda devolve a fonte original na saída (inclusive nos retornos de erro abaixo).
     let (symbols, _font_restore, why) = glyphs::prepare(cfg.config().graph_symbols);
+    let auto_glyphs = if cfg.config().graph_symbols == glyphs::Symbols::Auto {
+        symbols
+    } else {
+        glyphs::Glyphs::Braille
+    };
     glyphs::set(symbols);
     crate::debug::log("ui", &format!("graph symbols: {why}"));
     // Antes da tela alternativa: o tamanho novo da janela já vale no primeiro desenho.
@@ -123,7 +128,7 @@ pub fn run(
             return Err(std::io::Error::other(e));
         }
     };
-    let result = event_loop(&mut terminal, &engine, stop, &mut cfg, updates);
+    let result = event_loop(&mut terminal, &engine, stop, &mut cfg, updates, auto_glyphs);
     // Threads paradas (handles fechados, PawnIO e NVML liberados) antes de restaurar.
     drop(engine);
     set_mouse(false);
@@ -205,6 +210,7 @@ struct LoopRuntime<'a> {
     updates: Option<&'a UpdateCtx>,
     applying: &'a mut Option<crate::update::ApplyHandle>,
     no_color: bool,
+    auto_glyphs: glyphs::Glyphs,
 }
 
 impl LoopRuntime<'_> {
@@ -232,6 +238,9 @@ impl LoopRuntime<'_> {
             Effect::SetMouse(on) => set_mouse(on),
             Effect::SetDebug(on) => crate::debug::set_enabled(on),
             Effect::SetLanguage(lang) => crate::i18n::set(lang),
+            Effect::SetGraphSymbols(pref) => {
+                glyphs::set(glyphs::resolve_live(pref, self.auto_glyphs));
+            }
             Effect::SetRtssIgnored(list) => self.engine.set_rtss_ignored(list),
             Effect::LogConfigWarnings(warnings) => {
                 for w in warnings {
@@ -245,8 +254,33 @@ impl LoopRuntime<'_> {
                 c.theme = p.theme;
                 c.fold_pool = crate::config::FoldPool::from_option(p.fold_pool);
                 c.show_game = p.show_game;
+                c.frametime_alert_ms = p.frametime_alert_ms;
+                c.net_bytes = p.net_bytes;
+                c.mouse = p.mouse;
+                c.start_maximized = p.start_maximized;
+                c.graph_symbols = p.graph_symbols;
+                c.language = p.language;
+                c.check_updates = p.check_updates;
+                c.debug = p.debug;
                 if let Some(ev) = self.cfg.save(&c) {
                     handle_store_event(ev, self.cfg, st);
+                }
+            }
+            Effect::OpenConfigFolder => {
+                let tx = self.jobs_tx.clone();
+                let spawned = std::thread::Builder::new()
+                    .name("open-config".into())
+                    .spawn(move || {
+                        let (text, err) =
+                            match std::panic::catch_unwind(crate::config::open_config_folder) {
+                                Ok(Ok(())) => ("config folder opened".into(), false),
+                                Ok(Err(e)) => (e, true),
+                                Err(_) => ("location opener panicked".into(), true),
+                            };
+                        let _ = tx.send(BgJob::Toast { text, err });
+                    });
+                if let Err(e) = spawned {
+                    st.show_toast(format!("Explorer: {e}"), true, Instant::now());
                 }
             }
             Effect::EndProcess { pid, name, create } => {
@@ -356,6 +390,7 @@ fn event_loop(
     stop: &AtomicBool,
     cfg: &mut crate::config::Store,
     updates: Option<&UpdateCtx>,
+    auto_glyphs: glyphs::Glyphs,
 ) -> std::io::Result<Outcome> {
     let no_color = theme::no_color();
     let mut st = view::State::new(engine.interval_ms());
@@ -378,6 +413,7 @@ fn event_loop(
         updates,
         applying: &mut applying,
         no_color,
+        auto_glyphs,
     };
 
     while !stop.load(Ordering::Relaxed) {
@@ -556,7 +592,9 @@ mod controller_tests {
         let mut st = view::State::new(1000);
         st.theme_name = "default".into();
         let colors = vec![("border".to_string(), "#010203".to_string())];
-        let (_, eff) = st.on_key(key(KeyCode::Char('t')), &colors, false);
+        // Changing theme inside the Options menu emits SetTheme + SaveConfig.
+        let _ = st.on_key(key(KeyCode::F(2)), &colors, false);
+        let (_, eff) = st.on_key(key(KeyCode::Right), &colors, false);
         assert_eq!(
             eff,
             vec![
@@ -568,9 +606,15 @@ mod controller_tests {
                 Effect::SaveConfig
             ]
         );
+        let _ = st.on_key(key(KeyCode::Esc), &colors, false);
         // Tecla sem preferência nem aba: nada.
         let (_, eff) = st.on_key(key(KeyCode::Char('p')), &colors, false);
         assert!(eff.is_empty(), "{eff:?}");
+        // `t` and `d` are no longer top-level shortcuts (moved into the Options menu).
+        let (dirty_t, eff_t) = st.on_key(key(KeyCode::Char('t')), &colors, false);
+        let (dirty_d, eff_d) = st.on_key(key(KeyCode::Char('d')), &colors, false);
+        assert!(!dirty_t && eff_t.is_empty());
+        assert!(!dirty_d && eff_d.is_empty());
 
         let c = crate::config::Config {
             interval_ms: 2500,
@@ -646,9 +690,13 @@ mod controller_tests {
         assert_eq!(st.filter, "Ab");
         let (_, eff) = st.on_key(key(KeyCode::Esc), &[], false);
         assert!(eff.is_empty() && st.filter.is_empty());
-        // Segundo Esc no nível raiz não fecha o wintop (só `q` ou Ctrl+C saem).
+        // Second Esc at the clean root does nothing (never quits or opens a modal); F2 opens Options.
         let (dirty, eff) = st.on_key(key(KeyCode::Esc), &[], false);
-        assert!(!dirty && eff.is_empty());
+        assert!(!dirty && eff.is_empty() && st.modal == view::Modal::None);
+        let (dirty, eff) = st.on_key(key(KeyCode::F(2)), &[], false);
+        assert!(dirty && eff.is_empty() && matches!(st.modal, view::Modal::Options(_)));
+        let (dirty, eff) = st.on_key(key(KeyCode::Esc), &[], false);
+        assert!(dirty && eff.is_empty() && st.modal == view::Modal::None);
 
         // Caps Lock em atalhos: `+`, `-`, `T`, `P`, `Q`.
         let (_, eff) = st.on_key(key(KeyCode::Char('+')), &[], false);
@@ -870,7 +918,7 @@ mod controller_tests {
     }
 
     #[test]
-    fn tecla_t_sob_no_color_sai_do_modo_mono() {
+    fn options_menu_theme_under_no_color_exits_mono_and_saves_all_prefs() {
         let prev = theme::th();
         let mut st = view::State::new(1000);
         let init = theme::build_with_no_color("default", &[], true);
@@ -879,7 +927,10 @@ mod controller_tests {
         st.sync_config(&crate::config::Config::default(), &[], true);
         assert_eq!(st.theme_name, "mono");
 
-        let (dirty, eff) = st.on_key(key(KeyCode::Char('t')), &[], false);
+        // F2 opens Options on Interface -> Theme; Right changes theme and disables honor_no_color.
+        let (dirty, eff) = st.on_key(key(KeyCode::F(2)), &[], false);
+        assert!(dirty && eff.is_empty() && matches!(st.modal, view::Modal::Options(_)));
+        let (dirty, eff) = st.on_key(key(KeyCode::Right), &[], false);
         assert!(dirty);
         let next = theme::build_with_no_color(&st.theme_name, &[], false);
         theme::set(next);
@@ -1026,5 +1077,73 @@ mod controller_tests {
                 ..
             }] if targets.len() == 2
         ));
+    }
+
+    #[test]
+    fn options_menu_keyboard_mouse_and_effects() {
+        let mut st = view::State::new(1000);
+        st.theme_name = "default".into();
+        st.hits.options_btn = Some((100, 112));
+
+        // Clicking [F2 Options] on row 0 opens the modal; clicking again closes it.
+        let click_btn = MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: 105,
+            row: 0,
+            modifiers: KeyModifiers::NONE,
+        };
+        let (dirty, eff) = st.on_mouse(click_btn, &[]);
+        assert!(dirty && eff.is_empty() && matches!(st.modal, view::Modal::Options(_)));
+        let (dirty, eff) = st.on_mouse(click_btn, &[]);
+        assert!(dirty && eff.is_empty() && st.modal == view::Modal::None);
+
+        // Open via F2; navigate Interface: Language -> GraphSymbols -> NetworkUnit -> Mouse.
+        let _ = st.on_key(key(KeyCode::F(2)), &[], false);
+        let _ = st.on_key(key(KeyCode::Down), &[], false);
+        let (_, eff) = st.on_key(key(KeyCode::Right), &[], false);
+        assert_eq!(st.language, crate::i18n::Lang::PtBr);
+        assert!(eff.contains(&Effect::SetLanguage(crate::i18n::Lang::PtBr)));
+        assert!(eff.contains(&Effect::SaveConfig));
+
+        let _ = st.on_key(key(KeyCode::Down), &[], false);
+        let (_, eff) = st.on_key(key(KeyCode::Right), &[], false);
+        assert_eq!(st.graph_symbols, glyphs::Symbols::Braille);
+        assert!(eff.contains(&Effect::SetGraphSymbols(glyphs::Symbols::Braille)));
+
+        let _ = st.on_key(key(KeyCode::Down), &[], false);
+        let (_, eff) = st.on_key(key(KeyCode::Right), &[], false);
+        assert!(st.net_bytes && eff.contains(&Effect::SaveConfig));
+
+        let _ = st.on_key(key(KeyCode::Down), &[], false);
+        let (_, eff) = st.on_key(key(KeyCode::Enter), &[], false);
+        assert!(!st.mouse && eff.contains(&Effect::SetMouse(false)));
+
+        // Jump to section 2 (Overview) and cycle Storage Space (row 2).
+        let _ = st.on_key(key(KeyCode::Char('2')), &[], false);
+        let _ = st.on_key(key(KeyCode::Down), &[], false);
+        let _ = st.on_key(key(KeyCode::Down), &[], false);
+        let (_, eff) = st.on_key(key(KeyCode::Right), &[], false);
+        assert_eq!(st.fold_pool, Some(true));
+        assert!(eff.contains(&Effect::SaveConfig));
+
+        // Jump to section 4 (Alerts) and step frametime alert.
+        let _ = st.on_key(key(KeyCode::Char('4')), &[], false);
+        let (_, eff) = st.on_key(key(KeyCode::Left), &[], false);
+        assert!((st.frametime_alert_ms - 25.0).abs() < 1e-9);
+        assert!(eff.contains(&Effect::SaveConfig));
+
+        // Jump to section 5 (Updates and debug): toggle debug (row 1), activate Open config folder (row 2).
+        let _ = st.on_key(key(KeyCode::Char('5')), &[], false);
+        let _ = st.on_key(key(KeyCode::Down), &[], false);
+        let (_, eff) = st.on_key(key(KeyCode::Enter), &[], false);
+        assert!(st.debug && eff.contains(&Effect::SetDebug(true)));
+
+        let _ = st.on_key(key(KeyCode::Down), &[], false);
+        let (_, eff) = st.on_key(key(KeyCode::Enter), &[], false);
+        assert_eq!(eff, vec![Effect::OpenConfigFolder]);
+
+        // F2 closes the modal.
+        let (dirty, eff) = st.on_key(key(KeyCode::F(2)), &[], false);
+        assert!(dirty && eff.is_empty() && st.modal == view::Modal::None);
     }
 }

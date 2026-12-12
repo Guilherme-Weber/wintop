@@ -2,7 +2,7 @@
 source: src/ui/tests.rs
 expression: "render(&mut st, 160, 30)"
 ---
-"  1 Overview    2 Processes    3 GPU   [4 Sensors]                                                                                - 1000 ms +  │  up 0d 05:08:00"
+"  1 Overview    2 Processes    3 GPU   [4 Sensors]                                                               - 1000 ms +  │  up 0d 05:08:00  │  [F2 Options]"
 "╭ sensors ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── session min · max (r resets) ╮"
 "│Sensor                           Value         Min   Sensor                           Value         Min   Sensor                           Value         Min  │"
 "│CPU                                                  GPU 0 (cont.)                                        Disks                                               │"

@@ -27,6 +27,7 @@ mod game;
 mod gpu;
 pub(super) mod gpu_tab;
 mod net;
+mod options_modal;
 mod proc_modals;
 pub(super) mod procs_tab;
 pub(super) mod sensors_tab;
@@ -35,7 +36,7 @@ mod table;
 
 pub(super) use controller::Effect;
 use cpu::draw_cpu;
-use disks::{disk_notes, disk_order, draw_disks, pool_folded};
+use disks::{disk_notes, disk_order, draw_disks};
 use game::draw_game;
 pub(super) use gpu::vram_legend;
 use gpu::{
@@ -43,6 +44,8 @@ use gpu::{
     unified_vram_legend, vram_bar,
 };
 use net::draw_net;
+#[cfg(test)]
+pub use options_modal::{OptionsFocus, OptionsSection, OptionsUi};
 #[cfg(test)]
 pub use procs_tab::ProcSort;
 use state::MinMax;
@@ -464,22 +467,26 @@ pub fn draw(frame: &mut Frame<'_>, st: &mut State) {
         Tab::Gpu => gpu_tab::draw_gpu_tab(frame, body, st),
         Tab::Sensors => sensors_tab::draw_sensors(frame, body, st),
     }
-    let modal_hit = match &mut st.modal {
-        Modal::None | Modal::Filter => None,
-        Modal::Help { offset, max } => {
-            draw_help(frame, body, offset, max);
-            None
+    let modal_hit = if let Modal::Options(ui) = st.modal {
+        options_modal::draw_options(frame, body, st, &ui)
+    } else {
+        match &mut st.modal {
+            Modal::None | Modal::Filter | Modal::Options(_) => None,
+            Modal::Help { offset, max } => {
+                draw_help(frame, body, offset, max);
+                None
+            }
+            Modal::Update(u) => {
+                draw_update(frame, body, u);
+                None
+            }
+            Modal::ConfirmEnd { pid, name, .. } => {
+                draw_confirm_end(frame, body, *pid, name);
+                None
+            }
+            Modal::Affinity(ui) => proc_modals::draw_affinity(frame, body, ui),
+            Modal::Priority(ui) => proc_modals::draw_priority(frame, body, ui),
         }
-        Modal::Update(u) => {
-            draw_update(frame, body, u);
-            None
-        }
-        Modal::ConfirmEnd { pid, name, .. } => {
-            draw_confirm_end(frame, body, *pid, name);
-            None
-        }
-        Modal::Affinity(ui) => proc_modals::draw_affinity(frame, body, ui),
-        Modal::Priority(ui) => proc_modals::draw_priority(frame, body, ui),
     };
     st.hits.modal = modal_hit;
 }
@@ -583,10 +590,9 @@ const HELP: &[(&str, &str)] = &[
     ),
     ("r", "reset session min/max and the game history"),
     ("g", "next GPU, with more than one (Overview, GPU)"),
-    ("t", "next color theme"),
     (
-        "d",
-        "fold or expand the Storage Space members in the disk box",
+        "f2",
+        "open the options menu (theme, language, units, alerts...)",
     ),
     ("↑↓ j k", "select a row (PgUp/PgDn, Home/End)"),
     ("←→  i", "sort column / invert order (Processes, GPU)"),
@@ -849,6 +855,13 @@ fn draw_tabs(frame: &mut Frame<'_>, area: Rect, st: &mut State) {
         label(&format!("{} ms", st.interval_ms)),
         key(" +"),
     ]);
+    // Reserve space for `[F2 Options]` at the right edge of the tab bar so it stays visible and
+    // clickable ahead of optional uptime/clock.
+    let btn_text = format!("[F2 {}]", tr("Options"));
+    let btn_w = Span::raw(btn_text.as_str()).width();
+    let sep_w = bar_sep().width();
+    let btn_reserve = btn_w + sep_w;
+    let room_opt = room.saturating_sub(btn_reserve);
     // Bateria / AC (só em notebooks; em desktops `Ok(None)` não ocupa nada).
     match st.fast.as_ref().map(|f| &f.battery) {
         Some(Ok(Some(b))) => {
@@ -878,7 +891,7 @@ fn draw_tabs(frame: &mut Frame<'_>, area: Rect, st: &mut State) {
                 th().text
             };
             let extra = [bar_sep(), Span::styled(txt, Style::new().fg(color))];
-            if width(&right) + width(&extra) <= room {
+            if width(&right) + width(&extra) <= room_opt {
                 right.extend(extra);
             }
         }
@@ -904,15 +917,34 @@ fn draw_tabs(frame: &mut Frame<'_>, area: Rect, st: &mut State) {
                 s % 60
             )),
         ];
-        if width(&right) + width(&extra) <= room {
+        if width(&right) + width(&extra) <= room_opt {
             right.extend(extra);
         }
     }
     if !st.clock.is_empty() {
         let extra = [bar_sep(), text(st.clock.clone())];
-        if width(&right) + width(&extra) <= room {
+        if width(&right) + width(&extra) <= room_opt {
             right.extend(extra);
         }
+    }
+    let btn_active = matches!(st.modal, Modal::Options(_));
+    let btn_style = if btn_active {
+        Style::new()
+            .fg(th().title)
+            .add_modifier(Modifier::BOLD | Modifier::REVERSED)
+    } else {
+        Style::new().fg(th().accent).add_modifier(Modifier::BOLD)
+    };
+    if width(&right) + btn_reserve <= room {
+        right.push(bar_sep());
+        right.push(Span::styled(btn_text, btn_style));
+        let bx = rest.x + rest.width.saturating_sub(btn_w as u16);
+        st.hits.options_btn = Some((bx, bx + btn_w as u16));
+    } else if width(&right) + btn_w < usize::from(rest.width) {
+        right.push(Span::raw(" "));
+        right.push(Span::styled(btn_text, btn_style));
+        let bx = rest.x + rest.width.saturating_sub(btn_w as u16);
+        st.hits.options_btn = Some((bx, bx + btn_w as u16));
     }
     frame.render_widget(Paragraph::new(Line::from(right)).right_aligned(), rest);
 }
@@ -932,25 +964,13 @@ fn draw_footer(frame: &mut Frame<'_>, area: Rect, st: &State) {
     } else {
         vec![[key(" 1-4"), label(" tabs  ")]]
     };
-    // `d` só com Storage Space na tela, dizendo o que a tecla vai fazer agora.
-    let disks = st.fast.as_ref().and_then(|f| f.disks.as_ref().ok());
-    let pool = disks.is_some_and(|l| l.iter().any(|d| d.pool_member == Ok(true)));
-    let fold = if pool_folded(st, disks.map_or(0, Vec::len)) {
-        " expand pool  "
-    } else {
-        " fold pool  "
-    };
     let fps_lbl = if st.hide_game() {
         " show fps  "
     } else {
         " hide fps  "
     };
-    let mut overview: Vec<(&str, &str)> =
+    let overview: Vec<(&str, &str)> =
         vec![("r", " reset min/max  "), ("z", " zoom  "), ("f", fps_lbl)];
-    if pool {
-        overview.push(("d", fold));
-    }
-    overview.push(("t", " theme  "));
     let sensors_zoom = match st.sensors_view {
         SensorsView::Split => " graphs  ",
         SensorsView::GraphsOnly => " table  ",

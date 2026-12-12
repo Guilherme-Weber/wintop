@@ -8,6 +8,20 @@ Todas as mudanças relevantes do projeto. Formato baseado em
 
 ## [Não lançado]
 
+### Adicionado
+
+- Menu interativo de **Opções** (`F2` ou botão clicável `[F2 Opções]` na barra de abas) organizado
+  em cinco seções (*Interface*, *Geral*, *Processos*, *Alertas e eventos*, *Atualizações e
+  depuração*). As mudanças valem na hora e são salvas no `config.toml` (mantendo comentários,
+  `[rtss]` e `[colors]`), incluindo troca ao vivo de tema, idioma, símbolos dos gráficos, unidade
+  de rede, mouse, depuração, alerta de frametime, Storage Space e ação para abrir a pasta de
+  configuração no Explorer.
+
+### Alterado
+
+- Troca de tema (`t`) e recolhimento do Storage Space (`d`) saíram dos atalhos diretos e agora
+  ficam no menu de **Opções**.
+
 ### Corrigido
 
 - Aba **Processos** (`o` — abrir local do arquivo): roda fora da thread da interface para que

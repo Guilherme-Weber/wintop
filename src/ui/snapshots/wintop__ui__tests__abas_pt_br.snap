@@ -2,7 +2,7 @@
 source: src/ui/tests.rs
 expression: "format!(\"{p}\\n{g}\\n{s}\")"
 ---
-"  1 Geral   [2 Processos]   3 GPU    4 Sensores                                                               - 1000 ms +  │  up 0d 05:08:00"
+"  1 Geral   [2 Processos]   3 GPU    4 Sensores                                               - 1000 ms +  │  up 0d 05:08:00  │  [F2 Opções]"
 "╭ processos ────────────────────────────────────────────────────────────────────────────────────────────────────────────────── 6 processos ╮"
 "│    PID Nome                                                         CPU%▾    Memória   Confirm.  Threads  Handles     Leitura     Escrita│"
 "│   4242 deadlock.exe                                                  31,2     6,0 GB    11,9 GB        3      652           0           0│"
@@ -19,7 +19,7 @@ expression: "format!(\"{p}\\n{g}\\n{s}\")"
 "╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"
 " 1-4 abas  ↑↓ selecionar  ←→ ordenar  i inverter  / filtrar  e árvore  o local  ? ajuda  q sair     wintop v1.6.3 0,01% 25,0 MB  │  tudo OK "
 
-"  1 Geral    2 Processos   [3 GPU]   4 Sensores                                                                                   - 1000 ms +  │  up 0d 05:08:00"
+"  1 Geral    2 Processos   [3 GPU]   4 Sensores                                                                   - 1000 ms +  │  up 0d 05:08:00  │  [F2 Opções]"
 "╭ processos da gpu · NVIDIA GeForce RTX 5070 Ti ────────────────────────────────────────────────────────────────────────────────────────────────── 4 processos ╮"
 "│VRAM     ⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿ 11,0 GB / 15,9 GB (69%)│"
 "│         ■ app 2,0 GB  ■ compositor 859,0 MB  ■ navegador 638,0 MB  ■ sistema 105,0 MB  ■ kernel 4,0 MB  ■ livre 5,0 GB                                       │"
@@ -40,7 +40,7 @@ expression: "format!(\"{p}\\n{g}\\n{s}\")"
 "╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"
 " 1-4 abas  ↑↓ selecionar  ←→ ordenar  i inverter  / filtrar  enter runtimes  p pausar  ? ajuda  q sair                  wintop v1.6.3 0,01% 25,0 MB  │  tudo OK "
 
-"  1 Geral    2 Processos    3 GPU   [4 Sensores]                                                                                  - 1000 ms +  │  up 0d 05:08:00"
+"  1 Geral    2 Processos    3 GPU   [4 Sensores]                                                                  - 1000 ms +  │  up 0d 05:08:00  │  [F2 Opções]"
 "╭ sensores ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── sessão mín · máx (r zera) ╮"
 "│Sensor                           Valor         Mín   Sensor                           Valor         Mín   Sensor                           Valor         Mín  │"
 "│CPU                                                  GPU 0 (cont.)                                        Discos                                              │"

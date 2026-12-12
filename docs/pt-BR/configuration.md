@@ -111,8 +111,8 @@ A interface em pt-BR usa as mesmas teclas; só os textos mudam.
 | `1` – `4` ou `Tab` / `Shift+Tab` | Troca de aba: **Geral**, **Processos**, **GPU**, **Sensores** |
 | `+` / `-` | Diminui ou aumenta o intervalo de atualização em passos de 100 ms (gravado no `config.toml`) |
 | `p` ou `Espaço` | Pausa ou retoma a tela (a coleta continua em segundo plano) |
+| `F2` | Abre ou fecha o menu de **Opções** (também clicável em `[F2 Opções]` na barra de abas): tema, idioma, símbolos dos gráficos, unidade de rede, mouse, iniciar maximizado, intervalo de atualização, caixa de jogo, Storage Space, árvore de processos, alerta de frametime, checar atualizações, log de depuração e abrir pasta do config (gravado na hora no `config.toml`) |
 | `r` | Zera o mínimo/máximo da sessão, o histórico de temperaturas e o histórico de FPS/frametime do jogo |
-| `t` | Próximo tema de cores (gravado no `config.toml`) |
 | `g` | Próxima GPU, quando há mais de uma (abas **Geral** e **GPU**) |
 | `?` | Abre ou fecha a ajuda (rolável) |
 | `q` ou `Ctrl+C` | Sai do programa (`Esc` fecha janelas, filtro ou zoom, mas não sai na raiz) |
@@ -123,7 +123,6 @@ A interface em pt-BR usa as mesmas teclas; só os textos mudam.
 | --- | --- | --- |
 | Geral | `z` | Amplia uma caixa para a aba inteira; `z` passa para a próxima, `Esc` volta |
 | Geral | `f` | Esconde ou mostra a caixa do jogo (o espaço vai para CPU, GPU e discos; gravado no `config.toml`) |
-| Geral | `d` | Recolhe ou expande os membros do Storage Space (gravado no `config.toml`) |
 | Processos, GPU | `↑` / `↓`, `j` / `k`, `PgUp` / `PgDn`, `Home` / `End` | Move a seleção |
 | Processos, GPU | `←` / `→` | Troca a coluna de ordenação |
 | Processos, GPU | `i` | Inverte a ordem |
@@ -141,7 +140,7 @@ A interface em pt-BR usa as mesmas teclas; só os textos mudam.
 
 Com `mouse = true`:
 
-- Clique nas abas para trocar de aba.
+- Clique nas abas para trocar de aba, ou em `[F2 Opções]` para abrir e fechar o menu de opções (clique nas seções, nas linhas ou em `◀`/`▶` dentro do menu).
 - Clique numa linha para selecioná-la, ou num cabeçalho para ordenar e inverter.
 - A rodinha rola as listas e a aba **Sensores**.
 - Segure `Shift` ao arrastar para copiar texto do terminal.

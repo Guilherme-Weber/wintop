@@ -136,11 +136,12 @@ wintop --version        # Print version
 | `1`–`4` or `Tab` / `Shift+Tab` | Switch tabs: **Overview**, **Processes**, **GPU**, **Sensors** |
 | `+` / `-` | Adjust refresh interval (100 ms steps, persisted to `config.toml`) |
 | `p` or `Space` | Pause / resume screen updates |
-| `z` / `f` / `d` | Overview/Sensors: zoom a panel or temperature graphs / toggle game box / fold Storage Space members |
-| `r` / `t` / `g` | Reset session min/max & temp history / cycle color theme / switch active GPU |
+| `F2` | Open or close the interactive **Options** menu (also clickable via `[F2 Options]` in the tab bar; changes save to `config.toml`) |
+| `z` / `f` | Overview/Sensors: zoom a panel or temperature graphs / toggle game box |
+| `r` / `g` | Reset session min/max & temp history / switch active GPU |
 | `↑↓` `←→` `i` `/` | Processes & GPU tabs: select row, change sort column, invert order, filter by name or PID |
 | `e` / `a` / `n` / `o` / `Del` / `Enter` | Processes: tree view / CPU affinity grid / priority (process or tree) / open file location / end process; GPU: inspect runtimes on demand |
-| Mouse | Click tabs, rows, and sort headers; scroll lists (`Shift+drag` selects text) |
+| Mouse | Click tabs, `[F2 Options]`, rows, and sort headers; scroll lists (`Shift+drag` selects text) |
 | `?` / `q` or `Ctrl+C` | Open help overlay / quit |
 
 ## Configuration
@@ -152,7 +153,7 @@ interval_ms = 1000         # 100..10000 ms
 theme = "default"          # default, nord, gruvbox, dracula, mono (respects NO_COLOR)
 language = "en-US"         # en-US or pt-BR
 show_game = true           # Overview game box (key: f)
-fold_pool = "auto"         # Storage Space members: auto, fold, expand (key: d)
+fold_pool = "auto"         # Storage Space members: auto, fold, expand (F2 Options)
 graph_symbols = "auto"     # auto, braille, block
 check_updates = true       # Ed25519-verified GitHub Release check
 ```

@@ -5,23 +5,34 @@ use std::sync::Arc;
 
 use ratatui::layout::Rect;
 
-use super::disks::pool_folded;
 use super::gpu::busiest_engine;
 use super::gpu_tab::{self, GpuSort};
+use super::options_modal::{OptionsSection, OptionsUi};
 use super::procs_tab::{self, ProcSort};
 use super::table::{TableOps, TableState};
 use crate::collect::proc_ctl::{AffinityInfo, Priority, ProcTarget, subtree_targets};
+use crate::i18n::Lang;
 use crate::model::{Disk, DiskTemp, Fast, Fps, Gpu, GpuProc, GpuSlow, Metric, Proc, Slow, View};
+use crate::ui::glyphs::Symbols;
 
-/// Preferências que a interface muda e grava no `config.toml` (o resto do config só é lido).
-/// O laço de eventos compara antes e depois de cada tecla ou clique para gravar e avisar o motor.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// Preferences editable from the UI (Options menu and +/-) and persisted to `config.toml`.
+/// The controller compares before and after each key or click (`derive_effects`) to emit runtime
+/// effects and save.
+#[derive(Clone, Debug, PartialEq)]
 pub struct Prefs {
     pub interval_ms: u64,
     pub theme: String,
-    /// Recolhimento dos membros do Storage Space (`None` = automático).
+    /// Storage Space member folding (`None` = auto).
     pub fold_pool: Option<bool>,
     pub show_game: bool,
+    pub frametime_alert_ms: f64,
+    pub net_bytes: bool,
+    pub mouse: bool,
+    pub start_maximized: bool,
+    pub graph_symbols: Symbols,
+    pub language: Lang,
+    pub check_updates: bool,
+    pub debug: bool,
 }
 
 /// Leitura de temperatura/SMART da thread lenta, ligada ao disco da coleta rápida.
@@ -360,6 +371,8 @@ pub enum Modal {
     Affinity(AffinityUi),
     /// Balão de prioridade do processo (tecla `n` na aba Processos).
     Priority(PriorityUi),
+    /// Interactive Options menu (`F2` or `[F2 Options]`).
+    Options(OptionsUi),
     /// Pergunta de atualização (versão nova encontrada) ou atualização em andamento.
     Update(UpdateUi),
 }
@@ -587,12 +600,18 @@ pub struct State {
     pub modal: Modal,
     /// Mensagem curta de uma ação (fim de processo).
     pub toast: Option<Toast>,
-    /// Do config (valem na hora quando o arquivo muda).
+    /// Do config (valem na hora quando o arquivo muda ou pelo menu de opções).
     pub frametime_alert_ms: f64,
     pub net_bytes: bool,
+    pub mouse: bool,
+    pub start_maximized: bool,
+    pub graph_symbols: Symbols,
+    pub language: Lang,
+    pub check_updates: bool,
+    pub debug: bool,
     /// Taxa de atualização do monitor principal (teto do gráfico de FPS); vem de fora.
     pub refresh_hz: Option<u32>,
-    /// Tema atual (tecla `t`, gravado no config).
+    /// Tema atual (menu de opções, gravado no config).
     pub theme_name: String,
     /// Aviso da configuração (arquivo com erro, gravação recusada), no rodapé.
     pub notice: Option<String>,
@@ -605,6 +624,9 @@ impl State {
         Self {
             interval_ms,
             frametime_alert_ms: crate::config::DEFAULT_FRAMETIME_ALERT_MS,
+            mouse: true,
+            start_maximized: true,
+            check_updates: true,
             ..Default::default()
         }
     }
@@ -659,17 +681,6 @@ impl State {
         self.sensors = SensorScroll::default();
     }
 
-    /// Tecla `d`: inverte o recolhimento do pool que está na tela (no automático com mais de 12
-    /// discos ele já começa recolhido: um aperto expande).
-    pub fn toggle_fold_pool(&mut self) {
-        let total = self
-            .fast
-            .as_ref()
-            .and_then(|f| f.disks.as_ref().ok())
-            .map_or(0, Vec::len);
-        self.fold_pool = Some(!pool_folded(self, total));
-    }
-
     pub fn zoom(&self) -> Option<Zoom> {
         self.zoom
     }
@@ -711,22 +722,38 @@ impl State {
         }
     }
 
-    /// As preferências atuais (o que a interface muda e grava no `config.toml`).
+    /// Current preferences editable in the UI and saved to `config.toml`.
     pub fn prefs(&self) -> Prefs {
         Prefs {
             interval_ms: self.interval_ms,
             theme: self.theme_name.clone(),
             fold_pool: self.fold_pool,
             show_game: !self.hide_game,
+            frametime_alert_ms: self.frametime_alert_ms,
+            net_bytes: self.net_bytes,
+            mouse: self.mouse,
+            start_maximized: self.start_maximized,
+            graph_symbols: self.graph_symbols,
+            language: self.language,
+            check_updates: self.check_updates,
+            debug: self.debug,
         }
     }
 
-    /// Aplica preferências (partida e `config.toml` editado com o wintop aberto).
+    /// Applies preferences (startup and live `config.toml` reload).
     pub fn set_prefs(&mut self, p: Prefs) {
         self.interval_ms = p.interval_ms;
         self.theme_name = p.theme;
         self.fold_pool = p.fold_pool;
         self.set_hide_game(!p.show_game);
+        self.frametime_alert_ms = p.frametime_alert_ms;
+        self.net_bytes = p.net_bytes;
+        self.mouse = p.mouse;
+        self.start_maximized = p.start_maximized;
+        self.graph_symbols = p.graph_symbols;
+        self.language = p.language;
+        self.check_updates = p.check_updates;
+        self.debug = p.debug;
     }
 
     /// Posição da GPU exibida numa lista de `n` GPUs (a 1ª se a escolhida sumiu).
@@ -1345,13 +1372,24 @@ impl Zoom {
 pub struct Hits {
     /// Abas na barra do topo: (coluna inicial, coluna final exclusiva, aba).
     pub tabs: Vec<(u16, u16, Tab)>,
+    /// Clickable `[F2 Options]` button on row 0: `(start_col, end_col_exclusive)`.
+    pub options_btn: Option<(u16, u16)>,
     /// Lista da aba Processos ou GPU.
     pub list: Option<ListHit>,
-    /// Áreas clicáveis do balão ativo (afinidade ou prioridade).
+    /// Áreas clicáveis do balão ativo (afinidade, prioridade ou opções).
     pub modal: Option<ModalHit>,
 }
 
-/// Áreas clicáveis nos balões interativos da aba Processos.
+/// Clickable regions of a single row in the Options modal.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OptionItemHit {
+    pub row: Rect,
+    pub prev: Option<Rect>,
+    pub next: Option<Rect>,
+    pub idx: usize,
+}
+
+/// Áreas clicáveis nos balões interativos.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ModalHit {
     Affinity {
@@ -1363,6 +1401,10 @@ pub enum ModalHit {
         scope_single: Option<Rect>,
         scope_tree: Option<Rect>,
         rows: Vec<(Rect, usize)>,
+    },
+    Options {
+        sections: Vec<(Rect, OptionsSection)>,
+        items: Vec<OptionItemHit>,
     },
 }
 

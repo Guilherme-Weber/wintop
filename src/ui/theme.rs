@@ -311,10 +311,16 @@ pub fn build_with_no_color(name: &str, overrides: &[(String, String)], no_color:
     }
 }
 
-/// Próximo tema da lista (tecla `t`).
+/// Next color theme in the list.
 pub fn next(name: &str) -> &'static str {
     let i = ALL.iter().position(|t| t.name == name).unwrap_or(0);
     ALL[(i + 1) % ALL.len()].name
+}
+
+/// Previous color theme in the list.
+pub fn prev(name: &str) -> &'static str {
+    let i = ALL.iter().position(|t| t.name == name).unwrap_or(0);
+    ALL[(i + ALL.len() - 1) % ALL.len()].name
 }
 
 /// `#rrggbb` → cor.

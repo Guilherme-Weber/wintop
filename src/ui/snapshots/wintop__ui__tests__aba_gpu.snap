@@ -2,7 +2,7 @@
 source: src/ui/tests.rs
 expression: "render(&mut st, 160, 20)"
 ---
-"  1 Overview    2 Processes   [3 GPU]   4 Sensors                                                                                 - 1000 ms +  │  up 0d 05:08:00"
+"  1 Overview    2 Processes   [3 GPU]   4 Sensors                                                                - 1000 ms +  │  up 0d 05:08:00  │  [F2 Options]"
 "╭ gpu processes · NVIDIA GeForce RTX 5070 Ti ───────────────────────────────────────────────────────────────────────────────────────────────────── 4 processes ╮"
 "│VRAM   ⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿ 11.0 GB / 15.9 GB (69%)│"
 "│       ■ app 2.0 GB  ■ compositor 859.0 MB  ■ browser 638.0 MB  ■ system 105.0 MB  ■ kernel 4.0 MB  ■ free 5.0 GB                                             │"

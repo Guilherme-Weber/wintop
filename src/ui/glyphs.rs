@@ -64,6 +64,19 @@ pub fn set(g: Glyphs) {
     CURRENT.with(|c| c.set(g));
 }
 
+/// Resolves a `graph_symbols` preference at runtime (from the Options menu or config reload)
+/// without swapping the console font mid-session; `Auto` returns the startup auto-detected set.
+pub fn resolve_live(pref: Symbols, auto_default: Glyphs) -> Glyphs {
+    match pref {
+        Symbols::Auto => auto_default,
+        Symbols::Braille => Glyphs::Braille,
+        Symbols::Block => {
+            let face = console_face().map(|(_, f)| f);
+            block_for(face.as_deref())
+        }
+    }
+}
+
 /// Os símbolos de cada conjunto (o que a fonte precisa ter).
 const BRAILLE: &str = "\u{28FF}\u{2847}\u{2840}\u{28C0}\u{28E4}\u{28F6}\u{2809}";
 const EIGHTHS: &str = "▁▂▃▄▅▆▇█▔▀▌░";
