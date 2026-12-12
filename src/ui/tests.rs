@@ -737,6 +737,7 @@ fn proc(pid: u32, name: &str, cpu: f64, mem_mb: u64) -> crate::model::Proc {
         ctx_switches: Some(u64::from(pid) * 10_000),
         user,
         package: None,
+        connections: Some(pid % 12),
     }
 }
 
@@ -2865,6 +2866,34 @@ fn proc_detail_modal_renders_and_records_hitboxes() {
         let mut ui = view::ProcDetailUi::new(p, Some("explorer.exe".into()));
         ui.path =
             view::DetailPath::Ready(Ok(r"C:\Program Files\Mozilla Firefox\firefox.exe".into()));
+        ui.conns = view::DetailConns::Ready(Ok(vec![
+            crate::collect::proc_net::ProcConn {
+                proto: crate::collect::proc_net::ConnProto::Tcp4,
+                local_addr: std::net::IpAddr::V4(std::net::Ipv4Addr::new(192, 168, 1, 10)),
+                local_port: 54120,
+                remote_addr: Some(std::net::IpAddr::V4(std::net::Ipv4Addr::new(
+                    140, 82, 113, 4,
+                ))),
+                remote_port: 443,
+                state: Some("ESTABLISHED"),
+            },
+            crate::collect::proc_net::ProcConn {
+                proto: crate::collect::proc_net::ConnProto::Tcp4,
+                local_addr: std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED),
+                local_port: 8080,
+                remote_addr: None,
+                remote_port: 0,
+                state: Some("LISTEN"),
+            },
+            crate::collect::proc_net::ProcConn {
+                proto: crate::collect::proc_net::ConnProto::Udp4,
+                local_addr: std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED),
+                local_port: 5353,
+                remote_addr: None,
+                remote_port: 0,
+                state: None,
+            },
+        ]));
         ui.started_at = Some("2026-12-12 09:14".into());
         ui.elapsed_secs = Some(3 * 3600 + 12 * 60);
         ui.cpu_hist = std::collections::VecDeque::from([3.0, 6.0, 12.4, 9.0, 14.0]);
@@ -2890,6 +2919,12 @@ fn proc_detail_modal_renders_and_records_hitboxes() {
 
     let st_pt = make_detail();
     insta::assert_snapshot!("proc_detail_pt_br", pt_br(st_pt, 120, 30));
+
+    // Enabling proc_conns_col displays the sortable Conns column on Processes tab.
+    let mut st_conns = tab_state(view::Tab::Processes);
+    st_conns.proc_conns_col = true;
+    let out = render(&mut st_conns, 140, 16);
+    assert!(out.contains("Conns"), "missing Conns header:\n{out}");
 }
 
 #[test]

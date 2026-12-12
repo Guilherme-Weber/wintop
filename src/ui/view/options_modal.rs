@@ -111,6 +111,7 @@ impl OptionsSection {
                 OptionItem::ProcessTree,
                 OptionItem::UserColumn,
                 OptionItem::DiskColumn,
+                OptionItem::ConnsColumn,
             ],
             Self::Alerts => &[
                 OptionItem::FrametimeAlert,
@@ -160,6 +161,7 @@ pub enum OptionItem {
     ProcessTree,
     UserColumn,
     DiskColumn,
+    ConnsColumn,
     FrametimeAlert,
     CpuTempAlert,
     GpuTempAlert,
@@ -185,6 +187,7 @@ impl OptionItem {
             Self::ProcessTree => "Process tree",
             Self::UserColumn => "User column",
             Self::DiskColumn => "Disk column",
+            Self::ConnsColumn => "Connections column",
             Self::FrametimeAlert => "Frametime alert",
             Self::CpuTempAlert => "CPU temp alert",
             Self::GpuTempAlert => "GPU temp alert",
@@ -355,6 +358,9 @@ pub(super) fn apply_item(st: &mut State, item: OptionItem, dir: i8) -> bool {
         OptionItem::DiskColumn => {
             st.proc_disk_col = !st.proc_disk_col;
         }
+        OptionItem::ConnsColumn => {
+            st.proc_conns_col = !st.proc_conns_col;
+        }
         OptionItem::FrametimeAlert => {
             let step = if dir == 0 { 1 } else { dir };
             st.frametime_alert_ms = step_frametime_alert(st.frametime_alert_ms, step);
@@ -453,6 +459,10 @@ fn control_value(st: &State, item: OptionItem) -> ControlValue {
         OptionItem::DiskColumn => ControlValue::Toggle {
             on: st.proc_disk_col,
             note: Some(format!("({})", tr("real disk, not cache"))),
+        },
+        OptionItem::ConnsColumn => ControlValue::Toggle {
+            on: st.proc_conns_col,
+            note: Some(format!("({})", tr("TCP/UDP sockets"))),
         },
         OptionItem::FrametimeAlert => {
             let fps = (1000.0 / st.frametime_alert_ms.max(1.0)).round() as u32;

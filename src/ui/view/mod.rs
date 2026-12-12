@@ -51,7 +51,7 @@ use net::draw_net;
 #[cfg(test)]
 pub use options_modal::{OptionsFocus, OptionsSection, OptionsUi};
 #[cfg(test)]
-pub use proc_detail::{DetailCmd, DetailPath, ProcDetailUi};
+pub use proc_detail::{DetailCmd, DetailConns, DetailPath, ProcDetailUi};
 #[cfg(test)]
 pub use procs_tab::ProcSort;
 use state::MinMax;

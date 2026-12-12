@@ -563,6 +563,7 @@ impl ProcCollector {
     pub(super) fn read(&mut self) -> Metric<Vec<Proc>> {
         let raw = self.query_full().or_else(fail)?;
         let sys = system_time().or_else(fail)?;
+        let conns = super::proc_net::connection_counts();
         let now = Instant::now();
         let prev_sys = self.prev_sys.replace((sys, now));
         let mut next = HashMap::with_capacity(raw.len());
@@ -645,6 +646,7 @@ impl ProcCollector {
                 ctx_switches: r.ctx_switches,
                 user,
                 package: r.package,
+                connections: Some(conns.get(&r.pid).copied().unwrap_or(0)),
             });
         }
         self.prev = next;

@@ -393,6 +393,18 @@ const PT_BR: &[(&str, &str)] = &[
     ),
     ("User column", "Coluna Usuário"),
     ("Disk column", "Coluna Disco"),
+    ("Connections column", "Coluna Conexões"),
+    ("TCP/UDP sockets", "sockets TCP/UDP"),
+    ("Conns", "Conex."),
+    ("Network", "Rede"),
+    ("established", "estab."),
+    ("listen", "escutando"),
+    ("refresh", "atualizar"),
+    ("reading...", "lendo..."),
+    (
+        "socket table reader panicked",
+        "o leitor de conexões falhou",
+    ),
     ("real disk, not cache", "disco real, sem cache"),
     // Process detail modal.
     ("Process", "Processo"),

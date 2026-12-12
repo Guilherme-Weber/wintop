@@ -69,6 +69,11 @@ mod probe_tests;
 pub mod proc_ctl;
 #[expect(
     unsafe_code,
+    reason = "per-process TCP/UDP socket tables (GetExtendedTcpTable, GetExtendedUdpTable)"
+)]
+pub mod proc_net;
+#[expect(
+    unsafe_code,
     reason = "image path of a process by PID (NtQuerySystemInformation, QueryDosDeviceW)"
 )]
 pub mod proc_path;

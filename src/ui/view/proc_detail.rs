@@ -19,8 +19,9 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Clear, Paragraph};
 
 use super::state::ModalHit;
-use super::{boxed_subject, label, line, text};
+use super::{boxed_subject, label, label_raw, line, text};
 use crate::collect::proc_ctl::ProcTarget;
+use crate::collect::proc_net::ProcConn;
 use crate::fmt::{bytes, num};
 use crate::i18n::tr;
 use crate::model::{Metric, Missing, Proc};
@@ -48,6 +49,14 @@ pub enum DetailCmd {
     Ready(Metric<String>),
 }
 
+/// Async TCP/UDP socket table lookup state for the opened PID (`GetExtendedTcpTable`/`UdpTable`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum DetailConns {
+    #[default]
+    Loading,
+    Ready(Result<Vec<ProcConn>, String>),
+}
+
 /// Modal state for the Process Detail panel (`Enter` on Processes tab).
 #[derive(Clone, Debug, PartialEq)]
 pub struct ProcDetailUi {
@@ -57,6 +66,7 @@ pub struct ProcDetailUi {
     pub exited: bool,
     pub path: DetailPath,
     pub command: DetailCmd,
+    pub conns: DetailConns,
     /// Local start timestamp (`YYYY-MM-DD HH:MM`), formatted when the modal opens.
     pub started_at: Option<String>,
     /// Elapsed wall-clock seconds since process start (updated on each slow tick).
@@ -79,6 +89,7 @@ impl ProcDetailUi {
             exited: false,
             path: DetailPath::Loading,
             command: DetailCmd::Idle,
+            conns: DetailConns::Loading,
             started_at: None,
             elapsed_secs: None,
             cpu_hist,
@@ -206,10 +217,14 @@ pub(super) fn draw_proc_detail(
         return None;
     }
     let has_pkg = ui.snap.package.is_some();
+    let conn_detail_rows: u16 = match &ui.conns {
+        DetailConns::Ready(Ok(list)) if !list.is_empty() => list.len().min(4) as u16,
+        _ => 0,
+    };
     let w = area.width.saturating_sub(4).clamp(44, 98);
     // Rows: Path, Command, User/Session/Parent, Started/Priority, [Package], CPU, Memory, Disk,
-    // mini-graphs (2 rows), blank, footer.
-    let desired_inner_h: u16 = 11 + u16::from(has_pkg);
+    // Network summary + up to 4 endpoints, mini-graphs (2 rows), blank, footer.
+    let desired_inner_h: u16 = 12 + u16::from(has_pkg) + conn_detail_rows;
     let h = (desired_inner_h + 2).min(area.height).max(11);
     let r = area.centered(Constraint::Length(w), Constraint::Length(h));
 
@@ -233,7 +248,7 @@ pub(super) fn draw_proc_detail(
     }
 
     let lbl_w = [
-        "Path", "Command", "User", "Started", "Package", "CPU", "Memory", "Disk",
+        "Path", "Command", "User", "Started", "Package", "CPU", "Memory", "Disk", "Network",
     ]
     .iter()
     .map(|k| Span::raw(tr(k).into_owned()).width())
@@ -487,8 +502,114 @@ pub(super) fn draw_proc_detail(
         y += 1;
     }
 
-    // 8. Mini-graphs (CPU % and RAM)
+    // 8. Network connections (TCP/UDP via GetExtendedTcpTable/UdpTable, zero handles)
     let footer_y = inner.bottom().saturating_sub(1);
+    if y < footer_y {
+        let mut spans = vec![row_label("Network", lbl_w)];
+        match &ui.conns {
+            DetailConns::Loading => {
+                spans.push(Span::styled(
+                    tr("reading...").into_owned(),
+                    Style::new().fg(th().neutral),
+                ));
+            }
+            DetailConns::Ready(Err(e)) => {
+                spans.push(Span::styled(
+                    truncate_cells(&printable(&tr(e)), val_max),
+                    Style::new().fg(th().fail),
+                ));
+            }
+            DetailConns::Ready(Ok(list)) if list.is_empty() => {
+                spans.push(Span::styled(
+                    tr("none").into_owned(),
+                    Style::new().fg(th().neutral),
+                ));
+            }
+            DetailConns::Ready(Ok(list)) => {
+                let tcp = list.iter().filter(|c| c.proto.is_tcp()).count();
+                let est = list
+                    .iter()
+                    .filter(|c| c.state == Some("ESTABLISHED"))
+                    .count();
+                let listen = list.iter().filter(|c| c.state == Some("LISTEN")).count();
+                let udp = list.len().saturating_sub(tcp);
+                let mut parts = Vec::new();
+                if tcp > 0 {
+                    let mut sub = Vec::new();
+                    if est > 0 {
+                        sub.push(format!("{est} {}", tr("established")));
+                    }
+                    if listen > 0 {
+                        sub.push(format!("{listen} {}", tr("listen")));
+                    }
+                    if sub.is_empty() {
+                        parts.push(format!("{tcp} TCP"));
+                    } else {
+                        parts.push(format!("{tcp} TCP ({})", sub.join(", ")));
+                    }
+                }
+                if udp > 0 {
+                    parts.push(format!("{udp} UDP"));
+                }
+                spans.push(text(truncate_cells(&parts.join(" · "), val_max)));
+            }
+        }
+        line(frame, spans, inner.x, y, inner.width, inner);
+        y += 1;
+
+        if let DetailConns::Ready(Ok(list)) = &ui.conns
+            && !list.is_empty()
+        {
+            // Leave at least 2 rows for mini-graphs when terminal height allows.
+            let max_rows = footer_y
+                .saturating_sub(y)
+                .saturating_sub(2)
+                .min(conn_detail_rows) as usize;
+            let show = if list.len() > max_rows && max_rows > 1 {
+                max_rows - 1
+            } else {
+                list.len().min(max_rows)
+            };
+            let indent = " ".repeat(prefix_w);
+            for conn in list.iter().take(show) {
+                if y >= footer_y {
+                    break;
+                }
+                let local = ProcConn::fmt_addr(conn.local_addr, conn.local_port);
+                let desc = match (conn.remote_addr, conn.state) {
+                    (Some(ra), Some(st)) => {
+                        format!(
+                            "{:<4}  {local} → {}  {st}",
+                            conn.proto.label(),
+                            ProcConn::fmt_addr(ra, conn.remote_port)
+                        )
+                    }
+                    (None, Some(st)) => format!("{:<4}  {local}  {st}", conn.proto.label()),
+                    _ => format!("{:<4}  {local}", conn.proto.label()),
+                };
+                let spans = vec![
+                    Span::raw(indent.clone()),
+                    label_raw(truncate_cells(&desc, val_max)),
+                ];
+                line(frame, spans, inner.x, y, inner.width, inner);
+                y += 1;
+            }
+            if list.len() > show && max_rows > 0 && y < footer_y {
+                let rem = list.len() - show;
+                let spans = vec![
+                    Span::raw(indent),
+                    Span::styled(
+                        format!("+{rem} {}", tr("more")),
+                        Style::new().fg(th().neutral),
+                    ),
+                ];
+                line(frame, spans, inner.x, y, inner.width, inner);
+                y += 1;
+            }
+        }
+    }
+
+    // 9. Mini-graphs (CPU % and RAM)
     if y + 1 < footer_y {
         let graph_h = (footer_y.saturating_sub(y)).min(2);
         let graph_area = Rect::new(inner.x + 1, y, inner.width.saturating_sub(2), graph_h);
@@ -563,6 +684,8 @@ pub(super) fn draw_proc_detail(
             label(" affinity   "),
             key_span("n"),
             label(" priority   "),
+            key_span("r"),
+            label(" refresh   "),
             key_span("esc"),
             label(" close"),
         ];

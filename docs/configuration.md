@@ -33,6 +33,7 @@ Debug logs (when `debug = true`) are written as `wintop-debug.log` in the same d
 | `debug` | bool | `false` | `true`, `false` | Writes all collector errors (including transient/tolerated ones) to `wintop-debug.log`. |
 | `proc_user_col` | bool | `true` | `true`, `false` | Shows or hides the `User` column on the **Processes** tab. Toggled live in `F2` Options. |
 | `proc_disk_col` | bool | `true` | `true`, `false` | Shows or hides the real `Disk` column (separate from logical `I/O`) on the **Processes** tab. Toggled live in `F2` Options. |
+| `proc_conns_col` | bool | `false` | `true`, `false` | Shows or hides the optional `Conns` column (per-process TCP/UDP socket count via `GetExtendedTcpTable`/`GetExtendedUdpTable`, zero process handles) on the **Processes** tab. Toggled live in `F2` Options. |
 | `graph_window` | string | `"auto"` | `"auto"`, `"1m"`, `"5m"`, `"15m"` | Time window shown by **Overview** graphs (`auto` = 1 sample per sub-column; fixed windows use peak-preserving max-pooling and a 5 s coarse ring for short refresh intervals). Cycled live with `w` or in `F2` Options. |
 | `cpu_temp_alert_c` | integer | `90` | `0` (off) or `50` to `115` | CPU temperature threshold (°C) for **Events** tab alerts (with 2 °C hysteresis). Changed live in `F2` Options. |
 | `gpu_temp_alert_c` | integer | `85` | `0` (off) or `50` to `115` | GPU temperature threshold (°C) for **Events** tab alerts (with 2 °C hysteresis). Changed live in `F2` Options. |
@@ -57,6 +58,7 @@ check_updates = true
 debug = false
 proc_user_col = true
 proc_disk_col = true
+proc_conns_col = false
 graph_window = "auto"
 cpu_temp_alert_c = 90
 gpu_temp_alert_c = 85
@@ -121,7 +123,7 @@ Any individual color token can be overridden under `[colors]` using `"#rrggbb"` 
 | `1` – `5` or `Tab` / `Shift+Tab` | Switch tabs: **Overview**, **Processes**, **GPU**, **Sensors**, **Events** |
 | `+` / `-` | Decrease or increase refresh interval in 100 ms steps (saved to `config.toml`) |
 | `p` or `Space` | Pause or resume screen updates (collectors keep running in the background) |
-| `F2` | Open or close the **Options** menu (also clickable via `[F2 Options]` in the tab bar): theme, language, graph symbols, network unit, mouse, start maximized, refresh interval, graph window, game box, Storage Space folding, process tree, `User` and `Disk` process columns, frametime and event alert thresholds, update checks, debug log, and open config folder (changes save immediately to `config.toml`) |
+| `F2` | Open or close the **Options** menu (also clickable via `[F2 Options]` in the tab bar): theme, language, graph symbols, network unit, mouse, start maximized, refresh interval, graph window, game box, Storage Space folding, process tree, `User`, `Disk`, and `Conns` process columns, frametime and event alert thresholds, update checks, debug log, and open config folder (changes save immediately to `config.toml`) |
 | `r` | Reset session min/max values, the temperature history and the game FPS/frametime history |
 | `g` | Switch active GPU when more than one GPU is present (**Overview** and **GPU** tabs) |
 | `?` | Open or close the scrollable help overlay |
@@ -138,7 +140,7 @@ Any individual color token can be overridden under `[colors]` using `"#rrggbb"` 
 | Processes, GPU | `←` / `→` | Change sort column |
 | Processes, GPU | `i` | Invert sort direction |
 | Processes, GPU | `/` then type (`Esc` clears) | Filter rows by process name or PID (supports bracketed paste) |
-| Processes | `Enter` | Open the live **Process detail** modal (executable path, on-demand command line via `c` skipped on active games/RTSS-hooked apps, user, session, parent, start time, priority, threads, handles, CPU/user/kernel times, context switches, peak/virtual memory, hard faults, real disk vs logical I/O, and live CPU/RAM mini-graphs) |
+| Processes | `Enter` | Open the live **Process detail** modal (executable path, on-demand command line via `c` skipped on active games/RTSS-hooked apps, user, session, parent, start time, priority, threads, handles, CPU/user/kernel times, context switches, peak/virtual memory, hard faults, real disk vs logical I/O, per-process TCP/UDP connections with `r` to refresh, and live CPU/RAM mini-graphs) |
 | Processes | `e` | Toggle parent/child process tree view |
 | Processes | `o` | Opens the folder of the selected process's executable in Explorer, with the file selected (the path comes from the kernel by PID; the process is not opened) |
 | Processes | `Del` | Terminate selected process after confirmation modal |
