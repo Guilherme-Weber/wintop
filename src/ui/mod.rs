@@ -201,7 +201,7 @@ fn handle_store_event(
 struct LoopRuntime<'a> {
     engine: &'a Engine,
     cfg: &'a mut crate::config::Store,
-    jobs_tx: &'a Sender<RuntimeResult>,
+    jobs_tx: &'a Sender<BgJob>,
     updates: Option<&'a UpdateCtx>,
     applying: &'a mut Option<crate::update::ApplyHandle>,
     no_color: bool,
@@ -294,11 +294,25 @@ impl LoopRuntime<'_> {
                 }
             }
             Effect::OpenLocation(target) => {
-                let (msg, err) = match crate::collect::proc_path::open_location(&target) {
-                    Ok(_) => (format!("location opened: {}", target.name), false),
-                    Err(e) => (e, true),
-                };
-                st.show_toast(msg, err, Instant::now());
+                let tx = self.jobs_tx.clone();
+                // Short on-demand thread: `Path::exists()` and Explorer spawn must not block the UI
+                // loop if the executable lives on a sleeping HDD or slow removable drive.
+                let spawned = std::thread::Builder::new()
+                    .name("open-location".into())
+                    .spawn(move || {
+                        let (text, err) =
+                            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                crate::collect::proc_path::open_location(&target)
+                            })) {
+                                Ok(Ok(_)) => (format!("location opened: {}", target.name), false),
+                                Ok(Err(e)) => (e, true),
+                                Err(_) => ("location opener panicked".into(), true),
+                            };
+                        let _ = tx.send(BgJob::Toast { text, err });
+                    });
+                if let Err(e) = spawned {
+                    st.show_toast(format!("Explorer: {e}"), true, Instant::now());
+                }
             }
             Effect::ApplyPriority { targets, priority } => {
                 let outcome = crate::collect::proc_ctl::apply_priority(&targets, priority);
@@ -320,7 +334,7 @@ impl LoopRuntime<'_> {
                                 job.run()
                             }))
                             .unwrap_or_else(|_| crate::model::fail("module reader panicked"));
-                            let _ = tx.send((job.pid, job.name, r));
+                            let _ = tx.send(BgJob::Runtimes(job.pid, job.name, r));
                         });
                 if let Err(e) = spawned {
                     st.finish_runtimes(pid, name, crate::model::fail(e.to_string()));
@@ -352,7 +366,7 @@ fn event_loop(
     crate::i18n::set(cfg.config().language);
     // Config editado com o wintop aberto: a data do arquivo é conferida a cada 2 s.
     let mut cfg_checked = Instant::now();
-    let (jobs_tx, jobs_rx) = std::sync::mpsc::channel::<RuntimeResult>();
+    let (jobs_tx, jobs_rx) = std::sync::mpsc::channel::<BgJob>();
     let mut seen = Seen::default();
     let mut dirty = true;
     let mut last_second = (u16::MAX, 0, 0);
@@ -387,8 +401,11 @@ fn event_loop(
         }
         // Cada redesenho também acorda o terminal (que conta no orçamento de CPU): as fontes
         // fora de fase esperam o próximo tick da coleta rápida quando a tela não depende delas.
-        while let Ok((pid, name, r)) = jobs_rx.try_recv() {
-            st.finish_runtimes(pid, name, r);
+        while let Ok(job) = jobs_rx.try_recv() {
+            match job {
+                BgJob::Runtimes(pid, name, r) => st.finish_runtimes(pid, name, r),
+                BgJob::Toast { text, err } => st.show_toast(text, err, Instant::now()),
+            }
             dirty = true;
         }
         if cfg_checked.elapsed() >= CONFIG_CHECK {
@@ -503,8 +520,11 @@ fn tick_clock(st: &mut view::State, last_second: &mut (u16, u16, u16)) -> bool {
     st.interval_ms > 1000
 }
 
-/// Resultado de uma leitura de runtimes: (PID, nome, runtimes).
-type RuntimeResult = (u32, String, crate::model::Metric<Vec<&'static str>>);
+/// Result of a short background job spawned by the UI loop (on-demand runtimes, file location).
+enum BgJob {
+    Runtimes(u32, String, crate::model::Metric<Vec<&'static str>>),
+    Toast { text: String, err: bool },
+}
 
 /// Hora local (hora, minuto, segundo) para a barra de abas.
 fn clock() -> (u16, u16, u16) {

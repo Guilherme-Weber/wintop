@@ -224,6 +224,17 @@ const SUFFIXES: &[(&str, &str)] = &[
     (" speed", " velocidade"),
     ("[d] fold pool", "[d] recolher pool"),
     ("[d] expand pool", "[d] expandir pool"),
+    (
+        " has no executable file on a drive",
+        " não tem executável em uma unidade",
+    ),
+    (" has no executable file", " não tem arquivo executável"),
+    (" already exited", " já foi encerrado"),
+    (": unexpected path", ": caminho inesperado"),
+    (
+        ": the executable file no longer exists",
+        ": o arquivo executável não existe mais",
+    ),
 ];
 
 /// Português do Brasil. Rótulos curtos alinhados em colunas (3D, encode, VRAM, temp, util,
@@ -679,6 +690,11 @@ const PT_BR: &[(&str, &str)] = &[
         "o processo mudou: selecione de novo",
     ),
     ("module reader panicked", "o leitor de módulos falhou"),
+    ("location opener panicked", "a abertura do local falhou"),
+    (
+        "Windows folder not found",
+        "pasta do Windows não encontrada",
+    ),
     (
         "skipped: 3D app hooked by RTSS (anticheat safety)",
         "pulado: app 3D com o hook do RTSS (segurança do anticheat)",
@@ -959,6 +975,26 @@ mod ",
         assert_eq!(Lang::from_code("pt-BR"), Some(Lang::PtBr));
         assert_eq!(Lang::from_code("en-US").map(Lang::code), Some("en-US"));
         assert_eq!(Lang::from_code("pt"), None);
+    }
+
+    #[test]
+    fn proc_path_errors_translate_in_pt_br() {
+        set(Lang::PtBr);
+        for msg in [
+            "location opened: app.exe",
+            "System has no executable file",
+            "process changed: select it again",
+            "app.exe (PID 42) already exited",
+            "app.exe has no executable file on a drive",
+            "app.exe: unexpected path",
+            "app.exe: the executable file no longer exists",
+            "Windows folder not found",
+            "location opener panicked",
+        ] {
+            let translated = tr(msg);
+            assert_ne!(translated, msg, "missing pt-BR translation for {msg:?}");
+        }
+        set(Lang::EnUs);
     }
 }
 

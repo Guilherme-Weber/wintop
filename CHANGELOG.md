@@ -8,6 +8,13 @@ All notable changes to this project. The format is based on
 
 ## [Unreleased]
 
+### Fixed
+
+- **Processes** tab (`o` — open file location): runs off the UI thread so checking a path on a
+  sleeping HDD or slow drive cannot stall the interface; shows the friendly "already exited" toast
+  when the process exits right before the query; translates all `o` error toasts in `pt-BR`; and
+  handles redirected `\Device\Mup\;...` network-drive paths.
+
 ## [1.6.3] - 2026-12-12
 
 ### Added
