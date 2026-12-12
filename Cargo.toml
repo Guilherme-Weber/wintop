@@ -1,6 +1,6 @@
 [package]
 name = "wintop"
-version = "1.6.2"
+version = "1.6.3"
 description = "Terminal system monitor for Windows: CPU, GPU, VRAM, disks, network and FPS"
 license = "MIT"
 repository = "https://github.com/Guilherme-Weber/wintop"

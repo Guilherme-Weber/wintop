@@ -134,15 +134,16 @@ cargo test --release -- --ignored --test-threads=1 --nocapture carga_conhecida m
 
 ## Automated test and fuzz coverage
 
-Counts verified at v1.6.2:
+Counts verified at v1.6.3:
 
-- **Library tests (`cargo test --lib -- --list`):** 320 total (294 active unit/snapshot/fuzz tests + 26 `#[ignore]`: 25 hardware and live integration tests and the documentation screenshot generator).
+- **Library tests (`cargo test --lib -- --list`):** 338 total (311 active unit/snapshot/fuzz/property tests + 27 `#[ignore]`: 26 hardware and live integration tests and the documentation screenshot generator).
 - **Zero-allocation checks (`src/alloc_count.rs`):** a counting global allocator in the test build asserts that PDH array reads, braille graph rendering, `pt-BR` translation lookups, and RTSS game selection allocate nothing on the hot path, and that the footer failure scan allocates only per device, never per metric.
 - **Architecture lints (`clippy.toml`):** `disallowed-methods` blocks localized PDH counters, Shared Memory mapping outside `shm`, `LoadLibrary*`, raw registry reads, `OpenProcess`, `ReadProcessMemory`, and `CreateToolhelp32Snapshot`; each allowed call site carries `#[expect(..., reason)]`.
 - **Example parser tests (`cargo test --examples --locked -- --list`):** 15 active unit tests.
-- **Zero-dependency fuzzer (`src/fuzz.rs`):** 18 `fuzz_*` targets covering `config.toml`, hex colors, Windows path checks, PDH instance strings, RTSS Shared Memory v2 layouts and the frametime pipe, 1%/0.1% low calculations, ETW TraceLogging payloads, SMART buffers, SMBIOS Type 17 tables, pagefile lists, process lists, unified CPU topology and affinity pins, disk layouts and activity, VRAM breakdowns, signed update ZIP structures, and updater version ordering.
+- **Zero-dependency fuzzer (`src/fuzz.rs`):** 19 `fuzz_*` targets covering `config.toml`, hex colors, Windows path checks, NT-to-DOS process image paths, PDH instance strings, RTSS Shared Memory v2 layouts and the frametime pipe, 1%/0.1% low calculations, ETW TraceLogging payloads, SMART buffers, SMBIOS Type 17 tables, pagefile lists, process lists, unified CPU topology and affinity pins, disk layouts and activity, VRAM breakdowns, signed update ZIP structures, and updater version ordering.
   - Default test suite and CI run: 20,000 iterations per target.
-  - Long fuzz run (`[profile.fuzz]`, release optimization with `overflow-checks = true` and `debug-assertions = true`): 2,000,000 iterations per target (all 18) completed in ~46 s with zero panics or invariant violations.
+  - Long fuzz run (`[profile.fuzz]`, release optimization with `overflow-checks = true` and `debug-assertions = true`): 2,000,000 iterations per target (all 19) completed in ~58 s with zero panics or invariant violations.
+  - Weekly Miri run (`miri.yml`, pinned nightly): the same targets and a direct test of `win::u64_bytes` under Miri, 100 iterations per target, checking every read for out-of-bounds access, misalignment, uninitialized bytes and aliasing.
 
 Reproduce the long fuzz campaign:
 

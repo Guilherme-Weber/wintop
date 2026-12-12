@@ -8,6 +8,8 @@ Todas as mudanças relevantes do projeto. Formato baseado em
 
 ## [Não lançado]
 
+## [1.6.3] - 2026-12-12
+
 ### Adicionado
 
 - Aba **Processos**: `o` abre no Explorer a pasta do executável do processo selecionado, com o
