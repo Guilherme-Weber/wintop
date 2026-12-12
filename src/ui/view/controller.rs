@@ -159,6 +159,7 @@ impl State {
             debug: c.debug,
             proc_user_col: c.proc_user_col,
             proc_disk_col: c.proc_disk_col,
+            graph_window: c.graph_window,
         });
         self.notice = warnings.first().cloned();
     }
@@ -531,6 +532,9 @@ impl State {
             }
             KeyCode::Char('f') if self.tab == Tab::Overview => {
                 self.toggle_game();
+            }
+            KeyCode::Char('w') if self.tab == Tab::Overview => {
+                self.cycle_graph_window();
             }
             KeyCode::Char('?') => {
                 self.modal = Modal::Help { offset: 0, max: 0 };

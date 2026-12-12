@@ -12,7 +12,7 @@ use super::{
     TEMP_BAR_W, aligned_bar_text_w, bar_line, bar_sep, boxed, boxed_subject, brief, col_w,
     draw_bar_row, draw_temp_bar, empty_box, faded, label, line, metric, metric_styled, minmax,
     missing, put, section_divider_right, sep, temp_colored, text, usage_color, v_divider,
-    with_failure, wrap,
+    with_failure, with_window_label, wrap,
 };
 use crate::fmt::{bytes, num};
 use crate::i18n::tr;
@@ -62,11 +62,12 @@ pub(super) fn draw_cpu(frame: &mut Frame<'_>, area: Rect, st: &State) -> Option<
         Ok(t) => format!("{} cores · {} threads", t.cores, t.logical),
         Err(_) => format!("{per_len} threads"),
     };
+    let right_label = with_window_label(st, &crate::i18n::tr(&right));
     let block = with_failure(
         boxed_subject(
             "cpu",
             c.name.as_ref().ok().map(String::as_str),
-            &crate::i18n::tr(&right),
+            &right_label,
         ),
         c.name.as_ref().err(),
     );
@@ -273,12 +274,20 @@ pub(super) fn draw_cpu(frame: &mut Frame<'_>, area: Rect, st: &State) -> Option<
         total.y + graph_top,
         total.width.saturating_sub(1),
         total.height.saturating_sub(graph_top),
-    );
+    )
+    .intersection(total);
+    let slots = usize::from(g.width) * 2;
+    let cpu_pts = st
+        .cpu
+        .window_samples(st.graph_window, st.interval_ms, slots);
+    let kern_pts = st
+        .cpu_kernel
+        .window_samples(st.graph_window, st.interval_ms, slots);
     frame.render_widget(
-        Graph::new(st.cpu.values(), GraphColor::Height)
-            .with_under(st.cpu_kernel.values())
+        Graph::new(&cpu_pts, GraphColor::Height)
+            .with_under(&kern_pts)
             .with_baseline(th().dim),
-        g.intersection(total),
+        g,
     );
 
     match &c.per_logical {
@@ -289,6 +298,7 @@ pub(super) fn draw_cpu(frame: &mut Frame<'_>, area: Rect, st: &State) -> Option<
             &st.cores_kernel,
             per,
             c.freq_per_logical.as_deref().ok(),
+            (st.graph_window, st.interval_ms),
         ),
         Err(e) => {
             put(
@@ -312,6 +322,7 @@ fn draw_core_grid(
     kernel: &[Series],
     per: &[f64],
     freq: Option<&[f64]>,
+    win: (crate::config::GraphWindow, u64),
 ) -> Option<u16> {
     // Clock de cada lógico ao lado do uso ("C0  90% 4.05 GHz"), se couber.
     let ghz = |i: usize| freq.and_then(|f| f.get(i)).map(|mhz| num(mhz / 1000.0, 2));
@@ -415,12 +426,16 @@ fn draw_core_grid(
                 cell.y + graph_top,
                 cell.width,
                 cell.height.saturating_sub(graph_top),
-            );
-            let mut graph = Graph::new(s.values(), GraphColor::Height).with_baseline(th().dim);
-            if let Some(k) = kernel.get(i) {
-                graph = graph.with_under(k.values());
+            )
+            .intersection(cell);
+            let slots = usize::from(g.width) * 2;
+            let pts = s.window_samples(win.0, win.1, slots);
+            let k_pts = kernel.get(i).map(|k| k.window_samples(win.0, win.1, slots));
+            let mut graph = Graph::new(&pts, GraphColor::Height).with_baseline(th().dim);
+            if let Some(ref kp) = k_pts {
+                graph = graph.with_under(kp);
             }
-            frame.render_widget(graph, g.intersection(cell));
+            frame.render_widget(graph, g);
         }
     }
     Some(narrowest)

@@ -264,6 +264,7 @@ impl LoopRuntime<'_> {
                 c.debug = p.debug;
                 c.proc_user_col = p.proc_user_col;
                 c.proc_disk_col = p.proc_disk_col;
+                c.graph_window = p.graph_window;
                 if let Some(ev) = self.cfg.save(&c) {
                     handle_store_event(ev, self.cfg, st);
                 }
@@ -1190,8 +1191,12 @@ mod controller_tests {
         let (_, eff) = st.on_key(key(KeyCode::Enter), &[], false);
         assert!(!st.mouse && eff.contains(&Effect::SetMouse(false)));
 
-        // Jump to section 2 (Overview) and cycle Storage Space (row 2).
+        // Jump to section 2 (Overview) and cycle Graph window (row 1) + Storage Space (row 3).
         let _ = st.on_key(key(KeyCode::Char('2')), &[], false);
+        let _ = st.on_key(key(KeyCode::Down), &[], false);
+        let (_, eff) = st.on_key(key(KeyCode::Right), &[], false);
+        assert_eq!(st.graph_window, crate::config::GraphWindow::Min1);
+        assert!(eff.contains(&Effect::SaveConfig));
         let _ = st.on_key(key(KeyCode::Down), &[], false);
         let _ = st.on_key(key(KeyCode::Down), &[], false);
         let (_, eff) = st.on_key(key(KeyCode::Right), &[], false);

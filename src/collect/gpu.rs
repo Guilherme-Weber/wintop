@@ -17,10 +17,14 @@ use nvml_wrapper::enum_wrappers::device::{
     Clock, PcieUtilCounter, TemperatureSensor, TemperatureThreshold,
 };
 use nvml_wrapper::error::NvmlError;
+use windows::Win32::Foundation::{FreeLibrary, HMODULE};
 use windows::Win32::Graphics::Dxgi::{
     CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIDevice, IDXGIFactory1,
 };
-use windows::core::Interface;
+use windows::Win32::System::LibraryLoader::{
+    GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
+};
+use windows::core::{Interface, PCSTR, PCWSTR};
 
 use std::collections::HashMap;
 use std::time::Instant;
@@ -305,6 +309,90 @@ fn throttle_names(r: ThrottleReasons) -> Vec<&'static str> {
 /// só `nvmlInit`/`nvmlShutdown`, sem corrida entre as threads no início e no fim.
 pub type SharedNvml = std::sync::Arc<Result<Nvml, String>>;
 
+#[repr(C)]
+struct NvmlMarginTemperatureV1 {
+    version: u32,
+    margin_temperature: i32,
+}
+
+const NVML_MARGIN_TEMP_V1: u32 =
+    (std::mem::size_of::<NvmlMarginTemperatureV1>() as u32) | (1 << 24);
+const NVML_SUCCESS: u32 = 0;
+const NVML_ERROR_NOT_SUPPORTED: u32 = 3;
+
+type NvmlMarginFn =
+    unsafe extern "C" fn(*mut std::ffi::c_void, *mut NvmlMarginTemperatureV1) -> u32;
+
+/// Optional handle to `System32\nvml.dll` resolving `nvmlDeviceGetMarginTemperature`,
+/// which `nvml-wrapper` 0.13 does not expose on `Device`.
+struct NvmlMargin {
+    module: HMODULE,
+    func: NvmlMarginFn,
+}
+
+// SAFETY: `HMODULE` and function pointers in a loaded DLL remain valid across threads until
+// `FreeLibrary` in `Drop`; `GpuCollector` owns the handle exclusively.
+unsafe impl Send for NvmlMargin {}
+
+impl NvmlMargin {
+    fn open() -> Option<Self> {
+        let path = win::system_dir()?.join("nvml.dll");
+        let wide = win::wide(&path.to_string_lossy());
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "official NVIDIA NVML DLL loaded from System32 by absolute path"
+        )]
+        // SAFETY: NUL-terminated absolute path in System32 with search restricted to System32.
+        let module =
+            unsafe { LoadLibraryExW(PCWSTR(wide.as_ptr()), None, LOAD_LIBRARY_SEARCH_SYSTEM32) }
+                .ok()?;
+        // SAFETY: `module` is a live HMODULE from `LoadLibraryExW` and symbol name is static NUL-terminated.
+        let Some(sym) = (unsafe {
+            GetProcAddress(
+                module,
+                PCSTR(c"nvmlDeviceGetMarginTemperature".as_ptr().cast()),
+            )
+        }) else {
+            // SAFETY: releasing the module handle just acquired above.
+            unsafe {
+                let _ = FreeLibrary(module);
+            }
+            return None;
+        };
+        // SAFETY: `nvmlDeviceGetMarginTemperature` has ABI
+        // `extern "C" fn(nvmlDevice_t, *mut nvmlMarginTemperature_v1_t) -> nvmlReturn_t`.
+        let func: NvmlMarginFn = unsafe { std::mem::transmute(sym) };
+        Some(Self { module, func })
+    }
+
+    fn read(&self, d: &Device<'_>) -> Metric<i32> {
+        let mut info = NvmlMarginTemperatureV1 {
+            version: NVML_MARGIN_TEMP_V1,
+            margin_temperature: 0,
+        };
+        // SAFETY: `d` is a live NVML device from the same `nvml.dll`; `info.version` matches v1 layout.
+        let rc = unsafe { (self.func)(d.handle().cast(), &mut info) };
+        decode_nvml_margin(rc, info.margin_temperature)
+    }
+}
+
+impl Drop for NvmlMargin {
+    fn drop(&mut self) {
+        // SAFETY: `self.module` was loaded via `LoadLibraryExW` and no references outlive `self`.
+        unsafe {
+            let _ = FreeLibrary(self.module);
+        }
+    }
+}
+
+fn decode_nvml_margin(rc: u32, margin: i32) -> Metric<i32> {
+    match rc {
+        NVML_SUCCESS => Ok(margin),
+        NVML_ERROR_NOT_SUPPORTED => neutral("not supported by NVML"),
+        other => fail(format!("NVML margin temp error ({other})")),
+    }
+}
+
 /// NVML carregado de System32 por caminho absoluto.
 pub fn init_nvml() -> Result<Nvml, String> {
     let lib = win::system_dir()
@@ -491,6 +579,7 @@ fn init_amd_if_present() -> Option<AmdBackend> {
 
 pub struct GpuCollector {
     nvml: SharedNvml,
+    nvml_margin: Option<NvmlMargin>,
     amd: Option<AmdBackend>,
     inv: GpuInventory,
     query: Query,
@@ -509,8 +598,10 @@ impl GpuCollector {
         let shared = query.add(r"\GPU Adapter Memory(*)\Shared Usage");
         let amd = init_amd_if_present();
         let inv = GpuInventory::new(nvml.as_ref(), amd.as_ref());
+        let nvml_margin = nvml.is_ok().then(NvmlMargin::open).flatten();
         let mut c = Self {
             nvml,
+            nvml_margin,
             amd,
             inv,
             query,
@@ -578,7 +669,7 @@ impl GpuCollector {
                 let shared_total = s.adapter.as_ref().map_or(0, |a| a.1);
                 let used_vram = vram(&dedicated);
                 let mut g = match (&s.source, self.nvml.as_ref(), self.amd.as_ref()) {
-                    (Source::Nvml(i), Ok(n), _) => read_device(n, *i),
+                    (Source::Nvml(i), Ok(n), _) => read_device(n, *i, self.nvml_margin.as_ref()),
                     (Source::Nvml(i), Err(e), _) => failed_gpu(*i, e.clone()),
                     (Source::Amd(h), _, Some(amd)) => {
                         let mut g = amd.read(*h);
@@ -690,7 +781,7 @@ fn dxgi_gpu(why: &Missing, used: &Metric<AdapterUse>) -> Gpu {
 }
 
 /// Leituras do NVML de uma GPU (os campos fixos e a VRAM do PDH são preenchidos por quem chama).
-fn read_device(nvml: &Nvml, index: u32) -> Gpu {
+fn read_device(nvml: &Nvml, index: u32, margin: Option<&NvmlMargin>) -> Gpu {
     let d = match nvml.device_by_index(index) {
         Ok(d) => d,
         Err(e) => return failed_gpu(index, format!("NVML device_by_index: {e}")),
@@ -701,6 +792,7 @@ fn read_device(nvml: &Nvml, index: u32) -> Gpu {
         Ok((nv(d.clock_info(c))?, d.max_clock_info(c).unwrap_or(0)))
     };
     let util = nv(d.utilization_rates());
+    let temp_margin = margin.map_or_else(|| neutral("not supported by NVML"), |m| m.read(&d));
     Gpu {
         index,
         no_nvml: None,
@@ -715,6 +807,7 @@ fn read_device(nvml: &Nvml, index: u32) -> Gpu {
         physical: nv(d.memory_info()).map(|m| [m.used, m.free, m.reserved, m.total]),
         temp: nv(d.temperature(TemperatureSensor::Gpu)),
         temp_slowdown: nv(d.temperature_threshold(TemperatureThreshold::Slowdown)),
+        temp_margin,
         clock_graphics: clock(Clock::Graphics),
         clock_sm: clock(Clock::SM),
         clock_mem: clock(Clock::Memory),
@@ -769,6 +862,7 @@ fn missing_gpu(index: u32, m: &Missing) -> Gpu {
         physical: Err(m.clone()),
         temp: Err(m.clone()),
         temp_slowdown: Err(m.clone()),
+        temp_margin: Err(m.clone()),
         clock_graphics: Err(m.clone()),
         clock_sm: Err(m.clone()),
         clock_mem: Err(m.clone()),
@@ -981,9 +1075,12 @@ mod tests {
                 b.dedicated.clone().expect("VRAM"),
             );
             println!(
-                "{i:2}: uso NVML {:?} / engines {:?} · enc {:?}/{:?} · dec {:?}/{:?} · VRAM {} / {} MB · total {} / {} MB",
+                "{i:2}: uso NVML {:?} / engines {:?} · temp {:?} (slowdown {:?}, margin {:?}) · enc {:?}/{:?} · dec {:?}/{:?} · VRAM {} / {} MB · total {} / {} MB",
                 a.usage,
                 b.usage,
+                a.temp,
+                a.temp_slowdown,
+                a.temp_margin,
                 a.encoder,
                 b.encoder,
                 a.decoder,
@@ -1093,5 +1190,17 @@ mod tests {
         let r = ThrottleReasons::GPU_IDLE | ThrottleReasons::SW_POWER_CAP;
         assert_eq!(throttle_names(r), vec!["idle", "power cap"]);
         assert!(throttle_names(ThrottleReasons::NONE).is_empty());
+    }
+
+    #[test]
+    fn nvml_margin_version_and_decoding() {
+        assert_eq!(NVML_MARGIN_TEMP_V1, 0x0100_0008);
+        assert_eq!(decode_nvml_margin(NVML_SUCCESS, 34), Ok(34));
+        assert_eq!(decode_nvml_margin(NVML_SUCCESS, -2), Ok(-2));
+        assert!(matches!(
+            decode_nvml_margin(NVML_ERROR_NOT_SUPPORTED, 0),
+            Err(Missing::Neutral(_))
+        ));
+        assert!(matches!(decode_nvml_margin(99, 0), Err(Missing::Fail(_))));
     }
 }

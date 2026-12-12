@@ -52,6 +52,7 @@ pub(in crate::ui) enum SensorId {
 pub(in crate::ui) enum GpuSensor {
     Temperature,
     Slowdown,
+    ThermalMargin,
     Power,
     PowerLimit,
     ClockGraphics,
@@ -323,6 +324,16 @@ fn gpu(st: &State, g: &crate::model::Gpu, out: Out<'_>) {
         u(&g.temp_slowdown),
         ("°C", 0, None),
     );
+    if !matches!(g.temp_margin, Err(Missing::Neutral(_))) {
+        sensor(
+            out,
+            id(GpuSensor::ThermalMargin),
+            &grp,
+            &n("Thermal margin"),
+            g.temp_margin.clone().map(f64::from),
+            ("°C", 0, None),
+        );
+    }
     let power_name = if g.power_is_apu {
         "Power (APU pkg)"
     } else {

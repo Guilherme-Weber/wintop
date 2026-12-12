@@ -10,8 +10,8 @@ use ratatui::widgets::Paragraph;
 use super::state::State;
 use super::table;
 use super::{
-    boxed, compact_bytes, empty_box, faded, failed_span, label, label_raw, line, metric,
-    metric_styled, put, temp_color, wrap,
+    boxed_subject, compact_bytes, empty_box, faded, failed_span, label, label_raw, line, metric,
+    metric_styled, put, temp_color, with_window_label, wrap,
 };
 use crate::fmt::num;
 use crate::i18n::tr;
@@ -178,7 +178,8 @@ pub(super) fn draw_disks(
     };
     let members = all.iter().filter(|d| d.pool_member == Ok(true)).count();
     let folded = pool_folded(st, all.len());
-    let block = boxed("disks", "S=sys P=page");
+    let right_label = with_window_label(st, &tr("S=sys P=page"));
+    let block = boxed_subject("disks", None, &right_label);
     let inner = block.inner(area);
     frame.render_widget(block, area);
     // Atividade (5), resposta (8), leitura e escrita (10 cada) e temperatura (1 ou 2 + "! failed").
@@ -410,9 +411,12 @@ pub(super) fn draw_disks(
         if spark_w > 0
             && let Some(s) = st.disks.get(&d.number)
         {
+            let rect = Rect::new(inner.x + name_w + left_w, y, spark_w, 1).intersection(inner);
+            let pts =
+                s.window_samples(st.graph_window, st.interval_ms, usize::from(rect.width) * 2);
             frame.render_widget(
-                Graph::new(s.values(), GraphColor::Value).with_baseline(th().dim),
-                Rect::new(inner.x + name_w + left_w, y, spark_w, 1).intersection(inner),
+                Graph::new(&pts, GraphColor::Value).with_baseline(th().dim),
+                rect,
             );
         }
         // A causa não cabe na coluna: vai inteira para as notas embaixo da tabela.

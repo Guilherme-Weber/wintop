@@ -83,6 +83,7 @@ impl OptionsSection {
             ],
             Self::Overview => &[
                 OptionItem::RefreshInterval,
+                OptionItem::GraphWindow,
                 OptionItem::GameBox,
                 OptionItem::StorageSpace,
             ],
@@ -128,6 +129,7 @@ pub enum OptionItem {
     Mouse,
     StartMaximized,
     RefreshInterval,
+    GraphWindow,
     GameBox,
     StorageSpace,
     ProcessTree,
@@ -149,6 +151,7 @@ impl OptionItem {
             Self::Mouse => "Mouse",
             Self::StartMaximized => "Start maximized",
             Self::RefreshInterval => "Refresh interval",
+            Self::GraphWindow => "Graph window",
             Self::GameBox => "Game box",
             Self::StorageSpace => "Storage Space",
             Self::ProcessTree => "Process tree",
@@ -169,6 +172,7 @@ impl OptionItem {
                 | Self::GraphSymbols
                 | Self::NetworkUnit
                 | Self::RefreshInterval
+                | Self::GraphWindow
                 | Self::StorageSpace
                 | Self::FrametimeAlert
         )
@@ -289,6 +293,13 @@ pub(super) fn apply_item(st: &mut State, item: OptionItem, dir: i8) -> bool {
             };
             st.interval_ms = clamp_interval(next);
         }
+        OptionItem::GraphWindow => {
+            st.graph_window = if dir < 0 {
+                st.graph_window.prev()
+            } else {
+                st.graph_window.next()
+            };
+        }
         OptionItem::GameBox => {
             st.toggle_game();
         }
@@ -365,6 +376,10 @@ fn control_value(st: &State, item: OptionItem) -> ControlValue {
         OptionItem::RefreshInterval => ControlValue::Cycle {
             val: format!("{} ms", st.interval_ms),
             note: Some(format!("({})", tr("+ / - keys"))),
+        },
+        OptionItem::GraphWindow => ControlValue::Cycle {
+            val: tr(st.graph_window.label()).into_owned(),
+            note: Some(format!("({})", tr("w on Overview"))),
         },
         OptionItem::GameBox => ControlValue::Toggle {
             on: !st.hide_game(),

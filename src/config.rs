@@ -73,6 +73,74 @@ impl FoldPool {
     }
 }
 
+/// Time window shown by Overview graphs (`auto` = 1 sample per sub-column, classic behavior).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GraphWindow {
+    #[default]
+    Auto,
+    Min1,
+    Min5,
+    Min15,
+}
+
+impl GraphWindow {
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Min1 => "1m",
+            Self::Min5 => "5m",
+            Self::Min15 => "15m",
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Min1 => "1 min",
+            Self::Min5 => "5 min",
+            Self::Min15 => "15 min",
+        }
+    }
+
+    /// Window length in seconds (`None` in `Auto` mode).
+    pub const fn secs(self) -> Option<u64> {
+        match self {
+            Self::Auto => None,
+            Self::Min1 => Some(60),
+            Self::Min5 => Some(300),
+            Self::Min15 => Some(900),
+        }
+    }
+
+    pub const fn next(self) -> Self {
+        match self {
+            Self::Auto => Self::Min1,
+            Self::Min1 => Self::Min5,
+            Self::Min5 => Self::Min15,
+            Self::Min15 => Self::Auto,
+        }
+    }
+
+    pub const fn prev(self) -> Self {
+        match self {
+            Self::Auto => Self::Min15,
+            Self::Min1 => Self::Auto,
+            Self::Min5 => Self::Min1,
+            Self::Min15 => Self::Min5,
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "auto" => Some(Self::Auto),
+            "1m" | "1 min" | "1min" => Some(Self::Min1),
+            "5m" | "5 min" | "5min" => Some(Self::Min5),
+            "15m" | "15 min" | "15min" => Some(Self::Min15),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Config {
     pub interval_ms: u64,
@@ -105,6 +173,8 @@ pub struct Config {
     pub proc_user_col: bool,
     /// Show the real `Disk` column on the Processes tab (class 148 `DiskCounters`).
     pub proc_disk_col: bool,
+    /// Time window for Overview graphs (`auto`, `1m`, `5m`, `15m`).
+    pub graph_window: GraphWindow,
 }
 
 /// Faixa aceita do limite de alerta do frametime (ms).
@@ -133,6 +203,7 @@ impl Default for Config {
             debug: false,
             proc_user_col: true,
             proc_disk_col: true,
+            graph_window: GraphWindow::Auto,
         }
     }
 }
@@ -202,6 +273,9 @@ fn template(c: &Config) -> String {
          proc_user_col = {}\n\
          proc_disk_col = {}\n\
          \n\
+         # Overview graph time window: \"auto\" (panel width), \"1m\", \"5m\", or \"15m\". Key: w.\n\
+         graph_window = \"{}\"\n\
+         \n\
          [rtss]\n\
          # Apps hooked by RTSS that are never treated as the game (lowercase executable names).\n\
          ignored = [\n{}]\n\
@@ -227,6 +301,7 @@ fn template(c: &Config) -> String {
         c.debug,
         c.proc_user_col,
         c.proc_disk_col,
+        c.graph_window.name(),
         ignored.concat()
     )
 }
@@ -536,6 +611,12 @@ fn from_doc(doc: &DocumentMut, warn: &mut Vec<String>) -> Config {
             None => warn.push("config: proc_disk_col must be true or false".into()),
         }
     }
+    if let Some(v) = doc.get("graph_window") {
+        match v.as_str().and_then(GraphWindow::parse) {
+            Some(w) => c.graph_window = w,
+            None => warn.push("config: graph_window must be auto, 1m, 5m or 15m".into()),
+        }
+    }
     if let Some(v) = doc.get("mouse") {
         match v.as_bool() {
             Some(b) => c.mouse = b,
@@ -605,6 +686,7 @@ fn update_doc(doc: &mut DocumentMut, c: &Config) {
     doc["debug"] = value(c.debug);
     doc["proc_user_col"] = value(c.proc_user_col);
     doc["proc_disk_col"] = value(c.proc_disk_col);
+    doc["graph_window"] = value(c.graph_window.name());
     // A lista do RTSS só entra se a tabela não existe (um `rtss` que não é tabela fica como
     // o usuário deixou: indexar nele derrubaria o programa).
     if doc.get("rtss").is_none() {
@@ -971,6 +1053,7 @@ mod tests {
                     back.debug,
                     back.proc_user_col,
                     back.proc_disk_col,
+                    back.graph_window,
                 ),
                 (
                     c.graph_symbols,
@@ -979,6 +1062,7 @@ mod tests {
                     c.debug,
                     c.proc_user_col,
                     c.proc_disk_col,
+                    c.graph_window,
                 )
             );
         });
@@ -1258,5 +1342,26 @@ mod tests_1_1 {
             ..Config::default()
         };
         assert_eq!(read(&template(&c)), (false, 0));
+    }
+
+    #[test]
+    fn graph_window_no_config() {
+        let read = |s: &str| {
+            let doc: DocumentMut = s.parse().expect("toml");
+            let mut warn = Vec::new();
+            (from_doc(&doc, &mut warn).graph_window, warn.len())
+        };
+        assert_eq!(read(""), (GraphWindow::Auto, 0));
+        assert_eq!(read("graph_window = \"auto\"\n"), (GraphWindow::Auto, 0));
+        assert_eq!(read("graph_window = \"1m\"\n"), (GraphWindow::Min1, 0));
+        assert_eq!(read("graph_window = \"5 min\"\n"), (GraphWindow::Min5, 0));
+        assert_eq!(read("graph_window = \"15m\"\n"), (GraphWindow::Min15, 0));
+        assert_eq!(read("graph_window = \"30m\"\n"), (GraphWindow::Auto, 1));
+        assert_eq!(read("graph_window = 5\n"), (GraphWindow::Auto, 1));
+        let c = Config {
+            graph_window: GraphWindow::Min5,
+            ..Config::default()
+        };
+        assert_eq!(read(&template(&c)), (GraphWindow::Min5, 0));
     }
 }

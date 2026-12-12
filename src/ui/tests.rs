@@ -88,6 +88,7 @@ fn gpu() -> Gpu {
         physical: Ok([11 * GB, 4 * GB, 308 * MB, 16_303 * MB]),
         temp: Ok(45),
         temp_slowdown: Ok(90),
+        temp_margin: Ok(43),
         clock_graphics: clock(2767),
         clock_sm: clock(2767),
         clock_mem: Ok((14_001, 14_001)),
@@ -1270,6 +1271,7 @@ fn injections() -> Vec<(&'static str, Inject)> {
         ("gpu.driver", gpu(|g, t| g.driver = f(t))),
         ("gpu.vbios", gpu(|g, t| g.vbios = f(t))),
         ("gpu.temp_slowdown", gpu(|g, t| g.temp_slowdown = f(t))),
+        ("gpu.temp_margin", gpu(|g, t| g.temp_margin = f(t))),
         ("gpu.encoder", gpu(|g, t| g.encoder = f(t))),
         ("gpu.decoder", gpu(|g, t| g.decoder = f(t))),
         ("gpu.other_engine", gpu(|g, t| g.other_engine = f(t))),
@@ -1834,6 +1836,7 @@ fn amd_gpu() -> Gpu {
     g.physical = Err(why.clone());
     g.temp = Err(why.clone());
     g.temp_slowdown = Err(why.clone());
+    g.temp_margin = Err(why.clone());
     g.clock_graphics = Err(why.clone());
     g.clock_sm = Err(why.clone());
     g.clock_mem = Err(why.clone());
@@ -2123,6 +2126,7 @@ fn pt_br_sem_texto_esquecido() {
                     physical: neutral("not reported by AMD driver"),
                     temp: Ok(73),
                     temp_slowdown: neutral("not reported by AMD driver"),
+                    temp_margin: neutral("not reported by AMD driver"),
                     clock_graphics: Ok((200, 0)),
                     clock_sm: neutral("not applicable (AMD)"),
                     clock_mem: Ok((2400, 0)),
@@ -2863,6 +2867,40 @@ fn proc_detail_modal_renders_and_records_hitboxes() {
 
     let st_pt = make_detail();
     insta::assert_snapshot!("proc_detail_pt_br", pt_br(st_pt, 120, 30));
+}
+
+#[test]
+fn graph_window_cycle_and_thermal_margin_render() {
+    use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    let mut st = tab_state(view::Tab::Overview);
+    assert_eq!(st.graph_window, crate::config::GraphWindow::Auto);
+    let key_w = KeyEvent::new(KeyCode::Char('w'), KeyModifiers::NONE);
+
+    // Cycle Auto -> 1m -> 5m -> 15m -> Auto, each emitting SaveConfig.
+    let (_, eff) = st.on_key(key_w, &[], false);
+    assert_eq!(st.graph_window, crate::config::GraphWindow::Min1);
+    assert!(eff.contains(&view::Effect::SaveConfig));
+
+    let (_, eff) = st.on_key(key_w, &[], false);
+    assert_eq!(st.graph_window, crate::config::GraphWindow::Min5);
+    assert!(eff.contains(&view::Effect::SaveConfig));
+
+    let out = render(&mut st, 140, 36);
+    assert!(out.contains("5 min"), "missing 5 min window badge:\n{out}");
+    assert!(
+        out.contains("(margin 43 °C)"),
+        "missing NVIDIA thermal margin:\n{out}"
+    );
+
+    let out_pt = pt_br(st, 140, 36);
+    assert!(
+        out_pt.contains("5 min"),
+        "missing 5 min window badge in pt-BR:\n{out_pt}"
+    );
+    assert!(
+        out_pt.contains("(margem 43 °C)"),
+        "missing pt-BR thermal margin:\n{out_pt}"
+    );
 }
 
 /// As duas threads refazem as listas cada uma no seu tempo: a junção é sempre pelo `index` da

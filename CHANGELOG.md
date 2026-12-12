@@ -10,6 +10,15 @@ All notable changes to this project. The format is based on
 
 ### Added
 
+- **Overview** graph time window (`w` on Overview or `F2` Options -> Overview, persisted as
+  `graph_window` in `config.toml`): switch live between `auto` (panel width), `1 min`, `5 min`,
+  and `15 min` with peak-preserving max-pooling and a secondary 5 s coarse ring buffer so 5 min
+  and 15 min windows still work at 100 ms refresh intervals. Active fixed windows display a subtle
+  label (`1 min`, `5 min`, `15 min`) in panel borders.
+- **GPU** (NVIDIA): reads thermal margin to throttle via `nvmlDeviceGetMarginTemperature`
+  (loaded from `System32\nvml.dll`), shown as `(margin X °C)` in the Overview GPU box, tracked
+  with session min/max under **Thermal margin** on the **Sensors** tab, and emitted as
+  `gpu.N.temp_margin` in `--check --json` (neutral when unsupported by the driver or vendor).
 - **Processes** tab: upgraded collection to `NtQuerySystemInformation(SystemFullProcessInformation)`
   (class 148, zero process handles, automatic fallback to class 5 when non-elevated), adding
   sortable `User` and real `Disk` columns (toggleable in `F2` Options -> Processes and saved as
