@@ -34,7 +34,8 @@ All notable changes to this project. The format is based on
   and `15 min` with peak-preserving max-pooling and a secondary 5 s coarse ring buffer so 5 min
   and 15 min windows still work at 100 ms refresh intervals. Active fixed windows display a subtle
   label (`1 min`, `5 min`, `15 min`) in panel borders.
-- **GPU** (NVIDIA): reads thermal margin to throttle via `nvmlDeviceGetMarginTemperature`
+- **GPU** (NVIDIA): reads the thermal margin to the maximum operating temperature (the
+  `nvidia-smi` T.Limit; throttling starts 2 °C past it) via `nvmlDeviceGetMarginTemperature`
   (loaded from `System32\nvml.dll`), shown as `(margin X °C)` in the Overview GPU box, tracked
   with session min/max under **Thermal margin** on the **Sensors** tab, and emitted as
   `gpu.N.temp_margin` in `--check --json` (neutral when unsupported by the driver or vendor).

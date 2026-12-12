@@ -270,8 +270,9 @@ pub struct Gpu {
     pub physical: Metric<[u64; 4]>,
     pub temp: Metric<u32>,
     pub temp_slowdown: Metric<u32>,
-    /// Thermal margin to slowdown throttle in °C (`nvmlDeviceGetMarginTemperature` on NVIDIA;
-    /// neutral when unsupported by the driver/vendor).
+    /// Thermal margin in °C to the GPU maximum operating temperature (`nvmlDeviceGetMarginTemperature`
+    /// on NVIDIA, the `nvidia-smi` T.Limit; slowdown starts 2 °C past it; neutral when
+    /// unsupported by the driver/vendor).
     pub temp_margin: Metric<i32>,
     /// Clocks em MHz: atual e máximo.
     pub clock_graphics: Metric<(u32, u32)>,

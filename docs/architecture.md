@@ -7,30 +7,32 @@
 ```mermaid
 flowchart LR
     subgraph Engine["Collection Engine (src/engine.rs)"]
-        Fast["Fast thread (1 s default, 100 ms–10 s)\nCPU, PawnIO, RAM, Disk I/O, Net, NVML, GPU engines"]
-        Slow["Slow thread (>= 2 s)\nNVML PCIe, Disk temps/SMART, Processes*, GPU Procs*"]
-        Rtss["RTSS / ETW thread (250 ms game / 1 s idle)\nETW DXGI + Reflex PCL, RTSS Pipe, RTSS SHM v2"]
+        Fast["Fast thread (1 s default, 100 ms–10 s)\nCPU, PawnIO, RAM, Disk I/O, Net, NVML (incl. thermal margin), GPU engines"]
+        Slow["Slow thread (>= 2 s)\nNVML PCIe, Disk temps/SMART, Processes*, Socket tables*, GPU Procs*"]
+        Rtss["RTSS / ETW thread (250 ms game / 1 s idle)\nETW DXGI Present_Start/Stop + Reflex PCL, RTSS Pipe, RTSS SHM v2"]
     end
 
     Shared["Arc snapshots + sequence numbers\n(Mutex + Condvar)"]
-    UI["Main UI thread (src/ui/)\nratatui renderer + event loop"]
+    UI["Main UI thread (src/ui/)\nratatui renderer + event loop\nEvents log, graph rings"]
     Config["Async config saver\n(toml_edit + userfile)"]
 
     Fast --> Shared
     Slow --> Shared
     Rtss --> Shared
     Shared --> UI
-    UI -->|"+/-, tab, filter, rtss_ignored"| Engine
-    UI -->|"Settings changes"| Config
+    UI -->|"+/-, View (tab, Conns column), rtss_ignored"| Engine
+    UI -->|"F2 Options and key changes"| Config
 ```
 
-*\*Processes (`SystemProcessInformation`) and per-process GPU engine counters run on the slow thread only when the **Processes** or **GPU** tab is active. Switching to one of those tabs sends an immediate wake signal (`kick`) so the first view populates without waiting for the next slow tick.*
+*\*Processes (`SystemFullProcessInformation`, class 148, falling back to `SystemProcessInformation` when not elevated) and per-process GPU engine counters run on the slow thread only when the **Processes** or **GPU** tab is active. The socket tables behind the optional `Conns` column (`GetExtendedTcpTable` / `GetExtendedUdpTable`) are read only while that column is on screen. The UI sends what is visible as `View { procs, gpu, conns }`; when one of them turns on, the engine sends an immediate wake signal (`kick`) so the view populates without waiting for the next slow tick.*
 
 ### Key design choices
 
 - **Isolated collectors:** every collector call runs inside `std::panic::catch_unwind` (with `panic = "unwind"` in `[profile.release]`). A panic in one collector turns that metric red with the failure reason instead of crashing the interface.
 - **Zero-copy snapshot publishing:** threads publish immutable `Arc<Fast>`, `Arc<Slow>`, and `Arc<Fps>` snapshots paired with monotonic sequence numbers. The UI thread only pulls what changed.
 - **One metric catalogue:** `src/catalog.rs` walks every snapshot once, declaring each metric with a stable key (`memory.standby`, `disk.3.free`), a label, and a lazy formatter. `--check`, `--check --json`, the debug log, and the footer failure count all consume that walk, so a metric added there cannot be missing from any of them. Terms are defined in [`GLOSSARY.md`](../GLOSSARY.md).
+- **Derived views stay on the UI thread:** the **Events** tab (`src/ui/view/events_tab.rs`) records transitions (GPU throttling, temperature alerts, game start and stop, FPS drops, SMART predicted failure, low disk space) from the snapshots the UI already receives, in a 200-entry ring, without any extra collection. The Overview graphs keep a fine ring per series plus a 5 s coarse ring (180 buckets, 15 min) with max pooling, so the `1 min`, `5 min` and `15 min` windows (`w`) work at any refresh interval.
+- **Settings in one place:** the `F2` Options menu and the single-key toggles change `view::Prefs`; `controller::derive_effects` turns each change into effects (engine interval, `View`, theme, language) and a save through `config::Store`, which keeps the comments of `config.toml` and coalesces writes on its own thread. A `config.toml` edited by hand is reloaded by modification time, and `apply_config` re-sends the engine, theme, language and `View` effects.
 - **Single NVML instance:** `nvml.dll` is initialized once and shared between the fast thread (utilization, clocks, power, fans, memory) and the slow thread (PCIe TX/RX throughput, which costs ~23 ms per call).
 - **Event-driven shutdown and sleep:** threads block on a `Condvar` (or `WaitForSingleObject` / overlapped I/O event for the RTSS named pipe) rather than polling. Changing the refresh interval with `+` or `-` takes effect immediately, and `Ctrl+C` or closing the console window stops the engine cleanly.
 - **No external background bloat:** `wintop` replaces Task Manager and MSI Afterburner without bundling drivers inside its binary. CPU sensors use the signed external PawnIO driver (`modules/*.bin` kept as separate LGPL-2.1 files), and game identification uses RTSS if installed while frame timing uses Windows ETW (`DXGI` + NVIDIA Reflex `PCLStatsTraceLoggingProvider`) first.
@@ -39,17 +41,21 @@ flowchart LR
 
 When a 3D game is in focus, `wintop` resolves frame metrics through a three-tier fallback chain:
 
-1. **ETW real-time session (`wintop-fps-s<session>`):** subscribes to DXGI `Present_Start` filtered by the active game's PID, plus NVIDIA `PCLStatsTraceLoggingProvider` (`SIMULATION_START` and `NUM_PRESENTS_IN_BATCH`) and the cross-vendor `Intel-PresentMon` provider (`PresentFrameType`, `FlipFrameType`, and `AppSimulationStart` for AMD FSR FG, Intel XeSS-FG, AMD AFMF, and DLSS). Works even when the game started before `wintop`, covers D3D10, D3D11, and D3D12, and shows `ETW: exact`.
+1. **ETW real-time session (`wintop-fps-s<session>`):** subscribes to DXGI `Present_Start` (event 42) and `Present_Stop` (event 43) filtered by the active game's PID, plus NVIDIA `PCLStatsTraceLoggingProvider` (`SIMULATION_START`, `PRESENT_END` and `NUM_PRESENTS_IN_BATCH`) and the cross-vendor `Intel-PresentMon` provider (`PresentFrameType`, `FlipFrameType`, and `AppSimulationStart` for AMD FSR FG, Intel XeSS-FG, AMD AFMF, and DLSS). Works even when the game started before `wintop`, covers D3D10, D3D11, and D3D12, and shows `ETW: exact`.
 2. **RTSS frametime named pipe (`\\.\pipe\RTSS_Frametime`):** 8 overlapped pipe instances receiving per-frame `{dwApp, dwFrametime}` records from the RTSS hook. Used for APIs without DXGI ETW presents (Vulkan, OpenGL, D3D9) when `wintop` opened before the game, labeled `pipe: exact`.
 3. **RTSS Shared Memory v2 (`RTSSSharedMemoryV2`):** sampled every 250 ms as a fallback when neither ETW nor the pipe delivers frames (for example, a Vulkan game opened before `wintop`), labeled `approx.`.
+
+From the same ETW events `wintop` derives, per 1 s window, **CPU busy / CPU wait** (busy: from the previous `Present_Stop` to the next `Present_Start`; wait: the time inside `IDXGISwapChain::Present`, from `Present_Start` to `Present_Stop`; paired per thread, following the PresentMon definitions) and an **approximate render latency** (Reflex PCL `SIMULATION_START` to `PRESENT_END`, matched by `FrameID`; labeled `approx.` because display scanout is not included).
 
 `wintop` computes 1% and 0.1% lows internally over a 60-second sliding window per game in $O(n)$ without per-tick allocation, because RTSS only populates its built-in low fields in benchmark recording mode.
 
 ## Anticheat safety rules
 
-Games with kernel anticheats monitor external processes that open handles to the game executable. `wintop` enforces two hard rules:
+Games with kernel anticheats monitor external processes that open handles to the game executable. `wintop` enforces these rules (ADR 0004):
 
-- **Process listing never opens process handles:** the **Processes** tab and game RAM metric read `NtQuerySystemInformation(SystemProcessInformation)` in a single kernel call.
+- **Process listing never opens process handles:** the **Processes** tab and game RAM metric read `NtQuerySystemInformation(SystemFullProcessInformation)` (class 148: user SID, package name and real disk counters as well; `SystemProcessInformation` when not elevated) in a single kernel call. User SIDs are resolved with `LookupAccountSidW` through a cache of up to 256 entries.
+- **Process Detail without handles:** the image path (`o` opens it in Explorer) comes from `SystemProcessIdInformation`, and the per-process TCP/UDP sockets (and the `Conns` column) from the owner-PID tables of `GetExtendedTcpTable` / `GetExtendedUdpTable`; none of them opens the process.
+- **Command line only on demand:** `c` in Process Detail opens the process with `PROCESS_QUERY_LIMITED_INFORMATION` (never `PROCESS_VM_READ`) and reads `ProcessCommandLineInformation`, after checking the PID identity; it refuses the active game, any PID hooked by RTSS and processes started less than 5 s ago.
 - **No module inspection on games:** pressing `Enter` on the **GPU** tab inspects loaded GPU runtime DLLs via Toolhelp snapshots on demand, but `wintop` explicitly refuses to inspect the active game PID or any PID hooked by RTSS (`skipped: 3D app hooked by RTSS`), and revalidates the PID identity and RTSS Shared Memory immediately before opening the snapshot.
 
 ## Security model for an elevated process
