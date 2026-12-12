@@ -8,6 +8,8 @@ All notable changes to this project. The format is based on
 
 ## [Unreleased]
 
+## [1.6.3] - 2026-12-12
+
 ### Added
 
 - **Processes** tab: `o` opens the folder of the selected process's executable in Explorer,
