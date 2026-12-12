@@ -1031,6 +1031,8 @@ mod tests {
                 frametime: Ok((1000.0 / fps_val, 8.0, 12.0)),
                 lows: Ok((90.0, 80.0)),
                 gpu_time: Ok((7.0, 9.0)),
+                cpu_time: None,
+                render_latency_ms: None,
                 bound: Ok("GPU"),
                 peak_ms: Some(10.0),
             }),

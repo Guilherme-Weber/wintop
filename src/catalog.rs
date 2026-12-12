@@ -641,6 +641,16 @@ impl Game {
             &self.gpu_time,
             |(a, b)| format!("{} / {} ms", num(*a, 2), num(*b, 2)),
         );
+        if let Some((busy, wait)) = self.cpu_time {
+            always(v, "cpu_time", "CPU busy / wait", || {
+                format!("{} / {} ms", num(busy, 2), num(wait, 2))
+            });
+        }
+        if let Some(lat) = self.render_latency_ms {
+            always(v, "render_latency", "Render latency (approx.)", || {
+                format!("{} ms (Reflex PCL, approx.)", num(lat, 1))
+            });
+        }
         metric(v, "bound", "Limited by", &self.bound, ToString::to_string);
     }
 

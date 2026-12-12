@@ -857,6 +857,10 @@ const PT_BR: &[(&str, &str)] = &[
     ("out", "saí"),
     ("engines", "mecanismos"),
     ("GPU busy", "GPU ocupada"),
+    ("CPU busy", "CPU ocupada"),
+    ("/ wait", "/ espera"),
+    ("render lat", "lat. render"),
+    ("approx.", "aprox."),
     ("act, resp", "atv, resp"),
     (
         "(clocks, temp, power, fans, PCIe, P-state)",

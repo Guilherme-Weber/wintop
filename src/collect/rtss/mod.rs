@@ -162,10 +162,19 @@ impl Ring {
 #[derive(Default)]
 struct Chain {
     last_qpc: Option<i64>,
+    /// QPC of the previous successful `DXGI Present_Stop` on this swap chain.
+    last_stop_qpc: Option<i64>,
+    /// CPU busy time (µs) between `Present_Stop[n-1]` and `Present_Start[n]`, awaiting `Present_Stop[n]`.
+    pending_busy_us: Option<u32>,
+    /// Per-frame `(at, cpu_busy_us, cpu_wait_us)` pairs (pruned to 2 s).
+    cpu_times: VecDeque<(Instant, u32, u32)>,
     ring: Ring,
     /// Pior frametime desde a última publicação.
     peak: Option<u32>,
 }
+
+/// Maximum number of concurrent in-flight presents / pending Reflex frames tracked per game.
+const MAX_IN_FLIGHT: usize = 64;
 
 /// Frames do jogo pelo ETW (só do PID com os providers ligados).
 #[derive(Default)]
@@ -175,6 +184,12 @@ struct EtwFrames {
     /// contagem de frames reais ainda não vale.
     since: Option<Instant>,
     chains: HashMap<u64, Chain>,
+    /// Active DXGI `Present_Start` awaiting `Present_Stop` on the same thread: `tid -> (swapchain, start_qpc)`.
+    in_flight: HashMap<u32, (u64, i64)>,
+    /// Recent Reflex `SIMULATION_START` timestamps by `FrameID`, paired with `PRESENT_END`.
+    sim_starts: VecDeque<(u64, i64)>,
+    /// Recent Reflex approximate render latencies `(at, lat_us)` (pruned to 2 s).
+    render_lat: VecDeque<(Instant, u32)>,
     /// Início de cada frame real (Reflex `SIMULATION_START`).
     real: VecDeque<Instant>,
     /// Início de cada frame real pelo `Intel-PresentMon` (`AppSimulationStart_Info`).
@@ -211,6 +226,9 @@ impl EtwFrames {
             self.pid = pid;
             self.since = pid.map(|_| now);
             self.chains.clear();
+            self.in_flight.clear();
+            self.sim_starts.clear();
+            self.render_lat.clear();
             self.real.clear();
             self.pm_real.clear();
             self.pm_orig.clear();
@@ -248,6 +266,18 @@ impl EtwFrames {
                         }
                     }
                     let c = self.chains.entry(swapchain).or_default();
+                    if self.in_flight.len() < MAX_IN_FLIGHT || self.in_flight.contains_key(&ev.tid)
+                    {
+                        self.in_flight.insert(ev.tid, (swapchain, ev.qpc));
+                    }
+                    if let Some(stop) = c.last_stop_qpc
+                        && ev.qpc >= stop
+                    {
+                        let busy = etw::ticks_us(ev.qpc.saturating_sub(stop), freq);
+                        if busy <= MAX_FRAME_US {
+                            c.pending_busy_us = Some(busy as u32);
+                        }
+                    }
                     match c.last_qpc {
                         // Fora de ordem (buffers de CPUs diferentes): ignorado.
                         Some(last) if ev.qpc <= last => {}
@@ -264,7 +294,50 @@ impl EtwFrames {
                         None => c.last_qpc = Some(ev.qpc),
                     }
                 }
-                etw::Kind::SimStart => push_ts(&mut self.real, at),
+                etw::Kind::PresentStop { ok } => {
+                    if let Some((swapchain, start_qpc)) = self.in_flight.remove(&ev.tid)
+                        && ok
+                        && ev.qpc >= start_qpc
+                        && let Some(c) = self.chains.get_mut(&swapchain)
+                    {
+                        let wait = etw::ticks_us(ev.qpc.saturating_sub(start_qpc), freq);
+                        c.last_stop_qpc = Some(ev.qpc);
+                        if wait <= MAX_FRAME_US
+                            && let Some(busy) = c.pending_busy_us.take()
+                        {
+                            if c.cpu_times.len() >= MAX_REAL {
+                                c.cpu_times.pop_front();
+                            }
+                            let ts = after(c.cpu_times.back().map(|x| x.0));
+                            c.cpu_times.push_back((ts, busy, wait as u32));
+                        }
+                    }
+                }
+                etw::Kind::SimStart { frame_id } => {
+                    push_ts(&mut self.real, at);
+                    if let Some(fid) = frame_id {
+                        if self.sim_starts.len() >= MAX_IN_FLIGHT {
+                            self.sim_starts.pop_front();
+                        }
+                        self.sim_starts.push_back((fid, ev.qpc));
+                    }
+                }
+                etw::Kind::PresentEnd { frame_id } => {
+                    if let Some(pos) = self.sim_starts.iter().position(|&(id, _)| id == frame_id) {
+                        let (_, start_qpc) = self.sim_starts[pos];
+                        self.sim_starts.remove(pos);
+                        if ev.qpc > start_qpc {
+                            let lat = etw::ticks_us(ev.qpc.saturating_sub(start_qpc), freq);
+                            if lat > 0 && lat <= MAX_FRAME_US {
+                                if self.render_lat.len() >= MAX_REAL {
+                                    self.render_lat.pop_front();
+                                }
+                                let ts = after(self.render_lat.back().map(|x| x.0));
+                                self.render_lat.push_back((ts, lat as u32));
+                            }
+                        }
+                    }
+                }
                 etw::Kind::Multiplier(v) => self.mult = Some((at, v)),
                 etw::Kind::PmSimStart => push_ts(&mut self.pm_real, at),
                 etw::Kind::PmFrame { generated: false } => push_ts(&mut self.pm_orig, at),
@@ -275,9 +348,59 @@ impl EtwFrames {
         prune_ts(&mut self.pm_real, now);
         prune_ts(&mut self.pm_orig, now);
         prune_ts(&mut self.pm_gen, now);
+        while self
+            .render_lat
+            .front()
+            .is_some_and(|(t, _)| now.saturating_duration_since(*t) > Duration::from_secs(2))
+        {
+            self.render_lat.pop_front();
+        }
         for c in self.chains.values_mut() {
             c.ring.prune(now);
+            while c
+                .cpu_times
+                .front()
+                .is_some_and(|(t, _, _)| now.saturating_duration_since(*t) > Duration::from_secs(2))
+            {
+                c.cpu_times.pop_front();
+            }
         }
+    }
+
+    /// Average `(cpu_busy_ms, cpu_wait_ms)` over the 1 s window ending at `t` for `chain_id`.
+    fn cpu_time(&self, chain_id: u64, t: Instant) -> Option<(f64, f64)> {
+        let start = t.checked_sub(Duration::from_secs(1))?;
+        let c = self.chains.get(&chain_id)?;
+        let mut busy_sum = 0u64;
+        let mut wait_sum = 0u64;
+        let mut count = 0u64;
+        for &(at, b, w) in &c.cpu_times {
+            if at > start && at <= t {
+                busy_sum += u64::from(b);
+                wait_sum += u64::from(w);
+                count += 1;
+            }
+        }
+        (count > 0).then(|| {
+            (
+                busy_sum as f64 / count as f64 / 1000.0,
+                wait_sum as f64 / count as f64 / 1000.0,
+            )
+        })
+    }
+
+    /// Average Reflex PCL render latency (`SIMULATION_START -> PRESENT_END`) in ms over `(t-1s)..=t`.
+    fn render_latency(&self, t: Instant) -> Option<f64> {
+        let start = t.checked_sub(Duration::from_secs(1))?;
+        let mut sum = 0u64;
+        let mut count = 0u64;
+        for &(at, lat) in &self.render_lat {
+            if at > start && at <= t {
+                sum += u64::from(lat);
+                count += 1;
+            }
+        }
+        (count > 0).then(|| sum as f64 / count as f64 / 1000.0)
     }
 
     /// Swap chain principal: com frames recentes (até `t`), a de mais frames no último segundo.
@@ -615,6 +738,10 @@ impl FrameTracker {
             (Err(e), _) | (_, Err(e)) => Err(e.clone()),
             _ => fail("no frametime"),
         };
+        let cpu_time = chain.and_then(|id| self.frames.cpu_time(id, t_etw));
+        let render_latency_ms = (self.frames.pid == Some(g.pid))
+            .then(|| self.frames.render_latency(t_etw))
+            .flatten();
         Game {
             pid: g.pid,
             name: g.name.clone(),
@@ -630,6 +757,8 @@ impl FrameTracker {
             frametime,
             lows,
             gpu_time,
+            cpu_time,
+            render_latency_ms,
             bound,
             peak_ms: {
                 // Só o que chegou desde a publicação anterior deste jogo (outro jogo ou a 1ª
@@ -1295,10 +1424,15 @@ mod tests {
         let mut ev = Vec::new();
         for i in 0..n {
             let qpc = now_qpc - i64::from(n - i) * step;
-            let e = |kind| etw::Event { pid: 7, qpc, kind };
+            let e = |kind| etw::Event {
+                pid: 7,
+                tid: 1,
+                qpc,
+                kind,
+            };
             ev.push(e(etw::Kind::Present { swapchain: 1 }));
             if i % fg == 0 {
-                ev.push(e(etw::Kind::SimStart));
+                ev.push(e(etw::Kind::SimStart { frame_id: None }));
                 if let Some(m) = mult {
                     ev.push(e(etw::Kind::Multiplier(m)));
                 }
@@ -1307,11 +1441,13 @@ mod tests {
         // Outro PID e um evento fora de ordem: ignorados.
         ev.push(etw::Event {
             pid: 8,
+            tid: 1,
             qpc: now_qpc,
-            kind: etw::Kind::SimStart,
+            kind: etw::Kind::SimStart { frame_id: None },
         });
         ev.push(etw::Event {
             pid: 7,
+            tid: 1,
             qpc: now_qpc - 3 * step * i64::from(n),
             kind: etw::Kind::Present { swapchain: 1 },
         });
@@ -1396,12 +1532,18 @@ mod tests {
                 let qpc = now_qpc - step * i64::from(n - 1 - i);
                 ev.push(etw::Event {
                     pid: 7,
+                    tid: 1,
                     qpc,
                     kind: etw::Kind::Present { swapchain: 1 },
                 });
                 for emit in kinds {
                     for kind in emit(i) {
-                        ev.push(etw::Event { pid: 7, qpc, kind });
+                        ev.push(etw::Event {
+                            pid: 7,
+                            tid: 1,
+                            qpc,
+                            kind,
+                        });
                     }
                 }
             }
@@ -1435,7 +1577,10 @@ mod tests {
         //    somar PCL SimStart + PmSimStart (daria 160/160 = sem FG).
         let fsr_both: fn(u32) -> Vec<etw::Kind> = |i| {
             if i % 2 == 0 {
-                vec![etw::Kind::SimStart, etw::Kind::PmSimStart]
+                vec![
+                    etw::Kind::SimStart { frame_id: None },
+                    etw::Kind::PmSimStart,
+                ]
             } else {
                 vec![]
             }
@@ -1611,17 +1756,20 @@ mod tests {
             let qpc = now_qpc - i64::from(300 - i) * 5_000; // 200 FPS
             ev.push(etw::Event {
                 pid: g.pid,
+                tid: 1,
                 qpc,
                 kind: etw::Kind::Present { swapchain: 1 },
             });
             if i % 3 == 0 {
                 ev.push(etw::Event {
                     pid: g.pid,
+                    tid: 1,
                     qpc,
-                    kind: etw::Kind::SimStart,
+                    kind: etw::Kind::SimStart { frame_id: None },
                 });
                 ev.push(etw::Event {
                     pid: g.pid,
+                    tid: 1,
                     qpc,
                     kind: etw::Kind::Multiplier(3),
                 });
@@ -1642,6 +1790,66 @@ mod tests {
         // Após ETW_HOLD: solta o alvo ETW.
         let (_, expired_target) = tr.sync_apps(&[], None, t2 + ETW_HOLD + Duration::from_secs(1));
         assert_eq!(expired_target, None);
+    }
+
+    #[test]
+    fn etw_cpu_busy_wait_and_reflex_render_latency() {
+        let now = Instant::now();
+        let t_etw = now - ETW_LAG;
+        let freq = 1_000_000i64; // 1 tick = 1 us
+        let now_qpc = 50_000_000i64;
+        let mut f = EtwFrames::default();
+        f.retarget(Some(42), now - Duration::from_secs(3));
+
+        // 100 FPS (10 ms/frame): 6.5 ms CPU busy + 3.5 ms CPU wait; Reflex latency = 14.0 ms
+        // across pipelined frames (FrameIDs overlap in flight).
+        let mut ev = Vec::new();
+        for i in 0..200u64 {
+            let base = now_qpc - (200 - i) as i64 * 10_000;
+            let fid = i + 1;
+            // Reflex SIMULATION_START at base - 10_500 us; PRESENT_END at base + 3_500 us -> 14.0 ms
+            ev.push(etw::Event {
+                pid: 42,
+                tid: 10,
+                qpc: base - 10_500,
+                kind: etw::Kind::SimStart {
+                    frame_id: Some(fid),
+                },
+            });
+            ev.push(etw::Event {
+                pid: 42,
+                tid: 10,
+                qpc: base,
+                kind: etw::Kind::Present { swapchain: 9 },
+            });
+            ev.push(etw::Event {
+                pid: 42,
+                tid: 10,
+                qpc: base + 3_500,
+                kind: etw::Kind::PresentStop { ok: true },
+            });
+            ev.push(etw::Event {
+                pid: 42,
+                tid: 10,
+                qpc: base + 3_500,
+                kind: etw::Kind::PresentEnd { frame_id: fid },
+            });
+        }
+        // Failed Present_Stop on another thread must not corrupt the chain.
+        ev.push(etw::Event {
+            pid: 42,
+            tid: 99,
+            qpc: now_qpc - 500,
+            kind: etw::Kind::PresentStop { ok: false },
+        });
+        f.ingest(&mut ev, now_qpc, freq, now);
+
+        let (busy, wait) = f.cpu_time(9, t_etw).expect("CPU busy/wait");
+        assert!((busy - 6.5).abs() < 0.05, "busy={busy}");
+        assert!((wait - 3.5).abs() < 0.05, "wait={wait}");
+
+        let lat = f.render_latency(t_etw).expect("Reflex render latency");
+        assert!((lat - 14.0).abs() < 0.05, "lat={lat}");
     }
 }
 

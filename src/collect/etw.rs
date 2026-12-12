@@ -36,8 +36,9 @@ use crate::win::wide;
 
 /// Microsoft-Windows-DXGI.
 pub const DXGI: GUID = GUID::from_u128(0xCA11C036_0102_4A2D_A6AD_F03CFED5D3C9);
-/// DXGI `Present_Start`.
+/// DXGI `Present_Start` (evento 42) e `Present_Stop` (evento 43).
 const DXGI_PRESENT_START: u16 = 42;
+const DXGI_PRESENT_STOP: u16 = 43;
 /// `DXGI_PRESENT_TEST`: só testa a oclusão, sem apresentar.
 const DXGI_PRESENT_TEST: u32 = 0x1;
 /// `PCLStatsTraceLoggingProvider` (`pclstats.h` do Streamline da NVIDIA).
@@ -46,6 +47,8 @@ pub const PCL: GUID = GUID::from_u128(0x0d216f06_82a6_4d49_bc4f_8f38ae56efab);
 pub const INTEL_PRESENTMON: GUID = GUID::from_u128(0xECAA4712_4644_442F_B94C_A32F6CF8A499);
 /// `PCLSTATS_SIMULATION_START`: um por frame real.
 const MARKER_SIM_START: u64 = 0;
+/// `PCLSTATS_PRESENT_END`: fim da submissão do Present do frame (pareado por `FrameID`).
+const MARKER_PRESENT_END: u64 = 5;
 /// `PCLSTATS_NUM_PRESENTS_IN_BATCH`: `Value` = frames apresentados por frame real.
 const MARKER_PRESENTS_IN_BATCH: u64 = 22;
 /// Event IDs do `Intel-PresentMon` (`PresentData/ETW/Intel_PresentMon.h`, `#pragma pack(push, 1)`).
@@ -70,10 +73,14 @@ const MAX_INBOX: usize = 65_536;
 /// O que um evento do jogo diz.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
-    /// Frame apresentado (real ou gerado), na swap chain dada.
+    /// Frame apresentado (real ou gerado), na swap chain dada (`DXGI Present_Start`).
     Present { swapchain: u64 },
-    /// Início da simulação de um frame real (Reflex `PCLStatsEvent`).
-    SimStart,
+    /// Fim da chamada `IDXGISwapChain::Present` (`DXGI Present_Stop`, pareado por `tid`).
+    PresentStop { ok: bool },
+    /// Início da simulação de um frame real (Reflex `PCLStatsEvent`, marker 0).
+    SimStart { frame_id: Option<u64> },
+    /// Fim do Present de um frame real (Reflex `PCLStatsEvent`, marker 5).
+    PresentEnd { frame_id: u64 },
     /// Frames apresentados por frame real (Reflex `PCLStatsEventV3`; frame gen ativo quando > 1).
     Multiplier(u32),
     /// Início da simulação de um frame real pelo `Intel-PresentMon` (`AppSimulationStart_Info`).
@@ -86,6 +93,8 @@ pub enum Kind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Event {
     pub pid: u32,
+    /// Thread that emitted the event (`EventHeader.ThreadId`), used to pair DXGI `Present_Start`/`Present_Stop`.
+    pub tid: u32,
     /// Carimbo de tempo do evento (QPC: `ClientContext` = 1).
     pub qpc: i64,
     pub kind: Kind,
@@ -208,6 +217,10 @@ fn tl_int(fields: &[Field<'_>], data: &[u8], name: &[u8]) -> Option<u64> {
 /// (primeiro campo = ponteiro da swap chain), PCL pelos metadados do TraceLogging.
 fn classify(provider: &GUID, id: u16, ptr64: bool, data: &[u8], tl: Option<&[u8]>) -> Option<Kind> {
     if *provider == DXGI {
+        if id == DXGI_PRESENT_STOP {
+            let hr = i32::from_le_bytes(data.get(..4)?.try_into().ok()?);
+            return Some(Kind::PresentStop { ok: hr >= 0 });
+        }
         if id != DXGI_PRESENT_START {
             return None;
         }
@@ -249,8 +262,14 @@ fn classify(provider: &GUID, id: u16, ptr64: bool, data: &[u8], tl: Option<&[u8]
     }
     let (name, fields) = tl_fields(tl?, ptr64)?;
     let marker = tl_int(&fields, data, b"Marker")?;
+    let frame_id = tl_int(&fields, data, b"FrameID").filter(|&id| id > 0);
     match (name, marker) {
-        (b"PCLStatsEvent" | b"PCLStatsEventV2", MARKER_SIM_START) => Some(Kind::SimStart),
+        (b"PCLStatsEvent" | b"PCLStatsEventV2", MARKER_SIM_START) => {
+            Some(Kind::SimStart { frame_id })
+        }
+        (b"PCLStatsEvent" | b"PCLStatsEventV2", MARKER_PRESENT_END) => {
+            frame_id.map(|frame_id| Kind::PresentEnd { frame_id })
+        }
         (b"PCLStatsEventV3", MARKER_PRESENTS_IN_BATCH) => {
             // `Value` é Int32 (lido sem sinal): negativo vira >= 2^31 e, como o absurdo, não
             // passa do filtro; campo maior que 32 bits é recusado.
@@ -314,6 +333,7 @@ unsafe extern "system" fn on_event(r: *mut EVENT_RECORD) {
         } else {
             inbox.events.push(Event {
                 pid: h.ProcessId,
+                tid: h.ThreadId,
                 qpc: h.TimeStamp,
                 kind,
             });
@@ -632,7 +652,16 @@ pub(crate) mod tests {
                 swapchain: 0x5678_9ABC
             })
         );
-        assert_eq!(classify(&DXGI, 43, true, &d, None), None);
+        assert_eq!(
+            classify(&DXGI, 43, true, &0i32.to_le_bytes(), None),
+            Some(Kind::PresentStop { ok: true })
+        );
+        assert_eq!(
+            classify(&DXGI, 43, true, &(-1i32).to_le_bytes(), None),
+            Some(Kind::PresentStop { ok: false })
+        );
+        assert_eq!(classify(&DXGI, 43, true, &[0, 0], None), None);
+        assert_eq!(classify(&DXGI, 44, true, &d, None), None);
         assert_eq!(classify(&DXGI, 42, true, &d[..3], None), None);
         assert_eq!(classify(&DXGI, 42, true, &d[..8], None), None);
         // DXGI_PRESENT_TEST: não é frame.
@@ -643,8 +672,18 @@ pub(crate) mod tests {
     #[test]
     fn marcadores_do_pcl() {
         let (m, d) = pcl_v1(0, 77);
-        assert_eq!(classify(&PCL, 0, true, &d, Some(&m)), Some(Kind::SimStart));
+        assert_eq!(
+            classify(&PCL, 0, true, &d, Some(&m)),
+            Some(Kind::SimStart { frame_id: Some(77) })
+        );
         let (m, d) = pcl_v1(5, 77);
+        assert_eq!(
+            classify(&PCL, 0, true, &d, Some(&m)),
+            Some(Kind::PresentEnd { frame_id: 77 })
+        );
+        let (m, d) = pcl_v1(5, 0);
+        assert_eq!(classify(&PCL, 0, true, &d, Some(&m)), None);
+        let (m, d) = pcl_v1(3, 77);
         assert_eq!(classify(&PCL, 0, true, &d, Some(&m)), None);
         let (m, d) = pcl_v3(22, 77, 4);
         assert_eq!(
@@ -769,7 +808,7 @@ pub(crate) mod tests {
     /// qualquer conteúdo vira `None` ou um `Kind` coerente, sem pânico.
     #[test]
     fn fuzz_eventos_etw() {
-        let seeds: Vec<Vec<u8>> = [pcl_v1(0, 9), pcl_v3(22, 9, 4), pcl_v1(3, 1)]
+        let seeds: Vec<Vec<u8>> = [pcl_v1(0, 9), pcl_v1(5, 9), pcl_v3(22, 9, 4), pcl_v1(3, 1)]
             .into_iter()
             .map(|(m, d)| {
                 // [len(meta) u16][meta][data]
@@ -787,9 +826,15 @@ pub(crate) mod tests {
             let (meta, data) = rest.split_at(n.min(rest.len()));
             let ptr64 = r.chance(2);
             match classify(&PCL, 0, ptr64, data, Some(meta)) {
-                None | Some(Kind::SimStart) => {}
+                None | Some(Kind::SimStart { .. }) => {}
+                Some(Kind::PresentEnd { frame_id }) => assert!(frame_id > 0),
                 Some(Kind::Multiplier(v)) => assert!((1..=16).contains(&v)),
-                Some(Kind::Present { .. } | Kind::PmSimStart | Kind::PmFrame { .. }) => {
+                Some(
+                    Kind::Present { .. }
+                    | Kind::PresentStop { .. }
+                    | Kind::PmSimStart
+                    | Kind::PmFrame { .. },
+                ) => {
                     panic!("evento fora do PCL")
                 }
             }
@@ -805,6 +850,7 @@ pub(crate) mod tests {
                 }
             }
             let _ = classify(&DXGI, 42, ptr64, data, None);
+            let _ = classify(&DXGI, 43, ptr64, data, None);
             if let Some((_, f)) = tl_fields(meta, ptr64) {
                 assert!(f.len() <= 16);
                 for (_, off, size) in f {

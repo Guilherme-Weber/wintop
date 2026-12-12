@@ -564,6 +564,12 @@ pub struct Game {
     pub lows: Metric<(f64, f64)>,
     /// Tempo de GPU ativo e frame de GPU, em ms.
     pub gpu_time: Metric<(f64, f64)>,
+    /// CPU busy and CPU wait (Present duration) averaged over the last 1 s, in ms (DXGI ETW
+    /// `Present_Start`/`Present_Stop`, PresentMon definitions). `None` when not on DXGI ETW.
+    pub cpu_time: Option<(f64, f64)>,
+    /// Approximate render latency (`SIMULATION_START` -> `PRESENT_END`) averaged over the last
+    /// 1 s, in ms (NVIDIA Reflex PCL markers; excludes display scanout). `None` without Reflex.
+    pub render_latency_ms: Option<f64>,
     /// "GPU" ou "CPU": quem limita o frame.
     pub bound: Metric<&'static str>,
     /// Pior frametime (ms) desde a publicação anterior: o gráfico de frametime usa este (a

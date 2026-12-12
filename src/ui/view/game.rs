@@ -340,6 +340,36 @@ fn game_lines(g: &crate::model::Game, interval_ms: u64) -> Vec<Line<'static>> {
             th().fps,
             |(_, b)| if *b < FPS_LOW { th().fps_low } else { th().fps },
         );
+    let mut line2 = vec![
+        label("limited by "),
+        metric_styled(&g.bound, bound_color, |b| crate::i18n::tr(b).into_owned()),
+    ];
+    if let Some((busy, wait)) = g.cpu_time {
+        line2.extend([
+            bar_sep(),
+            label("CPU busy "),
+            Span::styled(
+                format!("{} {} {}", ms(busy), crate::i18n::tr("/ wait"), ms(wait)),
+                Style::new().fg(th().text),
+            ),
+        ]);
+    }
+    if let Some(lat) = g.render_latency_ms {
+        line2.extend([
+            bar_sep(),
+            label("render lat "),
+            Span::styled(
+                format!("~{} ms ({})", num(lat, 1), crate::i18n::tr("approx.")),
+                Style::new().fg(th().text),
+            ),
+        ]);
+    }
+    line2.extend([
+        bar_sep(),
+        label("lows over 60 s"),
+        bar_sep(),
+        label(&format!("graphs synced to the {interval_ms} ms tick")),
+    ]);
     extra
         .into_iter()
         .chain(vec![
@@ -359,14 +389,7 @@ fn game_lines(g: &crate::model::Game, interval_ms: u64) -> Vec<Line<'static>> {
                     format!("{} / frame {}", ms(*a), ms(*f))
                 }),
             ]),
-            Line::from(vec![
-                label("limited by "),
-                metric_styled(&g.bound, bound_color, |b| crate::i18n::tr(b).into_owned()),
-                bar_sep(),
-                label("lows over 60 s"),
-                bar_sep(),
-                label(&format!("graphs synced to the {interval_ms} ms tick")),
-            ]),
+            Line::from(line2),
         ])
         .collect()
 }
