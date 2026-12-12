@@ -94,7 +94,13 @@ pub(crate) fn dos_path(nt: &str, devices: &[(char, String)]) -> Option<String> {
     if let Some(rest) = nt.strip_prefix(r"\??\") {
         return is_drive_path(rest).then(|| rest.to_string());
     }
-    if let Some(rest) = strip_prefix_ignore_case(nt, r"\Device\Mup\") {
+    if let Some(mut rest) = strip_prefix_ignore_case(nt, r"\Device\Mup\") {
+        // Mapped network drives can carry redirector metadata segments prefixed with `;`
+        // (e.g. `\Device\Mup\;LanmanRedirector\;Z:00000000000defb4\host\share\app.exe`).
+        while rest.starts_with(';') {
+            let (_, after) = rest.split_once('\\')?;
+            rest = after;
+        }
         return (!rest.is_empty() && !rest.starts_with('\\')).then(|| format!(r"\\{rest}"));
     }
     devices
@@ -127,10 +133,18 @@ pub fn open_location(target: &ProcTarget) -> Result<String, String> {
     if *pid <= 4 {
         return Err(format!("{name} has no executable file"));
     }
-    let nt = nt_image_path(*pid)?;
+    let nt = match nt_image_path(*pid) {
+        Ok(p) => p,
+        Err(e) => {
+            if matches!(identity_of(*pid), Ok(None)) {
+                return Err(format!("{name} (PID {pid}) already exited"));
+            }
+            return Err(e);
+        }
+    };
     match identity_of(*pid)? {
         Some((n, c)) if n == *name && c == *create => {}
-        Some(_) => return Err(format!("PID {pid} is now another process")),
+        Some(_) => return Err("process changed: select it again".into()),
         None => return Err(format!("{name} (PID {pid}) already exited")),
     }
     let path = dos_path(&nt, &dos_devices())
@@ -193,6 +207,14 @@ mod tests {
             Some(r"\\server\share\tool.exe")
         );
         assert_eq!(
+            dos_path(
+                r"\Device\Mup\;LanmanRedirector\;Z:00000000000defb4\100.0.0.130\sun-share\tool.exe",
+                &d
+            )
+            .as_deref(),
+            Some(r"\\100.0.0.130\sun-share\tool.exe")
+        );
+        assert_eq!(
             dos_path(r"\??\C:\Tools\x.exe", &d).as_deref(),
             Some(r"C:\Tools\x.exe")
         );
@@ -209,6 +231,9 @@ mod tests {
             r"\Device\HarddiskVolume9\x.exe",
             r"\Device\Mup\",
             r"\Device\Mup\\x",
+            r"\Device\Mup\;LanmanRedirector",
+            r"\Device\Mup\;LanmanRedirector\",
+            r"\Device\Mup\;LanmanRedirector\\server\share",
             r"\??\",
             r"\??\Volume{1}\x.exe",
         ] {
@@ -242,7 +267,7 @@ mod tests {
             create: 1,
         };
         let err = open_location(&stale).expect_err("identity differs");
-        assert!(err.contains("another process"), "{err}");
+        assert!(err.contains("process changed"), "{err}");
     }
 
     /// End to end on this test binary: an Explorer window opens with it selected.
@@ -266,6 +291,7 @@ mod tests {
                 r"\Device\HarddiskVolume3\Windows\explorer.exe",
                 r"\Device\HarddiskVolume10\Games\game.exe",
                 r"\Device\Mup\server\share\tool.exe",
+                r"\Device\Mup\;LanmanRedirector\;Z:00000000000defb4\server\share\tool.exe",
                 r"\??\C:\Tools\x.exe",
             ],
             512,

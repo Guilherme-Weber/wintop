@@ -93,7 +93,9 @@ function Get-CheckCounts([string[]]$Lines) {
         if ($l -match '^\S') { $section = $l.Trim(); continue }
         if ($l -match '^\s+(OK|N/A|FAIL)\s') {
             $status = $Matches[1]
-            if ($status -eq 'N/A' -and $hw -and $l -match "\s($hw)\s*$") { $status = 'OK' }
+            # Value column is separated by >=2 spaces from the label, so multi-word reasons
+            # ending in a hardware state (e.g. "service stopped") are not matched.
+            if ($status -eq 'N/A' -and $hw -and $l -match "\s{2,}($hw)\s*$") { $status = 'OK' }
             $k = "$section | $status"
             $counts[$k] = 1 + ($counts[$k] ?? 0)
         }
@@ -141,11 +143,14 @@ function Measure-Usage([string]$Exe) {
 # Metrics whose state differs only between OK and a hardware state: taken out of both lists and
 # returned as notes, so the comparison sees only changes that come from the build.
 function Split-HardwareStates([string[]]$Old, [string[]]$New) {
-    $hwOk = { param($state) $state -eq 'ok' -or ($state -match '^neutral: (.+)$' -and $Matches[1] -in $HardwareStates) }
+    $isHw = { param($state) $state -match '^neutral: (.+)$' -and $Matches[1] -in $HardwareStates }
     $byKey = { param($lines) $m = @{}; foreach ($l in $lines) { $k, $v = $l -split ' ', 2; $m[$k] = $v }; $m }
     $o = & $byKey $Old; $n = & $byKey $New
     $volatile = @($o.Keys | Where-Object {
-        $n.ContainsKey($_) -and $o[$_] -ne $n[$_] -and (& $hwOk $o[$_]) -and (& $hwOk $n[$_])
+        $n.ContainsKey($_) -and (
+            ($o[$_] -eq 'ok' -and (& $isHw $n[$_])) -or
+            ((& $isHw $o[$_]) -and $n[$_] -eq 'ok')
+        )
     } | Sort-Object)
     [pscustomobject]@{
         Old   = @($Old | Where-Object { ($_ -split ' ', 2)[0] -notin $volatile })

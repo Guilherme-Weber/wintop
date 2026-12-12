@@ -8,6 +8,13 @@ Todas as mudanças relevantes do projeto. Formato baseado em
 
 ## [Não lançado]
 
+### Corrigido
+
+- Aba **Processos** (`o` — abrir local do arquivo): roda fora da thread da interface para que
+  conferir um caminho em HDD em repouso ou unidade lenta não trave a TUI; exibe o aviso amigável
+  de processo encerrado quando o processo sai logo antes da consulta; traduz todos os avisos de
+  erro do `o` em `pt-BR`; e trata caminhos redirecionados `\Device\Mup\;...` de unidades de rede.
+
 ## [1.6.3] - 2026-12-12
 
 ### Adicionado
