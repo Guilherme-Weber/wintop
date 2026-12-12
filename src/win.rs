@@ -566,6 +566,19 @@ pub fn local_time() -> windows::Win32::Foundation::SYSTEMTIME {
 mod tests {
     use super::*;
 
+    /// The byte view never reaches past the buffer, whatever length the API reports, and reads
+    /// the words in memory order (checked under Miri in CI).
+    #[test]
+    fn u64_bytes_stays_inside_the_buffer() {
+        let words = [0x0807_0605_0403_0201_u64, 0x100F_0E0D_0C0B_0A09];
+        for len in [0, 1, 7, 8, 9, 15, 16, 17, usize::MAX] {
+            let b = u64_bytes(&words, len);
+            assert_eq!(b.len(), len.min(16));
+            assert!(b.iter().enumerate().all(|(i, &v)| usize::from(v) == i + 1));
+        }
+        assert!(u64_bytes(&[], 8).is_empty());
+    }
+
     /// Caminhos quaisquer (do registro, no processo elevado): o que passa no filtro é absoluto,
     /// com letra de unidade, sem `..`/`.` e sem prefixo de dispositivo ou rede.
     #[test]

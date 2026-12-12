@@ -47,7 +47,12 @@ unsafe impl GlobalAlloc for Counting {
     }
 }
 
-#[global_allocator]
+// Under Miri the counter stays off: Miri's own allocator checks every allocation of the code
+// under test, while `System` on Windows would run std's aligned-allocation header code, which
+// Stacked Borrows flags inside std (not in wintop). `allocations` then counts zero, so the
+// "no allocation" tests are not part of the Miri job.
+#[cfg_attr(not(miri), global_allocator)]
+#[cfg_attr(miri, expect(dead_code, reason = "Miri uses its own allocator"))]
 static ALLOC: Counting = Counting;
 
 /// Desliga a contagem mesmo se `f` entrar em pânico.

@@ -1,0 +1,46 @@
+name: miri
+
+# The parsers of external data and `win::u64_bytes` under Miri (nightly, pinned): their fuzz
+# targets (src/fuzz.rs) with valid seeds and mutations, where Miri checks every read for
+# out-of-bounds access, misalignment, uninitialized bytes and aliasing (Stacked Borrows). Only
+# pure code runs here: Miri cannot call Win32, so the collectors are covered by the regular
+# tests. Every week and when run by hand; 100 iterations per target (about 15 minutes) are
+# enough, since each one is interpreted.
+on:
+  schedule:
+    - cron: '43 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # Bump with care: a newer nightly may need a newer Miri (and a rebuilt sysroot).
+  MIRI_TOOLCHAIN: nightly-2026-12-10
+
+jobs:
+  miri:
+    runs-on: windows-2025
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchain
+        shell: pwsh
+        run: |
+          rustup toolchain install $env:MIRI_TOOLCHAIN --profile minimal --component miri,rust-src
+          if ($LASTEXITCODE -ne 0) { throw 'rustup failed' }
+          cargo "+$env:MIRI_TOOLCHAIN" miri setup
+          if ($LASTEXITCODE -ne 0) { throw 'miri setup failed' }
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: miri
+      - name: Parsers under Miri
+        shell: pwsh
+        env:
+          # The seed is the run id (printed on a failure to reproduce it).
+          MIRIFLAGS: -Zmiri-env-set=WINTOP_FUZZ_ITERS=100 -Zmiri-env-set=WINTOP_FUZZ_SEED=${{ github.run_id }}
+        run: |
+          cargo "+$env:MIRI_TOOLCHAIN" miri test --locked --lib -- fuzz_ u64_bytes
+          if ($LASTEXITCODE -ne 0) { throw 'miri found a problem' }

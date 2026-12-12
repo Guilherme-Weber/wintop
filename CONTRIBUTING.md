@@ -38,6 +38,8 @@ pwsh -File scripts/regression.ps1                   # --check, --json and TUI us
 ```powershell
 $env:PROPTEST_CASES = 5000; cargo test properties    # longer property-test pass
 $env:WINTOP_FUZZ_ITERS = 2000000; cargo test --profile fuzz --locked fuzz_   # long fuzz of the parsers
+# The parsers under Miri (weekly in miri.yml; rustup component add miri rust-src --toolchain nightly-2026-12-10):
+$env:MIRIFLAGS = '-Zmiri-env-set=WINTOP_FUZZ_ITERS=50'; cargo +nightly-2026-12-10 miri test --locked --lib -- fuzz_ u64_bytes
 $env:INSTA_UPDATE = 'always'; cargo test ui::         # rewrite the TUI snapshots after a visual change
 # Hardware and known-load tests (elevated terminal, one engine at a time):
 cargo test --release -- --ignored --test-threads=1
