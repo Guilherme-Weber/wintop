@@ -569,6 +569,8 @@ mod tests {
                 frametime: Ok((8.3, 7.0, 12.0)),
                 lows: neutral("waiting"),
                 gpu_time: neutral("waiting"),
+                cpu_time: None,
+                render_latency_ms: None,
                 bound: neutral("waiting"),
                 peak_ms,
             }),

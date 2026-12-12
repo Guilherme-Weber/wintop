@@ -10,6 +10,11 @@ All notable changes to this project. The format is based on
 
 ### Added
 
+- **Game box** (ETW): measures **CPU busy / CPU wait** via `DXGI Present_Stop` (event 43, paired
+  per thread with `Present_Start` following PresentMon definitions) and **approximate render
+  latency** via NVIDIA Reflex PCL (`SIMULATION_START` → `PRESENT_END` matched by `FrameID`,
+  explicitly labeled `approx.` since display scanout is not included). Both appear in the Overview
+  game box when available and in `--check --json` (`fps.game.cpu_time`, `fps.game.render_latency`).
 - **Events** tab (`5 Events`): dedicated 5th tab recording up to 200 session transitions in reverse
   chronological order — GPU throttling (excluding `idle` and normal APU `power cap`, updating
   duration and peak watts in place), CPU and GPU temperature alerts (with 2 °C hysteresis), game

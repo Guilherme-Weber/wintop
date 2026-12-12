@@ -10,6 +10,12 @@ Todas as mudanças relevantes do projeto. Formato baseado em
 
 ### Adicionado
 
+- **Caixa de jogo** (ETW): mede **CPU busy / CPU wait** via `DXGI Present_Stop` (evento 43,
+  pareado por thread com `Present_Start` segundo as definições do PresentMon) e **latência
+  aproximada de render** via NVIDIA Reflex PCL (`SIMULATION_START` → `PRESENT_END` pelo `FrameID`,
+  rotulada explicitamente como `aprox.` por não incluir o scanout da tela). Ambos aparecem na
+  caixa do jogo quando disponíveis e no `--check --json` (`fps.game.cpu_time`,
+  `fps.game.render_latency`).
 - Aba **Eventos** (`5 Eventos`): 5ª aba dedicada com anel de até 200 transições da sessão em ordem
   reversa — throttle de GPU (ignorando `idle` e `power cap` normal de APU, atualizando duração e
   pico de watts no mesmo registro), alertas de temperatura de CPU e GPU (com histerese de 2 °C),

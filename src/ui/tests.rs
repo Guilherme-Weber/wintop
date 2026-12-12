@@ -272,6 +272,8 @@ pub(super) fn game() -> Fps {
             frametime: Ok((6.96, 5.1, 11.4)),
             lows: Ok((98.0, 61.0)),
             gpu_time: Ok((5.2, 6.8)),
+            cpu_time: None,
+            render_latency_ms: None,
             bound: Ok("GPU"),
             peak_ms: Some(11.4),
         }),
@@ -1997,6 +1999,17 @@ fn pt_br_sem_texto_esquecido() {
             let st = sample_events_state();
             out.push(pt_br(st, 120, 24));
         }
+        // Overview game box with CPU busy/wait and approx Reflex render latency in pt-BR.
+        {
+            let mut st = filled();
+            let mut g = game();
+            if let Ok(gm) = &mut g.game {
+                gm.cpu_time = Some((4.8, 2.16));
+                gm.render_latency_ms = Some(12.4);
+            }
+            st.push_fps(g);
+            out.push(pt_br(st, 160, 48));
+        }
         let mut st = filled();
         st.modal = view::Modal::Help { offset: 0, max: 0 };
         out.push(pt_br(st, 160, 60));
@@ -2968,6 +2981,36 @@ fn events_tab_renders_filters_and_clears() {
     assert!(st.events.is_empty());
     let cleared = render(&mut st, 120, 22);
     assert!(cleared.contains("No events recorded yet"), "{cleared}");
+}
+
+#[test]
+fn game_box_shows_cpu_busy_wait_and_approx_latency() {
+    let mut st = filled();
+    let mut g = game();
+    if let Ok(gm) = &mut g.game {
+        gm.source = crate::model::FrameSource::Etw;
+        gm.cpu_time = Some((4.8, 2.16));
+        gm.render_latency_ms = Some(12.4);
+    }
+    st.push_fps(g);
+    let en = render(&mut st, 160, 48);
+    assert!(
+        en.contains("CPU busy 4.80 ms / wait 2.16 ms"),
+        "missing CPU busy/wait:\n{en}"
+    );
+    assert!(
+        en.contains("render lat ~12.4 ms (approx.)"),
+        "missing approx render latency:\n{en}"
+    );
+    let pt = pt_br(st, 160, 48);
+    assert!(
+        pt.contains("CPU ocupada 4,80 ms / espera 2,16 ms"),
+        "missing pt-BR CPU busy/wait:\n{pt}"
+    );
+    assert!(
+        pt.contains("lat. render ~12,4 ms (aprox.)"),
+        "missing pt-BR approx render latency:\n{pt}"
+    );
 }
 
 /// As duas threads refazem as listas cada uma no seu tempo: a junção é sempre pelo `index` da
