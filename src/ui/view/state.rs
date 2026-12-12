@@ -1,5 +1,6 @@
 //! Estado da interface: últimas coletas, histórico dos gráficos, extremos da sessão e seleção.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
@@ -12,6 +13,7 @@ use super::proc_detail::{DetailCmd, DetailPath, ProcDetailUi};
 use super::procs_tab::{self, ProcSort};
 use super::table::{TableOps, TableState};
 use crate::collect::proc_ctl::{AffinityInfo, Priority, ProcTarget, subtree_targets};
+use crate::config::GraphWindow;
 use crate::i18n::Lang;
 use crate::model::{Disk, DiskTemp, Fast, Fps, Gpu, GpuProc, GpuSlow, Metric, Proc, Slow, View};
 use crate::ui::glyphs::Symbols;
@@ -36,6 +38,7 @@ pub struct Prefs {
     pub debug: bool,
     pub proc_user_col: bool,
     pub proc_disk_col: bool,
+    pub graph_window: GraphWindow,
 }
 
 /// Leitura de temperatura/SMART da thread lenta, ligada ao disco da coleta rápida.
@@ -60,6 +63,10 @@ fn same_disk(t: &DiskTemp, d: &Disk) -> bool {
 }
 /// Amostras guardadas por série (cobre ~500 colunas de braille).
 pub(super) const HISTORY: usize = 1000;
+/// Step of the coarse ring buffer used for long graph windows at short refresh intervals (5 s).
+pub(super) const COARSE_STEP_MS: u64 = 5_000;
+/// Number of coarse 5 s buckets per series (180 × 5 s = 15 min).
+pub(super) const COARSE_HISTORY: usize = 180;
 /// Intervalo de cada balde do histórico de longo prazo das temperaturas (5 s por ponto).
 pub(super) const TEMP_STEP_MS: u64 = 5_000;
 /// Quantidade máxima de baldes por sensor de temperatura (720 × 5 s = 1 hora).
@@ -453,25 +460,114 @@ pub enum Tab {
     Sensors,
 }
 
-/// Série com tamanho limitado.
+/// Série com tamanho limitado (anel rápido de `HISTORY` pontos + anel grosso de 5 s até 15 min).
 #[derive(Default)]
-pub struct Series(pub(super) VecDeque<f64>);
+pub struct Series {
+    pub(super) raw: VecDeque<f64>,
+    coarse: VecDeque<f64>,
+}
 
 impl Series {
     pub fn push(&mut self, v: f64) {
-        if self.0.len() == HISTORY {
-            self.0.pop_front();
+        if self.raw.len() == HISTORY {
+            self.raw.pop_front();
         }
         // NaN = coleta sem valor: lacuna no gráfico (um 0 falso pareceria uso zero).
-        self.0
+        self.raw
             .push_back(if v.is_finite() || v.is_nan() { v } else { 0.0 });
         // Mantém a fatia única contígua na escrita (1×/tick) para o desenho ler via `&self`.
-        self.0.make_contiguous();
+        self.raw.make_contiguous();
+    }
+
+    /// Pushes `v` to the fast ring and updates the 5 s max-pooled coarse ring (opening a new
+    /// coarse bucket when `new_bucket` is true or the coarse ring is empty).
+    pub(super) fn push_timed(&mut self, v: f64, new_bucket: bool) {
+        self.push(v);
+        let c = if v.is_finite() { v } else { f64::NAN };
+        if new_bucket || self.coarse.is_empty() {
+            if self.coarse.len() == COARSE_HISTORY {
+                self.coarse.pop_front();
+            }
+            self.coarse.push_back(c);
+            self.coarse.make_contiguous();
+        } else if c.is_finite()
+            && let Some(last) = self.coarse.back_mut()
+        {
+            *last = if last.is_finite() { last.max(c) } else { c };
+        }
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.raw.clear();
+        self.coarse.clear();
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.raw.is_empty()
     }
 
     pub(super) fn values(&self) -> &[f64] {
-        debug_assert!(self.0.as_slices().1.is_empty());
-        self.0.as_slices().0
+        debug_assert!(self.raw.as_slices().1.is_empty());
+        self.raw.as_slices().0
+    }
+
+    fn coarse_values(&self) -> &[f64] {
+        debug_assert!(self.coarse.as_slices().1.is_empty());
+        self.coarse.as_slices().0
+    }
+
+    /// Selects the ring buffer and total sample span for a fixed `window` (`1m`/`5m`/`15m`).
+    fn source_for_window(&self, window: GraphWindow, interval_ms: u64) -> (&[f64], usize) {
+        let secs = window.secs().unwrap_or(60);
+        let span_ms = secs * 1000;
+        let step_ms = interval_ms.max(100);
+        if (HISTORY as u64).saturating_mul(step_ms) >= span_ms {
+            (self.values(), (span_ms / step_ms).max(1) as usize)
+        } else {
+            (
+                self.coarse_values(),
+                (span_ms / COARSE_STEP_MS).max(1) as usize,
+            )
+        }
+    }
+
+    /// Samples for drawing a graph with `slots` sub-columns (`width * 2`).
+    /// In `GraphWindow::Auto`, borrows `raw` with zero allocation; in fixed windows (`1m`/`5m`/`15m`),
+    /// resamples right-aligned using max-pooling so short spikes are preserved.
+    pub(super) fn window_samples(
+        &self,
+        window: GraphWindow,
+        interval_ms: u64,
+        slots: usize,
+    ) -> Cow<'_, [f64]> {
+        if window == GraphWindow::Auto || slots == 0 {
+            return Cow::Borrowed(self.values());
+        }
+        let (src, win_len) = self.source_for_window(window, interval_ms);
+        let tail = &src[src.len().saturating_sub(win_len)..];
+        if tail.is_empty() {
+            return Cow::Borrowed(&[]);
+        }
+        let pad = win_len - tail.len();
+        let mut out = Vec::with_capacity(slots);
+        for i in 0..slots {
+            let start = i * win_len / slots;
+            let end = ((i + 1) * win_len / slots).max(start + 1).min(win_len);
+            let s = start.max(pad);
+            let e = end.max(pad);
+            if s >= e {
+                out.push(f64::NAN);
+                continue;
+            }
+            let mut best = f64::NAN;
+            for &v in &tail[(s - pad)..(e - pad)] {
+                if v.is_finite() {
+                    best = if best.is_finite() { best.max(v) } else { v };
+                }
+            }
+            out.push(best);
+        }
+        Cow::Owned(out)
     }
 
     /// Maior valor entre as últimas `n` amostras.
@@ -483,17 +579,50 @@ impl Series {
             .fold(0.0, f64::max)
     }
 
+    /// Maximum finite value in the visible graph window.
+    pub(super) fn window_max(
+        &self,
+        window: GraphWindow,
+        interval_ms: u64,
+        auto_samples: usize,
+    ) -> f64 {
+        if window == GraphWindow::Auto {
+            return self.max_of(auto_samples);
+        }
+        let (src, win_len) = self.source_for_window(window, interval_ms);
+        src[src.len().saturating_sub(win_len)..]
+            .iter()
+            .copied()
+            .fold(0.0, f64::max)
+    }
+
     /// Há ao menos um ponto finito na série inteira (falso quando só sobraram lacunas `NaN`).
     pub(super) fn has_finite(&self) -> bool {
-        self.0.iter().any(|v| v.is_finite())
+        self.raw.iter().any(|v| v.is_finite()) || self.coarse.iter().any(|v| v.is_finite())
     }
 
     /// Há ao menos um ponto finito nas últimas `n` amostras (janela visível do gráfico).
     pub(super) fn has_finite_in(&self, n: usize) -> bool {
-        let len = self.0.len();
-        self.0
+        let len = self.raw.len();
+        self.raw
             .iter()
             .skip(len.saturating_sub(n))
+            .any(|v| v.is_finite())
+    }
+
+    /// Whether there is at least one finite sample in the visible graph window.
+    pub(super) fn has_finite_in_window(
+        &self,
+        window: GraphWindow,
+        interval_ms: u64,
+        auto_samples: usize,
+    ) -> bool {
+        if window == GraphWindow::Auto {
+            return self.has_finite_in(auto_samples);
+        }
+        let (src, win_len) = self.source_for_window(window, interval_ms);
+        src[src.len().saturating_sub(win_len)..]
+            .iter()
             .any(|v| v.is_finite())
     }
 }
@@ -577,6 +706,9 @@ pub struct State {
     /// FPS mais recente e o pior frametime (ms) desde o último tick da UI.
     pending_fps: Option<f64>,
     pending_ft: Option<f64>,
+    /// Elapsed ms in the current 5 s coarse graph bucket (shared across Overview series).
+    coarse_bucket_ms: u64,
+    coarse_started: bool,
     pub(super) session: Session,
     /// Aba Processos: a última lista (só chega com a aba visível), cursor, ordem e filtro.
     pub procs: Option<Metric<Vec<Proc>>>,
@@ -616,6 +748,7 @@ pub struct State {
     pub debug: bool,
     pub proc_user_col: bool,
     pub proc_disk_col: bool,
+    pub graph_window: GraphWindow,
     /// Taxa de atualização do monitor principal (teto do gráfico de FPS); vem de fora.
     pub refresh_hz: Option<u32>,
     /// Tema atual (menu de opções, gravado no config).
@@ -748,6 +881,7 @@ impl State {
             debug: self.debug,
             proc_user_col: self.proc_user_col,
             proc_disk_col: self.proc_disk_col,
+            graph_window: self.graph_window,
         }
     }
 
@@ -767,6 +901,12 @@ impl State {
         self.debug = p.debug;
         self.proc_user_col = p.proc_user_col;
         self.proc_disk_col = p.proc_disk_col;
+        self.graph_window = p.graph_window;
+    }
+
+    /// Cycles the Overview graph time window (`auto` → `1 min` → `5 min` → `15 min`).
+    pub fn cycle_graph_window(&mut self) {
+        self.graph_window = self.graph_window.next();
     }
 
     /// Posição da GPU exibida numa lista de `n` GPUs (a 1ª se a escolhida sumiu).
@@ -1163,10 +1303,23 @@ impl State {
     /// mesmo ritmo) e os extremos da sessão.
     pub fn push_fast(&mut self, f: impl Into<Arc<Fast>>) {
         let f = f.into();
+        let step = self.interval_ms.max(100);
+        let new_bucket = if self.coarse_started {
+            self.coarse_bucket_ms = self.coarse_bucket_ms.saturating_add(step);
+            if self.coarse_bucket_ms >= COARSE_STEP_MS {
+                self.coarse_bucket_ms %= COARSE_STEP_MS;
+                true
+            } else {
+                false
+            }
+        } else {
+            self.coarse_started = true;
+            true
+        };
         let usage = |m: &Metric<f64>| m.as_ref().map_or(f64::NAN, |v| v / 100.0);
         if let Ok(c) = &f.cpu {
-            self.cpu.push(usage(&c.usage));
-            self.cpu_kernel.push(usage(&c.kernel));
+            self.cpu.push_timed(usage(&c.usage), new_bucket);
+            self.cpu_kernel.push_timed(usage(&c.kernel), new_bucket);
             if let Ok(v) = &c.usage {
                 self.session.cpu.update(*v);
             }
@@ -1175,9 +1328,9 @@ impl State {
                 self.cores_kernel.resize_with(per.len(), Series::default);
                 let kern = c.kernel_per_logical.as_ref().ok();
                 for (i, (s, v)) in self.cores.iter_mut().zip(per).enumerate() {
-                    s.push(v / 100.0);
+                    s.push_timed(v / 100.0, new_bucket);
                     let k = kern.and_then(|k| k.get(i)).copied().unwrap_or(0.0);
-                    self.cores_kernel[i].push(k / 100.0);
+                    self.cores_kernel[i].push_timed(k / 100.0, new_bucket);
                 }
             }
         }
@@ -1194,7 +1347,10 @@ impl State {
             for (s, g) in self.gpu.iter_mut().zip(list) {
                 let (_, v) = busiest_engine(g);
                 let any = [&g.usage, &g.encoder, &g.decoder].iter().any(|m| m.is_ok());
-                s.push(if any { f64::from(v) / 100.0 } else { f64::NAN });
+                s.push_timed(
+                    if any { f64::from(v) / 100.0 } else { f64::NAN },
+                    new_bucket,
+                );
             }
             self.gpu_video.resize_with(list.len(), Default::default);
             for (s, g) in self.gpu_video.iter_mut().zip(list) {
@@ -1217,7 +1373,10 @@ impl State {
                     &other2,
                 ];
                 for (s, m) in s.iter_mut().zip(all) {
-                    s.push(m.as_ref().map_or(f64::NAN, |v| f64::from(*v) / 100.0));
+                    s.push_timed(
+                        m.as_ref().map_or(f64::NAN, |v| f64::from(*v) / 100.0),
+                        new_bucket,
+                    );
                 }
             }
         }
@@ -1272,7 +1431,7 @@ impl State {
                 self.disks
                     .entry(d.number)
                     .or_default()
-                    .push(usage(&d.active));
+                    .push_timed(usage(&d.active), new_bucket);
             }
         }
         if let Ok(list) = &f.nics {
@@ -1283,11 +1442,11 @@ impl State {
                 self.send
                     .entry(n.alias.clone())
                     .or_default()
-                    .push(v(&n.send));
+                    .push_timed(v(&n.send), new_bucket);
                 self.recv
                     .entry(n.alias.clone())
                     .or_default()
-                    .push(v(&n.recv));
+                    .push_timed(v(&n.recv), new_bucket);
                 if let Ok(s) = &n.send {
                     self.session
                         .send
@@ -1314,25 +1473,26 @@ impl State {
         let game = self.fps.as_ref().and_then(|f| f.game.as_ref().ok());
         if game.is_some() || fps.is_some() || ft.is_some() {
             let now = game.and_then(|g| g.fps.as_ref().ok().copied());
-            self.game_fps.push(fps.or(now).unwrap_or(0.0));
+            self.game_fps
+                .push_timed(fps.or(now).unwrap_or(0.0), new_bucket);
             // Frames reais (frame gen): a parte de baixo do gráfico de FPS, mais escura.
             let real = game.and_then(|g| g.framegen).map(|fg| fg.real_fps);
-            self.game_real.push(real.unwrap_or(f64::NAN));
-            self.game_ft.push(ft.unwrap_or(f64::NAN));
-        } else if !self.game_fps.0.is_empty() {
-            self.game_fps.push(f64::NAN);
-            self.game_real.push(f64::NAN);
-            self.game_ft.push(f64::NAN);
+            self.game_real
+                .push_timed(real.unwrap_or(f64::NAN), new_bucket);
+            self.game_ft.push_timed(ft.unwrap_or(f64::NAN), new_bucket);
+        } else if !self.game_fps.is_empty() {
+            self.game_fps.push_timed(f64::NAN, new_bucket);
+            self.game_real.push_timed(f64::NAN, new_bucket);
+            self.game_ft.push_timed(f64::NAN, new_bucket);
             // Depois que toda a série antiga rolou para fora do histórico, limpa para o ocioso
             // voltar ao estado inicial sem rótulos de escala vazios.
             if !self.game_fps.has_finite() && !self.game_ft.has_finite() {
-                self.game_fps.0.clear();
-                self.game_real.0.clear();
-                self.game_ft.0.clear();
+                self.game_fps.clear();
+                self.game_real.clear();
+                self.game_ft.clear();
             }
         }
         self.fast = Some(f);
-        let step = self.interval_ms.max(100);
         self.update_sensors(step);
     }
 
@@ -1615,5 +1775,84 @@ mod temp_history_properties {
             prop_assert!(last == expected || (last.is_nan() && expected.is_nan()));
             prop_assert_eq!(s.0.len(), 1);
         }
+    }
+}
+
+#[cfg(test)]
+mod graph_window_tests {
+    use super::*;
+
+    #[test]
+    fn auto_borrows_raw_and_fixed_window_preserves_spikes_and_right_aligns() {
+        let mut s = Series::default();
+        for i in 0..300u32 {
+            let v = if i == 123 { 0.95 } else { 0.10 };
+            s.push_timed(v, i % 5 == 0);
+        }
+        // Auto borrows raw directly without allocation.
+        let auto = s.window_samples(GraphWindow::Auto, 1000, 60);
+        assert!(matches!(auto, Cow::Borrowed(_)));
+        assert_eq!(auto.len(), 300);
+
+        // 5 min at 1000 ms (300 samples) into 60 sub-columns: max-pooling preserves the 0.95 spike.
+        let win5 = s.window_samples(GraphWindow::Min5, 1000, 60);
+        assert_eq!(win5.len(), 60);
+        let peak = win5
+            .iter()
+            .copied()
+            .filter(|v| v.is_finite())
+            .reduce(f64::max);
+        assert_eq!(peak, Some(0.95));
+
+        // 15 min at 1000 ms (900 samples) with only 300 samples recorded: left 2/3 is NaN, right 1/3 holds data.
+        let win15 = s.window_samples(GraphWindow::Min15, 1000, 90);
+        assert_eq!(win15.len(), 90);
+        assert!(win15[..60].iter().all(|v| v.is_nan()));
+        assert!(win15[60..].iter().all(|v| v.is_finite()));
+        assert_eq!(
+            win15
+                .iter()
+                .copied()
+                .filter(|v| v.is_finite())
+                .reduce(f64::max),
+            Some(0.95)
+        );
+    }
+
+    #[test]
+    fn coarse_ring_covers_15_minutes_at_100ms_interval() {
+        let mut s = Series::default();
+        // 3000 ticks at 100 ms = 300 s (5 min); raw only holds the last 100 s (1000 ticks).
+        // Put a spike at t = 50 s (tick 500): already evicted from `raw`, preserved in `coarse`!
+        let mut bucket_ms = 0u64;
+        for tick in 0..3000u32 {
+            let new_bucket = if tick == 0 {
+                true
+            } else {
+                bucket_ms += 100;
+                if bucket_ms >= COARSE_STEP_MS {
+                    bucket_ms %= COARSE_STEP_MS;
+                    true
+                } else {
+                    false
+                }
+            };
+            let v = if tick == 500 { 0.88 } else { 0.05 };
+            s.push_timed(v, new_bucket);
+        }
+        // Raw ring no longer contains tick 500.
+        assert!(s.values().iter().all(|&v| v < 0.1));
+        // 5 min window at 100 ms switches to the coarse 5 s ring and recovers the 0.88 spike.
+        let win5 = s.window_samples(GraphWindow::Min5, 100, 60);
+        assert_eq!(win5.len(), 60);
+        assert_eq!(
+            win5.iter()
+                .copied()
+                .filter(|v| v.is_finite())
+                .reduce(f64::max),
+            Some(0.88)
+        );
+        assert_eq!(s.window_max(GraphWindow::Min5, 100, 120), 0.88);
+        assert!(s.has_finite_in_window(GraphWindow::Min5, 100, 120));
     }
 }

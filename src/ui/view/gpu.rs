@@ -12,7 +12,7 @@ use super::{
     TEMP_BAR_W, aligned_bar_text_w, bar_line, bar_sep, boxed, boxed_subject, brief, col_label,
     col_w, draw_bar_row, draw_temp_bar, empty_box, faded, failed_span, label, line, metric,
     metric_styled, minmax, missing, put, section_divider, sep, temp_color, text, usage_color,
-    v_divider, with_failure, wrap,
+    v_divider, with_failure, with_window_label, wrap,
 };
 use crate::fmt::{bytes, num};
 use crate::i18n::tr;
@@ -275,9 +275,10 @@ pub(super) fn draw_gpu(
     } else {
         "gpu".to_string()
     };
+    let right_label = with_window_label(st, "");
     let block = with_failure(
         // A engine ativa já está no cabeçalho do gráfico e no painel (em negrito).
-        boxed_subject(&gpu, g.name.as_ref().ok().map(String::as_str), ""),
+        boxed_subject(&gpu, g.name.as_ref().ok().map(String::as_str), &right_label),
         g.name.as_ref().err(),
     );
     let inner = block.inner(area);
@@ -391,14 +392,16 @@ pub(super) fn draw_gpu(
         graph.y + graph_top,
         graph.width.saturating_sub(1),
         graph.height.saturating_sub(graph_top),
-    );
+    )
+    .intersection(graph);
+    let slots = usize::from(gr.width) * 2;
+    let gpu_pts = st
+        .gpu
+        .get(sel)
+        .map(|s| s.window_samples(st.graph_window, st.interval_ms, slots));
     frame.render_widget(
-        Graph::new(
-            st.gpu.get(sel).map_or(&[][..], Series::values),
-            GraphColor::Height,
-        )
-        .with_baseline(th().dim),
-        gr.intersection(graph),
+        Graph::new(gpu_pts.as_deref().unwrap_or(&[]), GraphColor::Height).with_baseline(th().dim),
+        gr,
     );
     // Folga de 1 coluna antes do divisor do termômetro (espelhando a grade da CPU).
     let panel_draw = if show_temp {
@@ -411,7 +414,13 @@ pub(super) fn draw_gpu(
     } else {
         panel
     };
-    draw_engine_cells(frame, panel_draw, &cells, st.gpu_video.get(sel));
+    draw_engine_cells(
+        frame,
+        panel_draw,
+        &cells,
+        st.gpu_video.get(sel),
+        (st.graph_window, st.interval_ms),
+    );
 
     // Leituras da placa (clocks, temp, potência, ventoinhas, PCIe/driver) acima do divisor.
     put(frame, Paragraph::new(details.card), card_area, inner);
@@ -614,6 +623,7 @@ fn draw_engine_cells(
     area: Rect,
     cells: &[EngineCell],
     series: Option<&[Series; 6]>,
+    win: (crate::config::GraphWindow, u64),
 ) {
     let n = cells.len() as u16;
     if n == 0 || area.width == 0 || area.height == 0 {
@@ -725,10 +735,12 @@ fn draw_engine_cells(
                 cell.y + 1,
                 cell.width,
                 cell.height.saturating_sub(1),
-            );
+            )
+            .intersection(cell);
+            let pts = s.window_samples(win.0, win.1, usize::from(g.width) * 2);
             frame.render_widget(
-                Graph::new(s.values(), GraphColor::Height).with_baseline(th().dim),
-                g.intersection(cell),
+                Graph::new(&pts, GraphColor::Height).with_baseline(th().dim),
+                g,
             );
         }
     }
@@ -932,6 +944,14 @@ fn nvml_rows(
             Span::raw(" "),
             metric_styled(&g.temp_slowdown, th().label, |v| {
                 format!("({} {v} °C)", tr("slowdown"))
+            }),
+        ]);
+    }
+    if !is_neutral(&g.temp_margin) {
+        temp_row.extend([
+            Span::raw(" "),
+            metric_styled(&g.temp_margin, th().label, |v| {
+                format!("({} {v} °C)", tr("margin"))
             }),
         ]);
     }

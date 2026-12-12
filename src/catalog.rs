@@ -520,6 +520,9 @@ impl Gpu {
             &self.temp_slowdown,
             |x| format!("{x} °C"),
         );
+        metric(v, "temp_margin", "Thermal margin", &self.temp_margin, |x| {
+            format!("{x} °C")
+        });
         metric(
             v,
             "clock_graphics",

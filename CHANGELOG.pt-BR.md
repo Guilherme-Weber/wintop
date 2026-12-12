@@ -10,6 +10,15 @@ Todas as mudanças relevantes do projeto. Formato baseado em
 
 ### Adicionado
 
+- Janela de tempo dos gráficos na aba **Geral** (`w` na Geral ou `F2` Opções -> Geral, salva em
+  `graph_window` no `config.toml`): alterna ao vivo entre `auto` (largura do painel), `1 min`,
+  `5 min` e `15 min` com max-pooling que preserva picos curtos e um segundo anel de 5 s para manter
+  janelas de 5 e 15 min mesmo em intervalos de 100 ms. Janelas fixas mostram o rótulo (`1 min`,
+  `5 min`, `15 min`) na borda das caixas.
+- **GPU** (NVIDIA): leitura da margem térmica até o throttle via `nvmlDeviceGetMarginTemperature`
+  (carregado de `System32\nvml.dll`), exibida como `(margem X °C)` na caixa da GPU na aba Geral,
+  acompanhada com mínimo/máximo da sessão em **Margem térmica** na aba **Sensores** e exposta em
+  `gpu.N.temp_margin` no `--check --json` (estado neutro quando não suportada pelo driver/fabricante).
 - Aba **Processos**: coleta atualizada para `NtQuerySystemInformation(SystemFullProcessInformation)`
   (classe 148, sem abrir handles de processo, com fallback automático para a classe 5 sem elevação),
   adicionando as colunas ordenáveis `Usuário` e `Disco` real (alternáveis em `F2` Opções ->

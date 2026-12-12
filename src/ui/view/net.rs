@@ -10,9 +10,11 @@ use ratatui::widgets::Paragraph;
 
 use super::state::{MinMax, Series, State};
 use super::{
-    boxed, empty_box, faded, failed, label, line, metric_styled, missing, put, sep, text, wrap,
+    boxed_subject, empty_box, faded, failed, label, line, metric_styled, missing, put, sep, text,
+    with_window_label, wrap,
 };
 use crate::fmt::{bits, bytes};
+use crate::i18n::tr;
 use crate::model::{Missing, Nic, WifiInfo};
 use crate::ui::theme::th;
 use crate::ui::widgets::{Graph, GraphColor};
@@ -76,7 +78,8 @@ pub(super) fn draw_net(frame: &mut Frame<'_>, area: Rect, st: &State) {
         empty_box(frame, area, "net", nics);
         return;
     };
-    let block = boxed("net", "↑ send  ↓ receive");
+    let right_label = with_window_label(st, &tr("↑ send  ↓ receive"));
+    let block = boxed_subject("net", None, &right_label);
     let inner = block.inner(area);
     frame.render_widget(block, area);
     // Só o estado neutro ("disconnected") vai para a linha de desconectadas; falha aparece.
@@ -219,8 +222,11 @@ pub(super) fn draw_net(frame: &mut Frame<'_>, area: Rect, st: &State) {
         }
         if graph_h >= 2 {
             let n_samples = usize::from(inner.width) * 2;
-            let peak =
-                |m: &HashMap<String, Series>| m.get(&n.alias).map_or(0.0, |s| s.max_of(n_samples));
+            let peak = |m: &HashMap<String, Series>| {
+                m.get(&n.alias).map_or(0.0, |s| {
+                    s.window_max(st.graph_window, st.interval_ms, n_samples)
+                })
+            };
             let scale = peak(&st.send).max(peak(&st.recv)).max(NET_FLOOR);
             // Com ≥ 3 linhas, a escala ganha linha própria acima do gráfico (nunca sobrescreve
             // os picos mais recentes) e upload/download ficam com alturas exatamente simétricas.
@@ -247,15 +253,18 @@ pub(super) fn draw_net(frame: &mut Frame<'_>, area: Rect, st: &State) {
                 ),
             ] {
                 if let Some(s) = series {
+                    let rect = Rect::new(inner.x, top, inner.width, h).intersection(inner);
+                    let pts = s.window_samples(
+                        st.graph_window,
+                        st.interval_ms,
+                        usize::from(rect.width) * 2,
+                    );
                     // Linha de base apagada no meio: placa parada continua com o eixo visível.
-                    let g = Graph::new(s.values(), GraphColor::Fixed(color))
+                    let g = Graph::new(&pts, GraphColor::Fixed(color))
                         .with_scale(scale)
                         .with_baseline(th().dim);
                     let g = if inverted { g.inverted() } else { g };
-                    frame.render_widget(
-                        g,
-                        Rect::new(inner.x, top, inner.width, h).intersection(inner),
-                    );
+                    frame.render_widget(g, rect);
                 }
             }
             y += graph_h;

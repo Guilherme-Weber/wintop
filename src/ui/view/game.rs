@@ -10,7 +10,7 @@ use ratatui::widgets::Paragraph;
 use super::state::State;
 use super::{
     bar_sep, boxed, boxed_subject, failed_span, label, line, metric, metric_styled, minmax,
-    missing, put, sep, v_divider, waiting, wrap,
+    missing, put, sep, v_divider, waiting, with_window_label, wrap,
 };
 use crate::fmt::num;
 use crate::model::{FrameSource, Missing};
@@ -58,7 +58,11 @@ pub(super) fn draw_game(frame: &mut Frame<'_>, area: Rect, st: &State) {
     // Só mostra escala e aviso do histórico enquanto ainda houver pontos finitos na janela visível.
     let vis_samples = usize::from(area.width.saturating_sub(2) / 2) * 2;
     let has_history =
-        st.game_fps.has_finite_in(vis_samples) || st.game_ft.has_finite_in(vis_samples);
+        st.game_fps
+            .has_finite_in_window(st.graph_window, st.interval_ms, vis_samples)
+            || st
+                .game_ft
+                .has_finite_in_window(st.graph_window, st.interval_ms, vis_samples);
     let block = match g {
         Some(g) => {
             // Sem resolução: a causa vai para as linhas de baixo, com a cor do estado.
@@ -73,10 +77,17 @@ pub(super) fn draw_game(frame: &mut Frame<'_>, area: Rect, st: &State) {
                 (FrameSource::Approx, false) => "approx. (game opened before wintop)",
                 (FrameSource::Approx, true) => "approx. (frametime pipe failed)",
             };
-            boxed_subject("game", Some(&subject), &crate::i18n::tr(source))
+            let right_label = with_window_label(st, &crate::i18n::tr(source));
+            boxed_subject("game", Some(&subject), &right_label)
         }
-        None if rtss_failed => boxed("game · RTSS unavailable", ""),
-        None => boxed("game · idle", ""),
+        None if rtss_failed => {
+            let right_label = with_window_label(st, "");
+            boxed_subject("game · RTSS unavailable", None, &right_label)
+        }
+        None => {
+            let right_label = with_window_label(st, "");
+            boxed_subject("game · idle", None, &right_label)
+        }
     };
     let inner = block.inner(area);
     frame.render_widget(block, area);
@@ -152,9 +163,10 @@ pub(super) fn draw_game(frame: &mut Frame<'_>, area: Rect, st: &State) {
     // FPS: teto na taxa do monitor (ou em degraus pelo máximo visível).
     let n = usize::from(fps_area.width) * 2;
     // Teto = taxa do monitor principal (acima dela, cor própria); sem ela, degraus pelo máximo.
-    let ceil = st
-        .refresh_hz
-        .map_or_else(|| fps_ceiling(st.game_fps.max_of(n)), f64::from);
+    let ceil = st.refresh_hz.map_or_else(
+        || fps_ceiling(st.game_fps.window_max(st.graph_window, st.interval_ms, n)),
+        f64::from,
+    );
     let ceil_label = if st.refresh_hz.is_some() {
         format!("{} Hz", num(ceil, 0))
     } else {
@@ -214,9 +226,17 @@ pub(super) fn draw_game(frame: &mut Frame<'_>, area: Rect, st: &State) {
         fps_area.y + 1,
         fps_area.width,
         fps_area.height.saturating_sub(1),
-    );
+    )
+    .intersection(fps_area);
+    let fps_slots = usize::from(gr.width) * 2;
+    let fps_pts = st
+        .game_fps
+        .window_samples(st.graph_window, st.interval_ms, fps_slots);
+    let real_pts = st
+        .game_real
+        .window_samples(st.graph_window, st.interval_ms, fps_slots);
     let mut fps_graph = Graph::new(
-        st.game_fps.values(),
+        &fps_pts,
         GraphColor::Bands {
             base: th().fps,
             over: th().fps_over,
@@ -224,12 +244,12 @@ pub(super) fn draw_game(frame: &mut Frame<'_>, area: Rect, st: &State) {
             low_at: FPS_LOW / ceil,
         },
     )
-    .with_under(st.game_real.values())
+    .with_under(&real_pts)
     .with_scale(ceil);
     if has_history {
         fps_graph = fps_graph.with_baseline(th().dim);
     }
-    frame.render_widget(fps_graph, gr.intersection(fps_area));
+    frame.render_widget(fps_graph, gr);
 
     // Frametime: teto fixo de 50 ms; picos acima do limite na cor de pico do tema.
     let head = head_fit(
@@ -274,9 +294,13 @@ pub(super) fn draw_game(frame: &mut Frame<'_>, area: Rect, st: &State) {
         ft_area.y + 1,
         ft_area.width,
         ft_area.height.saturating_sub(1),
-    );
+    )
+    .intersection(ft_area);
+    let ft_pts =
+        st.game_ft
+            .window_samples(st.graph_window, st.interval_ms, usize::from(gr.width) * 2);
     let mut ft_graph = Graph::new(
-        st.game_ft.values(),
+        &ft_pts,
         GraphColor::Threshold {
             base: th().frametime,
             alert: th().frametime_spike,
@@ -287,7 +311,7 @@ pub(super) fn draw_game(frame: &mut Frame<'_>, area: Rect, st: &State) {
     if has_history {
         ft_graph = ft_graph.with_baseline(th().dim);
     }
-    frame.render_widget(ft_graph, gr.intersection(ft_area));
+    frame.render_widget(ft_graph, gr);
 }
 
 /// As duas linhas de detalhe do jogo em foco.

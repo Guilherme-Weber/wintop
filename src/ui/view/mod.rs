@@ -304,6 +304,16 @@ fn boxed(title: &str, right: &str) -> Block<'static> {
     boxed_subject(title, None, &tr(right))
 }
 
+/// Appends the active fixed graph time window (`1 min`, `5 min`, `15 min`) to a panel's right
+/// border label; returns `right` unchanged when `graph_window == GraphWindow::Auto`.
+fn with_window_label(st: &State, right: &str) -> String {
+    match st.graph_window {
+        crate::config::GraphWindow::Auto => right.to_string(),
+        w if right.is_empty() => w.label().to_string(),
+        w => format!("{right} · {}", w.label()),
+    }
+}
+
 /// Como `boxed`, com `subject` literal (não traduzido por `tr`: modelo de hardware, título de
 /// jogo) após `" · "` quando presente, e `right` já no idioma da interface.
 fn boxed_subject(title: &str, subject: Option<&str>, right: &str) -> Block<'static> {
@@ -591,6 +601,10 @@ const HELP: &[(&str, &str)] = &[
     (
         "f",
         "Overview: hide or show the game box (FPS and frametime)",
+    ),
+    (
+        "w",
+        "Overview: cycle graph time window (auto, 1, 5, 15 min)",
     ),
     ("r", "reset session min/max and the game history"),
     ("g", "next GPU, with more than one (Overview, GPU)"),

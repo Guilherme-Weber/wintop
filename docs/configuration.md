@@ -33,6 +33,7 @@ Debug logs (when `debug = true`) are written as `wintop-debug.log` in the same d
 | `debug` | bool | `false` | `true`, `false` | Writes all collector errors (including transient/tolerated ones) to `wintop-debug.log`. |
 | `proc_user_col` | bool | `true` | `true`, `false` | Shows or hides the `User` column on the **Processes** tab. Toggled live in `F2` Options. |
 | `proc_disk_col` | bool | `true` | `true`, `false` | Shows or hides the real `Disk` column (separate from logical `I/O`) on the **Processes** tab. Toggled live in `F2` Options. |
+| `graph_window` | string | `"auto"` | `"auto"`, `"1m"`, `"5m"`, `"15m"` | Time window shown by **Overview** graphs (`auto` = 1 sample per sub-column; fixed windows use peak-preserving max-pooling and a 5 s coarse ring for short refresh intervals). Cycled live with `w` or in `F2` Options. |
 | `[rtss] ignored` | array of strings | 13 defaults | Lowercase `.exe` names | Executables hooked by RTSS that are never treated as the active game (browsers, overlays, Electron apps). |
 | `[colors]` | table | empty | `"#rrggbb"` hex strings | Per-token overrides layered over the selected `theme`. |
 
@@ -53,6 +54,7 @@ check_updates = true
 debug = false
 proc_user_col = true
 proc_disk_col = true
+graph_window = "auto"
 
 [rtss]
 ignored = [
@@ -113,7 +115,7 @@ Any individual color token can be overridden under `[colors]` using `"#rrggbb"` 
 | `1` – `4` or `Tab` / `Shift+Tab` | Switch tabs: **Overview**, **Processes**, **GPU**, **Sensors** |
 | `+` / `-` | Decrease or increase refresh interval in 100 ms steps (saved to `config.toml`) |
 | `p` or `Space` | Pause or resume screen updates (collectors keep running in the background) |
-| `F2` | Open or close the **Options** menu (also clickable via `[F2 Options]` in the tab bar): theme, language, graph symbols, network unit, mouse, start maximized, refresh interval, game box, Storage Space folding, process tree, `User` and `Disk` process columns, frametime alert, update checks, debug log, and open config folder (changes save immediately to `config.toml`) |
+| `F2` | Open or close the **Options** menu (also clickable via `[F2 Options]` in the tab bar): theme, language, graph symbols, network unit, mouse, start maximized, refresh interval, graph window, game box, Storage Space folding, process tree, `User` and `Disk` process columns, frametime alert, update checks, debug log, and open config folder (changes save immediately to `config.toml`) |
 | `r` | Reset session min/max values, the temperature history and the game FPS/frametime history |
 | `g` | Switch active GPU when more than one GPU is present (**Overview** and **GPU** tabs) |
 | `?` | Open or close the scrollable help overlay |
@@ -125,6 +127,7 @@ Any individual color token can be overridden under `[colors]` using `"#rrggbb"` 
 | --- | --- | --- |
 | Overview | `z` | Zoom one panel to full tab; press `z` to cycle panels, `Esc` to restore |
 | Overview | `f` | Hide or show the game box (reclaims space for CPU, GPU, and disks; saved to `config.toml`) |
+| Overview | `w` | Cycle Overview graph time window (`auto`, `1 min`, `5 min`, `15 min`; saved to `config.toml`) |
 | Processes, GPU | `↑` / `↓`, `j` / `k`, `PgUp` / `PgDn`, `Home` / `End` | Move row selection |
 | Processes, GPU | `←` / `→` | Change sort column |
 | Processes, GPU | `i` | Invert sort direction |
