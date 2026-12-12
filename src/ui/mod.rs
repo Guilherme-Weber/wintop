@@ -265,6 +265,9 @@ impl LoopRuntime<'_> {
                 c.proc_user_col = p.proc_user_col;
                 c.proc_disk_col = p.proc_disk_col;
                 c.graph_window = p.graph_window;
+                c.cpu_temp_alert_c = p.cpu_temp_alert_c;
+                c.gpu_temp_alert_c = p.gpu_temp_alert_c;
+                c.fps_drop_alert_pct = p.fps_drop_alert_pct;
                 if let Some(ev) = self.cfg.save(&c) {
                     handle_store_event(ev, self.cfg, st);
                 }
@@ -872,12 +875,13 @@ mod controller_tests {
         assert_eq!(st.filter, "game.exe");
         st.modal = view::Modal::None;
 
-        // `Tab` e `Shift+Tab` ciclam as 4 abas; `d` só atua na aba Geral. A visão do motor só
-        // é avisada quando muda (Sensores -> Geral não liga nem desliga coleta nenhuma).
+        // `Tab` e `Shift+Tab` ciclam as 5 abas; `d` não atua fora do menu. A visão do motor só
+        // é avisada quando muda (Sensores -> Eventos -> Geral não liga nem desliga coleta nenhuma).
         for (want, view_changed) in [
             (view::Tab::Processes, true),
             (view::Tab::Gpu, true),
             (view::Tab::Sensors, true),
+            (view::Tab::Events, false),
             (view::Tab::Overview, false),
         ] {
             let (dirty, eff) = st.on_key(key(KeyCode::Tab), &[], false);
@@ -893,7 +897,7 @@ mod controller_tests {
             );
         }
         let (_, _) = st.on_key(key(KeyCode::BackTab), &[], false);
-        assert_eq!(st.tab, view::Tab::Sensors);
+        assert_eq!(st.tab, view::Tab::Events);
         let (dirty, eff) = st.on_key(key(KeyCode::Char('d')), &[], false);
         assert!(!dirty && eff.is_empty());
 

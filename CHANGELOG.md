@@ -10,6 +10,13 @@ All notable changes to this project. The format is based on
 
 ### Added
 
+- **Events** tab (`5 Events`): dedicated 5th tab recording up to 200 session transitions in reverse
+  chronological order — GPU throttling (excluding `idle` and normal APU `power cap`, updating
+  duration and peak watts in place), CPU and GPU temperature alerts (with 2 °C hysteresis), game
+  session start/stop, FPS drops below the rolling average (with warm-up and 10 s cooldown), SMART
+  predicted disk failures, and disks below 10% free space. Includes category filtering (`←`/`→`:
+  All, GPU, CPU, Game, Disk), scrolling, clearing (`c`), and live-editable thresholds in `F2`
+  Options -> Alerts and events (`cpu_temp_alert_c`, `gpu_temp_alert_c`, `fps_drop_alert_pct`).
 - **Overview** graph time window (`w` on Overview or `F2` Options -> Overview, persisted as
   `graph_window` in `config.toml`): switch live between `auto` (panel width), `1 min`, `5 min`,
   and `15 min` with peak-preserving max-pooling and a secondary 5 s coarse ring buffer so 5 min

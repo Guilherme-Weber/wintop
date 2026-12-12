@@ -2,7 +2,7 @@
 source: src/ui/tests.rs
 expression: "pt_br(st_pt, 120, 30)"
 ---
-"  1 Geral   [2 Processos]   3 GPU    4 Sensores                           - 1000 ms +  │  up 0d 05:08:00  │  [F2 Opções]"
+"  1 Geral   [2 Processos]   3 GPU    4 Sensores    5 Eventos              - 1000 ms +  │  up 0d 05:08:00  │  [F2 Opções]"
 "╭ processos ────────────────────────────────────────────────────────────────────────────────────────────── 6 processos ╮"
 "│    PID Nome                    Usuário       CPU%▾    Memória   Confirm.  Threads       Disco     Leitura     Escrita│"
 "│   4242 deadlock.exe            guilw          31,2     6,0 GB    11,9 GB        3   78,1 KB/s           0           0│"
@@ -31,4 +31,4 @@ expression: "pt_br(st_pt, 120, 30)"
 "│                                                                                                                      │"
 "│                                                                                                                      │"
 "╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"
-" 1-4 abas  ↑↓ selecionar  ←→ ordenar  i inverter  / filtrar  ? ajuda  q sair    wintop v1.6.3 0,01% 25,0 MB  │  tudo OK "
+" 1-5 abas  ↑↓ selecionar  ←→ ordenar  i inverter  / filtrar  ? ajuda  q sair    wintop v1.6.3 0,01% 25,0 MB  │  tudo OK "

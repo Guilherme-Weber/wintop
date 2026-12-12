@@ -34,6 +34,9 @@ Debug logs (when `debug = true`) are written as `wintop-debug.log` in the same d
 | `proc_user_col` | bool | `true` | `true`, `false` | Shows or hides the `User` column on the **Processes** tab. Toggled live in `F2` Options. |
 | `proc_disk_col` | bool | `true` | `true`, `false` | Shows or hides the real `Disk` column (separate from logical `I/O`) on the **Processes** tab. Toggled live in `F2` Options. |
 | `graph_window` | string | `"auto"` | `"auto"`, `"1m"`, `"5m"`, `"15m"` | Time window shown by **Overview** graphs (`auto` = 1 sample per sub-column; fixed windows use peak-preserving max-pooling and a 5 s coarse ring for short refresh intervals). Cycled live with `w` or in `F2` Options. |
+| `cpu_temp_alert_c` | integer | `90` | `0` (off) or `50` to `115` | CPU temperature threshold (°C) for **Events** tab alerts (with 2 °C hysteresis). Changed live in `F2` Options. |
+| `gpu_temp_alert_c` | integer | `85` | `0` (off) or `50` to `115` | GPU temperature threshold (°C) for **Events** tab alerts (with 2 °C hysteresis). Changed live in `F2` Options. |
+| `fps_drop_alert_pct` | integer | `30` | `0` (off) or `10` to `90` | Percentage drop below rolling game FPS average that logs an **Events** tab alert (with 10 s cooldown). Changed live in `F2` Options. |
 | `[rtss] ignored` | array of strings | 13 defaults | Lowercase `.exe` names | Executables hooked by RTSS that are never treated as the active game (browsers, overlays, Electron apps). |
 | `[colors]` | table | empty | `"#rrggbb"` hex strings | Per-token overrides layered over the selected `theme`. |
 
@@ -55,6 +58,9 @@ debug = false
 proc_user_col = true
 proc_disk_col = true
 graph_window = "auto"
+cpu_temp_alert_c = 90
+gpu_temp_alert_c = 85
+fps_drop_alert_pct = 30
 
 [rtss]
 ignored = [
@@ -112,10 +118,10 @@ Any individual color token can be overridden under `[colors]` using `"#rrggbb"` 
 
 | Input | Action |
 | --- | --- |
-| `1` – `4` or `Tab` / `Shift+Tab` | Switch tabs: **Overview**, **Processes**, **GPU**, **Sensors** |
+| `1` – `5` or `Tab` / `Shift+Tab` | Switch tabs: **Overview**, **Processes**, **GPU**, **Sensors**, **Events** |
 | `+` / `-` | Decrease or increase refresh interval in 100 ms steps (saved to `config.toml`) |
 | `p` or `Space` | Pause or resume screen updates (collectors keep running in the background) |
-| `F2` | Open or close the **Options** menu (also clickable via `[F2 Options]` in the tab bar): theme, language, graph symbols, network unit, mouse, start maximized, refresh interval, graph window, game box, Storage Space folding, process tree, `User` and `Disk` process columns, frametime alert, update checks, debug log, and open config folder (changes save immediately to `config.toml`) |
+| `F2` | Open or close the **Options** menu (also clickable via `[F2 Options]` in the tab bar): theme, language, graph symbols, network unit, mouse, start maximized, refresh interval, graph window, game box, Storage Space folding, process tree, `User` and `Disk` process columns, frametime and event alert thresholds, update checks, debug log, and open config folder (changes save immediately to `config.toml`) |
 | `r` | Reset session min/max values, the temperature history and the game FPS/frametime history |
 | `g` | Switch active GPU when more than one GPU is present (**Overview** and **GPU** tabs) |
 | `?` | Open or close the scrollable help overlay |
@@ -141,6 +147,9 @@ Any individual color token can be overridden under `[colors]` using `"#rrggbb"` 
 | GPU | `Enter` | Inspect loaded GPU runtimes of selected process on demand (skipped on RTSS-hooked apps) |
 | Sensors | `↑` / `↓`, `PgUp` / `PgDn`, `Home` / `End` | Scroll sensor table |
 | Sensors | `z` | Cycle the view: table with temperature graphs, graphs only, table only (`Esc` returns to the first) |
+| Events | `↑` / `↓`, `j` / `k`, `PgUp` / `PgDn`, `Home` / `End` | Scroll session event log (newest first) |
+| Events | `←` / `→` | Filter events by category (**All**, **GPU**, **CPU**, **Game**, **Disk**) |
+| Events | `c` | Clear recorded events |
 
 ### Mouse controls
 

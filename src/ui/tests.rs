@@ -1983,9 +1983,19 @@ fn pt_br_sem_texto_esquecido() {
         let mut out = Vec::new();
         out.push(pt_br(filled(), 160, 48));
         out.push(pt_br(filled(), 80, 24));
-        for tab in [view::Tab::Processes, view::Tab::Gpu, view::Tab::Sensors] {
+        for tab in [
+            view::Tab::Processes,
+            view::Tab::Gpu,
+            view::Tab::Sensors,
+            view::Tab::Events,
+        ] {
             out.push(pt_br(tab_state(tab), 160, 30));
             out.push(pt_br(two_gpus(tab), 160, 30));
+        }
+        // Populated Events tab in pt-BR (all event kinds).
+        {
+            let st = sample_events_state();
+            out.push(pt_br(st, 120, 24));
         }
         let mut st = filled();
         st.modal = view::Modal::Help { offset: 0, max: 0 };
@@ -2901,6 +2911,63 @@ fn graph_window_cycle_and_thermal_margin_render() {
         out_pt.contains("(margem 43 °C)"),
         "missing pt-BR thermal margin:\n{out_pt}"
     );
+}
+
+fn sample_events_state() -> State {
+    let mut st = State::new(1000);
+    st.tab = view::Tab::Events;
+    st.clock = "21:14:02".into();
+    let mut f = fast(0);
+    if let Ok(disks) = &mut f.disks {
+        disks[0].letters = vec!["E:".into()];
+        disks[0].free = Ok((45 * GB, 1000 * GB));
+    }
+    if let Ok(cs) = &mut f.cpu_sensors {
+        cs.tctl = Ok(91.4);
+    }
+    if let Ok(gpus) = &mut f.gpus {
+        gpus[0].throttle = Ok(vec!["power cap"]);
+        gpus[0].power = Ok((286.0, 300.0));
+        gpus[0].temp = Ok(86);
+    }
+    st.push_fps(game());
+    st.push_fast(f);
+    let mut s = slow();
+    if let Ok(temps) = &mut s.disk_temps {
+        temps[0].health = Ok(true);
+    }
+    st.push_slow(s);
+    st
+}
+
+#[test]
+fn events_tab_renders_filters_and_clears() {
+    use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    let mut st_en = sample_events_state();
+    let en = render(&mut st_en, 120, 22);
+    insta::assert_snapshot!("events_tab", en);
+
+    let st_pt = sample_events_state();
+    insta::assert_snapshot!("events_tab_pt_br", pt_br(st_pt, 120, 22));
+
+    // Category filter with Right cycles All -> GPU -> CPU -> Game -> Disk -> All.
+    let mut st = sample_events_state();
+    let right = KeyEvent::new(KeyCode::Right, KeyModifiers::NONE);
+    let _ = st.on_key(right, &[], false);
+    assert_eq!(st.events_filter, view::EventFilter::Gpu);
+    let gpu_only = render(&mut st, 120, 22);
+    assert!(gpu_only.contains("power cap"), "{gpu_only}");
+    assert!(!gpu_only.contains("SMART predicts failure"), "{gpu_only}");
+
+    // `c` clears the recorded events cleanly.
+    let _ = st.on_key(
+        KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE),
+        &[],
+        false,
+    );
+    assert!(st.events.is_empty());
+    let cleared = render(&mut st, 120, 22);
+    assert!(cleared.contains("No events recorded yet"), "{cleared}");
 }
 
 /// As duas threads refazem as listas cada uma no seu tempo: a junção é sempre pelo `index` da
