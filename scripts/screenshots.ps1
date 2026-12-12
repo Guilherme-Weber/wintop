@@ -1,7 +1,8 @@
 <#
 .SYNOPSIS
     Regenerates the documentation screenshots (docs/images/overview.png, processes.png, gpu.png,
-    sensors.png) from the fixed data of the interface tests.
+    sensors.png, events.png, options.png, process-detail.png) from the fixed data of the interface
+    tests.
 
 .DESCRIPTION
     1. Runs the ignored test `capturas_da_documentacao`, which draws each tab on a test terminal
@@ -55,7 +56,7 @@ try {
     Pop-Location
 }
 
-foreach ($name in 'overview', 'processes', 'gpu', 'sensors') {
+foreach ($name in 'overview', 'processes', 'gpu', 'sensors', 'events', 'options', 'process-detail') {
     $html = Join-Path $work "$name.html"
     $size = (Get-Content (Join-Path $work "$name.size") -Raw).Trim()
     $png = Join-Path $out "$name.png"

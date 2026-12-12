@@ -708,7 +708,7 @@ fn proc(pid: u32, name: &str, cpu: f64, mem_mb: u64) -> crate::model::Proc {
     } else if name == "dwm.exe" {
         Some(std::sync::Arc::from("Window Manager\\DWM-1"))
     } else {
-        Some(std::sync::Arc::from("weber\\guilw"))
+        Some(std::sync::Arc::from("DESKTOP\\user"))
     };
     crate::model::Proc {
         pid,
@@ -2859,54 +2859,56 @@ fn options_menu_renders_and_records_hitboxes() {
     );
 }
 
+/// Processes tab with the Process Detail modal open on a fixed process (snapshots, screenshots).
+fn sample_detail_state() -> State {
+    let mut st = tab_state(view::Tab::Processes);
+    let p = proc(9120, "firefox.exe", 12.4, 1450);
+    let mut ui = view::ProcDetailUi::new(p, Some("explorer.exe".into()));
+    ui.path = view::DetailPath::Ready(Ok(r"C:\Program Files\Mozilla Firefox\firefox.exe".into()));
+    ui.conns = view::DetailConns::Ready(Ok(vec![
+        crate::collect::proc_net::ProcConn {
+            proto: crate::collect::proc_net::ConnProto::Tcp4,
+            local_addr: std::net::IpAddr::V4(std::net::Ipv4Addr::new(192, 168, 1, 10)),
+            local_port: 54120,
+            remote_addr: Some(std::net::IpAddr::V4(std::net::Ipv4Addr::new(
+                140, 82, 113, 4,
+            ))),
+            remote_port: 443,
+            state: Some("ESTABLISHED"),
+        },
+        crate::collect::proc_net::ProcConn {
+            proto: crate::collect::proc_net::ConnProto::Tcp4,
+            local_addr: std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED),
+            local_port: 8080,
+            remote_addr: None,
+            remote_port: 0,
+            state: Some("LISTEN"),
+        },
+        crate::collect::proc_net::ProcConn {
+            proto: crate::collect::proc_net::ConnProto::Udp4,
+            local_addr: std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED),
+            local_port: 5353,
+            remote_addr: None,
+            remote_port: 0,
+            state: None,
+        },
+    ]));
+    ui.started_at = Some("2026-12-12 09:14".into());
+    ui.elapsed_secs = Some(3 * 3600 + 12 * 60);
+    ui.cpu_hist = std::collections::VecDeque::from([3.0, 6.0, 12.4, 9.0, 14.0]);
+    ui.mem_hist = std::collections::VecDeque::from([
+        (1300 * MB) as f64,
+        (1380 * MB) as f64,
+        (1450 * MB) as f64,
+    ]);
+    st.modal = view::Modal::ProcDetail(Box::new(ui));
+    st
+}
+
 /// Process Detail modal snapshot (en-US and pt-BR) and clickable [o]/[c] hitboxes.
 #[test]
 fn proc_detail_modal_renders_and_records_hitboxes() {
-    let make_detail = || {
-        let mut st = tab_state(view::Tab::Processes);
-        let p = proc(9120, "firefox.exe", 12.4, 1450);
-        let mut ui = view::ProcDetailUi::new(p, Some("explorer.exe".into()));
-        ui.path =
-            view::DetailPath::Ready(Ok(r"C:\Program Files\Mozilla Firefox\firefox.exe".into()));
-        ui.conns = view::DetailConns::Ready(Ok(vec![
-            crate::collect::proc_net::ProcConn {
-                proto: crate::collect::proc_net::ConnProto::Tcp4,
-                local_addr: std::net::IpAddr::V4(std::net::Ipv4Addr::new(192, 168, 1, 10)),
-                local_port: 54120,
-                remote_addr: Some(std::net::IpAddr::V4(std::net::Ipv4Addr::new(
-                    140, 82, 113, 4,
-                ))),
-                remote_port: 443,
-                state: Some("ESTABLISHED"),
-            },
-            crate::collect::proc_net::ProcConn {
-                proto: crate::collect::proc_net::ConnProto::Tcp4,
-                local_addr: std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED),
-                local_port: 8080,
-                remote_addr: None,
-                remote_port: 0,
-                state: Some("LISTEN"),
-            },
-            crate::collect::proc_net::ProcConn {
-                proto: crate::collect::proc_net::ConnProto::Udp4,
-                local_addr: std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED),
-                local_port: 5353,
-                remote_addr: None,
-                remote_port: 0,
-                state: None,
-            },
-        ]));
-        ui.started_at = Some("2026-12-12 09:14".into());
-        ui.elapsed_secs = Some(3 * 3600 + 12 * 60);
-        ui.cpu_hist = std::collections::VecDeque::from([3.0, 6.0, 12.4, 9.0, 14.0]);
-        ui.mem_hist = std::collections::VecDeque::from([
-            (1300 * MB) as f64,
-            (1380 * MB) as f64,
-            (1450 * MB) as f64,
-        ]);
-        st.modal = view::Modal::ProcDetail(Box::new(ui));
-        st
-    };
+    let make_detail = sample_detail_state;
 
     let mut st_en = make_detail();
     let en = render(&mut st_en, 120, 30);
@@ -3011,6 +3013,11 @@ fn graph_window_cycle_and_thermal_margin_render() {
 }
 
 fn sample_events_state() -> State {
+    sample_events_state_with_game("deadlock.exe")
+}
+
+/// Events tab after one collection that triggers every category; `game` names the running game.
+fn sample_events_state_with_game(game_name: &str) -> State {
     let mut st = State::new(1000);
     st.tab = view::Tab::Events;
     st.clock = "21:14:02".into();
@@ -3027,7 +3034,11 @@ fn sample_events_state() -> State {
         gpus[0].power = Ok((286.0, 300.0));
         gpus[0].temp = Ok(86);
     }
-    st.push_fps(game());
+    let mut g = game();
+    if let Ok(gm) = &mut g.game {
+        gm.name = game_name.into();
+    }
+    st.push_fps(g);
     st.push_fast(f);
     let mut s = slow();
     if let Ok(temps) = &mut s.disk_temps {
@@ -3260,6 +3271,18 @@ fn capturas_da_documentacao() {
         }
         shots.push((name, st, w, h));
     }
+    // Screens added in 1.7.0: Events tab, F2 Options menu and the Process Detail modal.
+    let mut events = sample_events_state_with_game("game_d3d12.exe");
+    events.clock = "20:15:42".into();
+    shots.push(("events", events, 120, 22));
+    let mut options = filled();
+    options.theme_name = "default".into();
+    options.clock = "20:15:42".into();
+    options.modal = view::Modal::Options(view::OptionsUi::default());
+    shots.push(("options", options, 120, 30));
+    let mut detail = sample_detail_state();
+    detail.clock = "20:15:42".into();
+    shots.push(("process-detail", detail, 120, 30));
     // Nomes dos fixtures que não servem numa imagem pública (teste de nome longo em português).
     let rename = |n: &mut String| {
         if n == "deadlock.exe" {

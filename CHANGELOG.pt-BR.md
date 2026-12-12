@@ -8,6 +8,8 @@ Todas as mudanças relevantes do projeto. Formato baseado em
 
 ## [Não lançado]
 
+## [1.7.0] - 2026-12-12
+
 ### Adicionado
 
 - Aba **Processos** (conexões de rede): lê sockets TCP e UDP IPv4/IPv6 por processo via

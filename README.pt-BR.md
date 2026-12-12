@@ -20,21 +20,30 @@
   <img src="docs/images/overview.png" alt="Aba Overview do wintop mostrando CPU, RAM, GPU, VRAM, discos, rede e FPS ao vivo via ETW com DLSS Frame Generation 4x" width="100%" />
 </p>
 
-O `wintop` concentra num único executável nativo de 3,39 MiB o uso de CPU por thread, temperatura e potência de processadores AMD e Intel, detalhamento de RAM comprimida, I/O e temperatura de cada disco (incluindo Windows Storage Spaces), gráfico espelhado de rede com detalhes de Wi-Fi, telemetria nativa de GPU NVIDIA (NVML) e AMD (ADLX + ADL2), VRAM unificada para APUs, status de bateria em notebooks, VRAM por processo e FPS/frametime de jogos com DLSS, FSR e XeSS Frame Generation.
+O `wintop` concentra num único executável nativo de 3,70 MiB o uso de CPU por thread, temperatura e potência de processadores AMD e Intel, detalhamento de RAM comprimida, I/O e temperatura de cada disco (incluindo Windows Storage Spaces), gráfico espelhado de rede com detalhes de Wi-Fi, telemetria nativa de GPU NVIDIA (NVML) e AMD (ADLX + ADL2), VRAM unificada para APUs, status de bateria em notebooks, VRAM por processo e FPS/frametime de jogos com DLSS, FSR e XeSS Frame Generation.
 
 Todas as métricas seguem uma regra direta: aberto como administrador, nada falha em silêncio. Uma fonte com problema aparece em vermelho com a causa exata; estados vazios esperados (como um HDD em repouso ou placa de rede desconectada) aparecem em cinza.
 
 <details>
-<summary><strong>Mais capturas de tela: abas Processos, GPU por processo e Sensores</strong></summary>
+<summary><strong>Mais capturas de tela: Processos, detalhe do processo, GPU por processo, Sensores, Eventos e Opções</strong></summary>
 
 <p><strong>Aba Processos:</strong> listagem sem abrir handles via <code>SystemFullProcessInformation</code> (classe 148) com colunas <code>User</code> e <code>Disk</code> real, árvore de processos (<code>e</code>), filtro ao vivo (<code>/</code>), painel de detalhe com minigráficos de CPU/RAM e linha de comando sob demanda (<code>Enter</code>), balões de afinidade de CPU em grade (<code>a</code>) e prioridade (<code>n</code>) para o processo ou toda a árvore, pasta do executável no Explorer (<code>o</code>) e encerramento com confirmação (<code>Del</code>).</p>
 <p><img src="docs/images/processes.png" alt="Aba Processos do wintop" width="100%" /></p>
+
+<p><strong>Detalhe do processo (<code>Enter</code>):</strong> caminho, usuário, sessão, processo pai, horário de início, CPU e memória com minigráficos ao vivo, I/O real de disco e os sockets TCP e UDP do processo, tudo sem abrir o processo; a linha de comando só é lida ao apertar <code>c</code>, e nunca no jogo em execução ou num app com hook do RTSS.</p>
+<p><img src="docs/images/process-detail.png" alt="Detalhe do processo no wintop" width="100%" /></p>
 
 <p><strong>Aba GPU:</strong> VRAM local, compartilhada e paginada por processo, carga por engine e detecção sob demanda de runtimes (<code>Enter</code>, ignorada em jogos com hook do RTSS).</p>
 <p><img src="docs/images/gpu.png" alt="Aba GPU do wintop" width="100%" /></p>
 
 <p><strong>Aba Sensores:</strong> atual, mínimo e máximo da sessão para CPU, todas as GPUs e todos os discos (incluindo status SMART), além de gráficos temporais de até 1 hora para todas as temperaturas medidas (<code>z</code> amplia).</p>
 <p><img src="docs/images/sensors.png" alt="Aba Sensores do wintop" width="100%" /></p>
+
+<p><strong>Aba Eventos:</strong> as últimas 200 transições da sessão (throttle da GPU, alertas de temperatura de CPU e GPU, início e fim de jogo, quedas de FPS, falha prevista pelo SMART, pouco espaço em disco), filtradas por categoria com <code>←</code>/<code>→</code>; os limites ficam no menu de Opções.</p>
+<p><img src="docs/images/events.png" alt="Aba Eventos do wintop" width="100%" /></p>
+
+<p><strong>Menu de Opções (<code>F2</code>):</strong> ajustes de interface, Geral, Processos, alertas e atualizações, aplicados na hora e salvos no <code>config.toml</code> mantendo os comentários.</p>
+<p><img src="docs/images/options.png" alt="Menu de Opções do wintop" width="100%" /></p>
 
 </details>
 

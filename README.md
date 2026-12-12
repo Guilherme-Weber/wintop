@@ -20,21 +20,30 @@
   <img src="docs/images/overview.png" alt="wintop Overview tab showing CPU, RAM, GPU, VRAM, disks, network, and live ETW game FPS with DLSS 4x frame generation" width="100%" />
 </p>
 
-`wintop` puts per-thread CPU graphs, AMD and Intel package temperatures and power, compressed RAM breakdown, per-disk I/O and temperatures (including Windows Storage Spaces), mirrored network traffic with Wi-Fi details, native NVIDIA (NVML) and AMD (ADLX + ADL2) GPU telemetry, unified APU VRAM, laptop battery status, per-process VRAM, and real-time game FPS/frametime with DLSS, FSR, and XeSS Frame Generation into a single 3.39 MiB native executable.
+`wintop` puts per-thread CPU graphs, AMD and Intel package temperatures and power, compressed RAM breakdown, per-disk I/O and temperatures (including Windows Storage Spaces), mirrored network traffic with Wi-Fi details, native NVIDIA (NVML) and AMD (ADLX + ADL2) GPU telemetry, unified APU VRAM, laptop battery status, per-process VRAM, and real-time game FPS/frametime with DLSS, FSR, and XeSS Frame Generation into a single 3.70 MiB native executable.
 
 Every metric follows one rule: when running elevated, nothing fails silently. A broken sensor appears in red with its exact error message; expected empty states (such as a spun-down HDD or disconnected NIC) appear in gray.
 
 <details>
-<summary><strong>More screenshots: Processes, GPU per-process, and Sensors tabs</strong></summary>
+<summary><strong>More screenshots: Processes, Process Detail, GPU per-process, Sensors, Events, and Options</strong></summary>
 
 <p><strong>Processes tab:</strong> zero-handle listing via <code>SystemFullProcessInformation</code> (class 148) with <code>User</code> and real <code>Disk</code> columns, process tree (<code>e</code>), live filter (<code>/</code>), process detail modal with live CPU/RAM mini-graphs and on-demand command line (<code>Enter</code>), CPU affinity grid (<code>a</code>) and priority picker (<code>n</code>) for a single process or full subtree, executable's folder in Explorer (<code>o</code>), and termination modal (<code>Del</code>).</p>
 <p><img src="docs/images/processes.png" alt="wintop Processes tab" width="100%" /></p>
+
+<p><strong>Process Detail (<code>Enter</code>):</strong> path, user, session, parent, start time, CPU and memory with live mini-graphs, real disk I/O, and the process's TCP and UDP sockets, all without opening the process; the command line is read only when you press <code>c</code>, and never on the running game or an RTSS-hooked app.</p>
+<p><img src="docs/images/process-detail.png" alt="wintop Process Detail modal" width="100%" /></p>
 
 <p><strong>GPU tab:</strong> per-process local, shared, and paged VRAM, per-engine load, and on-demand runtime detection (<code>Enter</code>, skipped on RTSS-hooked games).</p>
 <p><img src="docs/images/gpu.png" alt="wintop GPU tab" width="100%" /></p>
 
 <p><strong>Sensors tab:</strong> session current, min, and max across CPU, all GPUs, and every disk (including SMART status), plus 1-hour over-time graphs for all measured temperatures (<code>z</code> zooms).</p>
 <p><img src="docs/images/sensors.png" alt="wintop Sensors tab" width="100%" /></p>
+
+<p><strong>Events tab:</strong> the last 200 transitions of the session (GPU throttling, CPU and GPU temperature alerts, game start and stop, FPS drops, SMART predicted failure, low disk space), filtered by category with <code>←</code>/<code>→</code>; the thresholds are set in the Options menu.</p>
+<p><img src="docs/images/events.png" alt="wintop Events tab" width="100%" /></p>
+
+<p><strong>Options menu (<code>F2</code>):</strong> interface, Overview, Processes, alert and update settings, applied at once and saved to <code>config.toml</code> with its comments kept.</p>
+<p><img src="docs/images/options.png" alt="wintop Options menu" width="100%" /></p>
 
 </details>
 
