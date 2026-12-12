@@ -59,9 +59,9 @@ Numbers below were measured on an AMD Ryzen 7 5700X3D (16 threads), NVIDIA RTX 5
 
 - **CPU overhead:** `0.050%` system CPU average for `wintop.exe` over 3.07 hours of live uptime (`0.075%` `wintop.exe` + `0.296%` `conhost.exe` over a 30 s live sample; `0.06%–0.10%` combined in fullscreen Windows Terminal).
 - **Memory footprint:** `12.4 MiB` working set / `38.8 MiB` private commit after 3 hours (`nvml.dll` accounts for ~26 MiB; replacing disk PDH with `IOCTL_DISK_PERFORMANCE` saved ~54 MiB).
-- **Anticheat-safe design:** process listing uses a single `NtQuerySystemInformation` call (`SystemFullProcessInformation`, class 148) without opening process handles; on-demand GPU runtime inspection and process command-line reads refuse to open the active game or any RTSS-hooked PID. Affinity and priority changes never read process memory (same access as Task Manager), so they also work on games; if an anticheat denies access, the process shows as `protected`. Opening the file location (`o`) takes the executable path from the kernel by PID, without opening the process.
+- **Anticheat-safe design:** process listing uses a single `NtQuerySystemInformation` call (`SystemFullProcessInformation`, class 148) and per-process TCP/UDP socket inspection uses `GetExtendedTcpTable`/`GetExtendedUdpTable`, both without opening process handles; on-demand GPU runtime inspection and process command-line reads refuse to open the active game or any RTSS-hooked PID. Affinity and priority changes never read process memory (same access as Task Manager), so they also work on games; if an anticheat denies access, the process shows as `protected`. Opening the file location (`o`) takes the executable path from the kernel by PID, without opening the process.
 - **Hardened elevated execution:** static and dynamic DLL loading locked to `System32`, ACL-verified `<Program Files>\wintop` install with native COM `ITaskService` no-UAC launch, anti-symlink/junction user file boundary, and Ed25519-signed in-place updates. Full details in [docs/architecture.md](docs/architecture.md).
-- **Verified parsers:** 364 library tests (337 active + 27 ignored: hardware integration tests and the screenshot generator), 15 example tests, and 21 fuzz targets verified at 2,000,000 iterations each with overflow checks enabled (plus a weekly Miri run).
+- **Verified parsers:** 368 library tests (341 active + 27 ignored: hardware integration tests and the screenshot generator), 15 example tests, and 22 fuzz targets verified at 2,000,000 iterations each with overflow checks enabled (plus a weekly Miri run).
 
 ## Installation
 
@@ -133,14 +133,14 @@ wintop --version        # Print version
 
 | Key / input | Action |
 | --- | --- |
-| `1`–`4` or `Tab` / `Shift+Tab` | Switch tabs: **Overview**, **Processes**, **GPU**, **Sensors** |
+| `1`–`5` or `Tab` / `Shift+Tab` | Switch tabs: **Overview**, **Processes**, **GPU**, **Sensors**, **Events** |
 | `+` / `-` | Adjust refresh interval (100 ms steps, persisted to `config.toml`) |
 | `p` or `Space` | Pause / resume screen updates |
 | `F2` | Open or close the interactive **Options** menu (also clickable via `[F2 Options]` in the tab bar; changes save to `config.toml`) |
-| `z` / `f` | Overview/Sensors: zoom a panel or temperature graphs / toggle game box |
+| `z` / `f` / `w` | Overview/Sensors: zoom a panel or temperature graphs / toggle game box / cycle Overview graph time window |
 | `r` / `g` | Reset session min/max & temp history / switch active GPU |
 | `↑↓` `←→` `i` `/` | Processes & GPU tabs: select row, change sort column, invert order, filter by name or PID |
-| `e` / `a` / `n` / `o` / `Del` / `Enter` | Processes: tree view / CPU affinity grid / priority (process or tree) / open file location / end process / process detail panel (with on-demand command line `c`); GPU: inspect runtimes on demand |
+| `e` / `a` / `n` / `o` / `Del` / `Enter` | Processes: tree view / CPU affinity grid / priority (process or tree) / open file location / end process / process detail panel (TCP/UDP sockets with `r` refresh, on-demand command line `c`); GPU: inspect runtimes on demand |
 | Mouse | Click tabs, `[F2 Options]`, rows, and sort headers; scroll lists (`Shift+drag` selects text) |
 | `?` / `q` or `Ctrl+C` | Open help overlay / quit |
 

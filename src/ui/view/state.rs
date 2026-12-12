@@ -10,7 +10,7 @@ use super::events_tab::{AlertThresholds, EventFilter, EventLog};
 use super::gpu::busiest_engine;
 use super::gpu_tab::{self, GpuSort};
 use super::options_modal::{OptionsSection, OptionsUi};
-use super::proc_detail::{DetailCmd, DetailPath, ProcDetailUi};
+use super::proc_detail::{DetailCmd, DetailConns, DetailPath, ProcDetailUi};
 use super::procs_tab::{self, ProcSort};
 use super::table::{TableOps, TableState};
 use crate::collect::proc_ctl::{AffinityInfo, Priority, ProcTarget, subtree_targets};
@@ -39,6 +39,7 @@ pub struct Prefs {
     pub debug: bool,
     pub proc_user_col: bool,
     pub proc_disk_col: bool,
+    pub proc_conns_col: bool,
     pub graph_window: GraphWindow,
     pub cpu_temp_alert_c: u32,
     pub gpu_temp_alert_c: u32,
@@ -757,6 +758,7 @@ pub struct State {
     pub debug: bool,
     pub proc_user_col: bool,
     pub proc_disk_col: bool,
+    pub proc_conns_col: bool,
     pub graph_window: GraphWindow,
     pub cpu_temp_alert_c: u32,
     pub gpu_temp_alert_c: u32,
@@ -896,6 +898,7 @@ impl State {
             debug: self.debug,
             proc_user_col: self.proc_user_col,
             proc_disk_col: self.proc_disk_col,
+            proc_conns_col: self.proc_conns_col,
             graph_window: self.graph_window,
             cpu_temp_alert_c: self.cpu_temp_alert_c,
             gpu_temp_alert_c: self.gpu_temp_alert_c,
@@ -919,6 +922,7 @@ impl State {
         self.debug = p.debug;
         self.proc_user_col = p.proc_user_col;
         self.proc_disk_col = p.proc_disk_col;
+        self.proc_conns_col = p.proc_conns_col;
         self.graph_window = p.graph_window;
         self.cpu_temp_alert_c = p.cpu_temp_alert_c;
         self.gpu_temp_alert_c = p.gpu_temp_alert_c;
@@ -1243,6 +1247,19 @@ impl State {
             && ui.target == *target
         {
             ui.command = DetailCmd::Ready(cmd);
+        }
+    }
+
+    /// Stores the result of an async TCP/UDP socket query for an open Process Detail modal.
+    pub fn finish_proc_conns(
+        &mut self,
+        target: &ProcTarget,
+        conns: Result<Vec<crate::collect::proc_net::ProcConn>, String>,
+    ) {
+        if let Modal::ProcDetail(ui) = &mut self.modal
+            && ui.target == *target
+        {
+            ui.conns = DetailConns::Ready(conns);
         }
     }
 

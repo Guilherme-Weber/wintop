@@ -33,6 +33,7 @@ pub enum ProcSort {
     Disk,
     Read,
     Write,
+    Conns,
 }
 
 impl SortCol for ProcSort {
@@ -48,6 +49,7 @@ impl SortCol for ProcSort {
         Self::Disk,
         Self::Read,
         Self::Write,
+        Self::Conns,
     ];
 
     fn natural_desc(self) -> bool {
@@ -55,7 +57,7 @@ impl SortCol for ProcSort {
     }
 }
 
-fn proc_cols(show_user: bool, show_disk: bool) -> [Col; 11] {
+fn proc_cols(show_user: bool, show_disk: bool, show_conns: bool) -> [Col; 12] {
     [
         col("PID", 7, true, 0),
         flex("Name", 16),
@@ -76,6 +78,11 @@ fn proc_cols(show_user: bool, show_disk: bool) -> [Col; 11] {
         },
         col("Read", 11, true, 2),
         col("Write", 11, true, 3),
+        if show_conns {
+            col("Conns", 7, true, 5)
+        } else {
+            col("", 0, true, 0)
+        },
     ]
 }
 
@@ -107,6 +114,7 @@ pub(super) fn sorted_procs<'a>(
             ProcSort::Disk => a.disk_rate().total_cmp(&b.disk_rate()),
             ProcSort::Read => a.io_read.total_cmp(&b.io_read),
             ProcSort::Write => a.io_write.total_cmp(&b.io_write),
+            ProcSort::Conns => a.connections.unwrap_or(0).cmp(&b.connections.unwrap_or(0)),
         };
         // Desempate estável pelo PID (a lista não "pula" entre coletas iguais).
         let o = if desc { o.reverse() } else { o };
@@ -195,7 +203,7 @@ pub(super) fn draw_processes(frame: &mut Frame<'_>, area: Rect, st: &mut State) 
     let block = boxed_subject("processes", None, &right);
     let inner = block.inner(area);
     frame.render_widget(block, area);
-    let cols = proc_cols(st.proc_user_col, st.proc_disk_col);
+    let cols = proc_cols(st.proc_user_col, st.proc_disk_col, st.proc_conns_col);
     let game = game_pid(st);
     render_table(
         frame,
@@ -219,6 +227,11 @@ pub(super) fn draw_processes(frame: &mut Frame<'_>, area: Rect, st: &mut State) 
             } else {
                 dim("-".into())
             };
+            let conns_cell = match p.connections {
+                Some(0) => dim("0".into()),
+                Some(n) => plain(n.to_string()),
+                None => dim("-".into()),
+            };
             vec![
                 dim(p.pid.to_string()),
                 (format!("{prefix}{}", printable(&p.name)), name_style),
@@ -231,6 +244,7 @@ pub(super) fn draw_processes(frame: &mut Frame<'_>, area: Rect, st: &mut State) 
                 disk_cell,
                 rate(p.io_read),
                 rate(p.io_write),
+                conns_cell,
             ]
         },
     );

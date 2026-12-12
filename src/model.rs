@@ -386,6 +386,9 @@ pub struct Proc {
     pub user: Option<std::sync::Arc<str>>,
     /// Store/MSIX package full name from class 148, when present.
     pub package: Option<String>,
+    /// Active TCP + UDP sockets owned by this PID (`GetExtendedTcpTable`/`GetExtendedUdpTable`,
+    /// zero process handles).
+    pub connections: Option<u32>,
 }
 
 impl Proc {

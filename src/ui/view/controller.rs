@@ -52,6 +52,7 @@ pub(in crate::ui) enum Effect {
     },
     OpenLocation(ProcTarget),
     ReadProcPath(ProcTarget),
+    ReadProcConns(ProcTarget),
     ReadProcCommand {
         target: ProcTarget,
         hooked: Vec<u32>,
@@ -159,6 +160,7 @@ impl State {
             debug: c.debug,
             proc_user_col: c.proc_user_col,
             proc_disk_col: c.proc_disk_col,
+            proc_conns_col: c.proc_conns_col,
             graph_window: c.graph_window,
             cpu_temp_alert_c: c.cpu_temp_alert_c,
             gpu_temp_alert_c: c.gpu_temp_alert_c,
@@ -431,6 +433,12 @@ impl State {
                         self.modal = Modal::None;
                         effects.push(Effect::OpenPriority { targets });
                     }
+                    KeyCode::Char('r') => {
+                        if let Modal::ProcDetail(ui) = &mut self.modal {
+                            ui.conns = super::proc_detail::DetailConns::Loading;
+                        }
+                        effects.push(Effect::ReadProcConns(target));
+                    }
                     _ => dirty = false,
                 }
                 return (dirty, effects);
@@ -664,17 +672,19 @@ impl State {
                 };
                 self.gpu_table.apply(step);
             }
-            // Skip hidden optional columns (`User`, `Disk`) when cycling sort on Processes tab.
+            // Skip hidden optional columns (`User`, `Disk`, `Conns`) when cycling sort on Processes tab.
             if self.tab == Tab::Processes {
                 let step = match input {
                     TableInput::PrevSort => TableInput::PrevSort,
                     _ => TableInput::NextSort,
                 };
-                for _ in 0..2 {
+                for _ in 0..3 {
                     let hidden = (self.proc_table.sort == super::procs_tab::ProcSort::User
                         && !self.proc_user_col)
                         || (self.proc_table.sort == super::procs_tab::ProcSort::Disk
-                            && !self.proc_disk_col);
+                            && !self.proc_disk_col)
+                        || (self.proc_table.sort == super::procs_tab::ProcSort::Conns
+                            && !self.proc_conns_col);
                     if hidden {
                         self.proc_table.apply(step);
                     } else {
@@ -692,7 +702,8 @@ impl State {
                 let parent = self.parent_name_of(&p);
                 let target = ProcTarget::from(&p);
                 self.modal = Modal::ProcDetail(Box::new(ProcDetailUi::new(p, parent)));
-                effects.push(Effect::ReadProcPath(target));
+                effects.push(Effect::ReadProcPath(target.clone()));
+                effects.push(Effect::ReadProcConns(target));
             }
             KeyCode::Char('e') if self.tab == Tab::Processes => self.proc_tree = !self.proc_tree,
             KeyCode::Char('a') if self.tab == Tab::Processes => {

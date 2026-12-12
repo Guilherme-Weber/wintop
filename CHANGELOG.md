@@ -10,6 +10,11 @@ All notable changes to this project. The format is based on
 
 ### Added
 
+- **Processes** tab (network connections): reads per-process IPv4/IPv6 TCP and UDP sockets via
+  `GetExtendedTcpTable` / `GetExtendedUdpTable` (`OWNER_PID`, zero process handles — anticheat-safe),
+  displaying a summary and sorted endpoints (`ESTABLISHED`, active TCP, `LISTEN`, UDP) live inside
+  the **Process Detail** modal (`Enter`, press `r` to refresh) plus an optional sortable `Conns`
+  column (`proc_conns_col`, default `false`, toggleable in `F2` Options -> Processes).
 - **Game box** (ETW): measures **CPU busy / CPU wait** via `DXGI Present_Stop` (event 43, paired
   per thread with `Present_Start` following PresentMon definitions) and **approximate render
   latency** via NVIDIA Reflex PCL (`SIMULATION_START` → `PRESENT_END` matched by `FrameID`,

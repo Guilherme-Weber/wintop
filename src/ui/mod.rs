@@ -264,6 +264,7 @@ impl LoopRuntime<'_> {
                 c.debug = p.debug;
                 c.proc_user_col = p.proc_user_col;
                 c.proc_disk_col = p.proc_disk_col;
+                c.proc_conns_col = p.proc_conns_col;
                 c.graph_window = p.graph_window;
                 c.cpu_temp_alert_c = p.cpu_temp_alert_c;
                 c.gpu_temp_alert_c = p.gpu_temp_alert_c;
@@ -380,6 +381,27 @@ impl LoopRuntime<'_> {
                         });
                 if let Err(e) = spawned {
                     st.finish_proc_path(&target, Err(e.to_string()), None, None);
+                }
+            }
+            Effect::ReadProcConns(target) => {
+                let tx = self.jobs_tx.clone();
+                let job_target = target.clone();
+                let spawned =
+                    std::thread::Builder::new()
+                        .name("proc-net".into())
+                        .spawn(move || {
+                            let conns =
+                                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                    crate::collect::proc_net::connections_for_pid(job_target.pid)
+                                }))
+                                .unwrap_or_else(|_| Err("socket table reader panicked".into()));
+                            let _ = tx.send(BgJob::ProcConns {
+                                target: job_target,
+                                conns,
+                            });
+                        });
+                if let Err(e) = spawned {
+                    st.finish_proc_conns(&target, Err(e.to_string()));
                 }
             }
             Effect::ReadProcCommand { target, hooked } => {
@@ -505,6 +527,7 @@ fn event_loop(
                     elapsed_secs,
                 } => st.finish_proc_path(&target, path, started_at, elapsed_secs),
                 BgJob::ProcCommand { target, cmd } => st.finish_proc_command(&target, cmd),
+                BgJob::ProcConns { target, conns } => st.finish_proc_conns(&target, conns),
             }
             dirty = true;
         }
@@ -637,6 +660,10 @@ enum BgJob {
     ProcCommand {
         target: crate::collect::proc_ctl::ProcTarget,
         cmd: crate::model::Metric<String>,
+    },
+    ProcConns {
+        target: crate::collect::proc_ctl::ProcTarget,
+        conns: Result<Vec<crate::collect::proc_net::ProcConn>, String>,
     },
 }
 
@@ -1252,12 +1279,27 @@ mod controller_tests {
             },
         ]));
 
-        // Enter on Processes tab opens ProcDetail and requests kernel image path (no handle).
+        // Enter on Processes tab opens ProcDetail and requests kernel image path + sockets (no handles).
         let (dirty, eff) = st.on_key(key(KeyCode::Enter), &[], false);
         assert!(dirty && matches!(st.modal, view::Modal::ProcDetail(_)));
         assert!(matches!(
             eff.as_slice(),
-            [Effect::ReadProcPath(t)] if t.pid == 100 && t.name == "app.exe" && t.create == 10
+            [Effect::ReadProcPath(t1), Effect::ReadProcConns(t2)]
+                if t1.pid == 100 && t1.name == "app.exe" && t1.create == 10 && t2 == t1
+        ));
+
+        // Pressing `r` inside ProcDetail refreshes socket endpoints without closing the modal.
+        let target = crate::collect::proc_ctl::ProcTarget {
+            pid: 100,
+            name: "app.exe".into(),
+            create: 10,
+        };
+        st.finish_proc_conns(&target, Ok(Vec::new()));
+        let (dirty, eff) = st.on_key(key(KeyCode::Char('r')), &[], false);
+        assert!(dirty && matches!(eff.as_slice(), [Effect::ReadProcConns(t)] if t.pid == 100));
+        assert!(matches!(
+            &st.modal,
+            view::Modal::ProcDetail(ui) if matches!(ui.conns, view::DetailConns::Loading)
         ));
 
         // Pressing `c` without RTSS hooked list skips safely without emitting ReadProcCommand.
@@ -1280,14 +1322,22 @@ mod controller_tests {
         let _ = st.on_key(key(KeyCode::Esc), &[], false);
         assert_eq!(st.modal, view::Modal::None);
 
-        // Hiding User and Disk columns skips them when cycling sort with Left/Right.
+        // Hiding User, Disk, and Conns columns skips them when cycling sort with Left/Right.
         st.proc_user_col = false;
         st.proc_disk_col = false;
+        st.proc_conns_col = false;
         st.proc_table.sort = view::ProcSort::Name;
         let _ = st.on_key(key(KeyCode::Right), &[], false);
         assert_eq!(st.proc_table.sort, view::ProcSort::Cpu);
         st.proc_table.sort = view::ProcSort::Handles;
         let _ = st.on_key(key(KeyCode::Right), &[], false);
         assert_eq!(st.proc_table.sort, view::ProcSort::Read);
+        st.proc_table.sort = view::ProcSort::Write;
+        let _ = st.on_key(key(KeyCode::Right), &[], false);
+        assert_eq!(st.proc_table.sort, view::ProcSort::Pid);
+        st.proc_conns_col = true;
+        st.proc_table.sort = view::ProcSort::Write;
+        let _ = st.on_key(key(KeyCode::Right), &[], false);
+        assert_eq!(st.proc_table.sort, view::ProcSort::Conns);
     }
 }

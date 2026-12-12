@@ -10,6 +10,12 @@ Todas as mudanças relevantes do projeto. Formato baseado em
 
 ### Adicionado
 
+- Aba **Processos** (conexões de rede): lê sockets TCP e UDP IPv4/IPv6 por processo via
+  `GetExtendedTcpTable` / `GetExtendedUdpTable` (`OWNER_PID`, sem abrir handles de processo —
+  seguro para anticheats), exibindo resumo e endpoints ordenados (`ESTABLISHED`, TCP ativo,
+  `LISTEN`, UDP) ao vivo dentro do painel de **detalhe do processo** (`Enter`, tecla `r` atualiza)
+  e uma coluna ordenável opcional `Conex.` (`proc_conns_col`, padrão `false`, alternável em `F2`
+  Opções -> Processos).
 - **Caixa de jogo** (ETW): mede **CPU busy / CPU wait** via `DXGI Present_Stop` (evento 43,
   pareado por thread com `Present_Start` segundo as definições do PresentMon) e **latência
   aproximada de render** via NVIDIA Reflex PCL (`SIMULATION_START` → `PRESENT_END` pelo `FrameID`,
