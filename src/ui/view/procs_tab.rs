@@ -190,7 +190,13 @@ pub(super) fn draw_processes(frame: &mut Frame<'_>, area: Rect, st: &mut State) 
         return;
     };
     let rows = proc_rows(st, list);
-    let right = if !st.filter.is_empty() || st.is_filtering() {
+    // Socket tables that could not be read: the `Conns` cells turn red and the cause goes to
+    // the header (a cell has no room for it).
+    let conns_err = st
+        .proc_conns_col
+        .then(|| st.slow.as_ref().and_then(|s| s.proc_conns.clone()))
+        .flatten();
+    let mut right = if !st.filter.is_empty() || st.is_filtering() {
         filter_header(rows.len(), list.len(), &st.filter, st.is_filtering())
     } else {
         tr(&format!(
@@ -200,6 +206,9 @@ pub(super) fn draw_processes(frame: &mut Frame<'_>, area: Rect, st: &mut State) 
         ))
         .into_owned()
     };
+    if let Some(m) = &conns_err {
+        right.push_str(&format!(" · {} {m}", tr("connections:")));
+    }
     let block = boxed_subject("processes", None, &right);
     let inner = block.inner(area);
     frame.render_widget(block, area);
@@ -227,10 +236,11 @@ pub(super) fn draw_processes(frame: &mut Frame<'_>, area: Rect, st: &mut State) 
             } else {
                 dim("-".into())
             };
-            let conns_cell = match p.connections {
-                Some(0) => dim("0".into()),
-                Some(n) => plain(n.to_string()),
-                None => dim("-".into()),
+            let conns_cell = match (p.connections, &conns_err) {
+                (_, Some(_)) => (tr("fail").into_owned(), Style::new().fg(th().fail)),
+                (Some(0), None) => dim("0".into()),
+                (Some(n), None) => plain(n.to_string()),
+                (None, None) => dim("-".into()),
             };
             vec![
                 dim(p.pid.to_string()),

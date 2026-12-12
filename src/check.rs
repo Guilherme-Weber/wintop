@@ -213,6 +213,7 @@ pub fn run(json: bool) -> i32 {
             crate::model::View {
                 procs: true,
                 gpu: true,
+                conns: false,
             },
             0,
         )

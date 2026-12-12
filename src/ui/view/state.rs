@@ -1055,6 +1055,7 @@ impl State {
         View {
             procs: self.tab == Tab::Processes,
             gpu: self.tab == Tab::Gpu,
+            conns: self.tab == Tab::Processes && self.proc_conns_col,
         }
     }
 

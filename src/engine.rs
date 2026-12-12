@@ -297,7 +297,7 @@ impl Engine {
             let mut st = self.shared.lock();
             let old = st.view;
             st.view = v;
-            let kicked = (v.procs && !old.procs) || (v.gpu && !old.gpu);
+            let kicked = (v.procs && !old.procs) || (v.gpu && !old.gpu) || (v.conns && !old.conns);
             if kicked {
                 st.kick = true;
             }
@@ -636,10 +636,17 @@ mod tests {
             View {
                 procs: true,
                 gpu: false,
+                conns: false,
+            },
+            View {
+                procs: true,
+                gpu: false,
+                conns: true,
             },
             View {
                 procs: false,
                 gpu: true,
+                conns: false,
             },
             View::default(),
         ];

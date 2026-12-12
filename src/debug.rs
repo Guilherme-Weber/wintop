@@ -345,6 +345,7 @@ mod tests {
             }]),
             procs: None,
             game_ram: None,
+            proc_conns: None,
             took: Duration::ZERO,
         };
         let first = l

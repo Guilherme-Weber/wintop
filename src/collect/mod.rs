@@ -248,7 +248,7 @@ impl SlowCollectors {
         // Aquecimento das taxas que acabaram de entrar em vista.
         let mut warm = false;
         if want_procs && !self.procs.primed() {
-            let _ = guarded("process", || self.procs.read());
+            let _ = guarded("process", || self.procs.read(view.conns));
             warm = true;
         }
         if let Ok(g) = &mut self.gpu {
@@ -265,7 +265,10 @@ impl SlowCollectors {
         {
             return None;
         }
-        let procs = want_procs.then(|| guarded("process", || self.procs.read()));
+        let procs = want_procs.then(|| guarded("process", || self.procs.read(view.conns)));
+        let proc_conns = (want_procs && view.conns)
+            .then(|| self.procs.conns_error())
+            .flatten();
         let game_ram = if game_pid == 0 {
             None
         } else if let Some(Ok(list)) = &procs {
@@ -291,6 +294,7 @@ impl SlowCollectors {
             disk_temps,
             procs,
             game_ram,
+            proc_conns,
             took: start.elapsed(),
         })
     }

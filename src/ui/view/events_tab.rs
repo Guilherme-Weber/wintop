@@ -1105,6 +1105,7 @@ mod tests {
             gpus: Ok(vec![]),
             procs: None,
             game_ram: None,
+            proc_conns: None,
             took: std::time::Duration::ZERO,
         };
         log.update_slow("10:00:02", &slow, f.disks.as_ref().ok().map(Vec::as_slice));

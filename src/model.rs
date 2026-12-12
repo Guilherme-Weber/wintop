@@ -405,11 +405,13 @@ impl Proc {
     }
 }
 
-/// Quais abas com coleta própria estão visíveis (o motor só coleta o que aparece).
+/// Which tabs with their own collection are visible (the engine only collects what is shown).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct View {
     pub procs: bool,
     pub gpu: bool,
+    /// The Processes tab shows the `Conns` column: only then the socket tables are read.
+    pub conns: bool,
 }
 
 /// Categoria de uso da VRAM.
@@ -654,6 +656,8 @@ pub struct Slow {
     pub procs: Option<Metric<Vec<Proc>>>,
     /// Working set privado (bytes) do jogo em foco (`(pid, bytes)`), via `SystemProcessInformation`.
     pub game_ram: Option<(u32, u64)>,
+    /// Failure of the socket tables behind the `Conns` column (`None`: read fine or not read).
+    pub proc_conns: Option<Missing>,
     pub took: Duration,
 }
 
@@ -684,6 +688,7 @@ impl Slow {
             disk_temps: Err(m.clone()),
             procs: Some(Err(m)),
             game_ram: None,
+            proc_conns: None,
             took: Duration::ZERO,
         }
     }

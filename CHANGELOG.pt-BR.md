@@ -15,7 +15,8 @@ Todas as mudanças relevantes do projeto. Formato baseado em
   seguro para anticheats), exibindo resumo e endpoints ordenados (`ESTABLISHED`, TCP ativo,
   `LISTEN`, UDP) ao vivo dentro do painel de **detalhe do processo** (`Enter`, tecla `r` atualiza)
   e uma coluna ordenável opcional `Conex.` (`proc_conns_col`, padrão `false`, alternável em `F2`
-  Opções -> Processos).
+  Opções -> Processos). As tabelas de sockets só são lidas com essa coluna na tela, e uma tabela
+  que não pode ser lida mostra `falha` com a causa no cabeçalho da tabela, em vez de contar 0.
 - **Caixa de jogo** (ETW): mede **CPU busy / CPU wait** via `DXGI Present_Stop` (evento 43,
   pareado por thread com `Present_Start` segundo as definições do PresentMon) e **latência
   aproximada de render** via NVIDIA Reflex PCL (`SIMULATION_START` → `PRESENT_END` pelo `FrameID`,

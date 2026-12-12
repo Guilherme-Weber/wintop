@@ -396,6 +396,8 @@ const PT_BR: &[(&str, &str)] = &[
     ("Connections column", "Coluna Conexões"),
     ("TCP/UDP sockets", "sockets TCP/UDP"),
     ("Conns", "Conex."),
+    ("connections:", "conexões:"),
+    ("fail", "falha"),
     ("Network", "Rede"),
     ("established", "estab."),
     ("listen", "escutando"),
