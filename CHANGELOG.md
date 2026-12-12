@@ -8,6 +8,8 @@ All notable changes to this project. The format is based on
 
 ## [Unreleased]
 
+## [1.7.0] - 2026-12-12
+
 ### Added
 
 - **Processes** tab (network connections): reads per-process IPv4/IPv6 TCP and UDP sockets via

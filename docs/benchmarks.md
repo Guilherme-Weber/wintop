@@ -49,6 +49,7 @@ Earlier controlled measurements across versions on the same Ryzen 7 5700X3D + RT
 | Active 120 FPS D3D11 load with ETW DXGI + Reflex PCL markers | v1.2.0 | 0.081% (`wintop` only) | ~26 MiB | Up from 0.039% without ETW |
 | 2-minute soak sample (`scripts/soak.ps1`, `conhost`) | v1.0 | 0.06% – 0.08% | ~26 MiB WS / 34 MiB commit | Zero handle or memory growth |
 | Dependency-update A/B against v1.6.0 (default `conhost` window, Overview idle, 2 × 90 s each, portable copies) | v1.6.1 | 0.039% (`wintop` only), 0.38% with `conhost` | 37.8 MiB (54.0 MiB WS) | v1.6.0 on the same run: 0.037%, 0.39%, 37.5 MiB (54.1 MiB WS); same 404 handles |
+| Release regression against v1.6.3 (`scripts/regression.ps1`, default `conhost` window, Overview idle, 60 s after a 15 s warm-up, portable copies) | v1.7.0 | 0.202% with `conhost` | 36.7 MiB | v1.6.3 on the same run: 0.267%, 36.8 MiB; only difference in `--check`: the new `gpu.0.temp_margin` |
 
 ### Memory footprint breakdown
 
@@ -134,15 +135,15 @@ cargo test --release -- --ignored --test-threads=1 --nocapture carga_conhecida m
 
 ## Automated test and fuzz coverage
 
-Counts verified at v1.6.3:
+Counts verified at v1.7.0:
 
-- **Library tests (`cargo test --lib -- --list`):** 338 total (311 active unit/snapshot/fuzz/property tests + 27 `#[ignore]`: 26 hardware and live integration tests and the documentation screenshot generator).
+- **Library tests (`cargo test --lib -- --list`):** 370 total (343 active unit/snapshot/fuzz/property tests + 27 `#[ignore]`: 26 hardware and live integration tests and the documentation screenshot generator).
 - **Zero-allocation checks (`src/alloc_count.rs`):** a counting global allocator in the test build asserts that PDH array reads, braille graph rendering, `pt-BR` translation lookups, and RTSS game selection allocate nothing on the hot path, and that the footer failure scan allocates only per device, never per metric.
 - **Architecture lints (`clippy.toml`):** `disallowed-methods` blocks localized PDH counters, Shared Memory mapping outside `shm`, `LoadLibrary*`, raw registry reads, `OpenProcess`, `ReadProcessMemory`, and `CreateToolhelp32Snapshot`; each allowed call site carries `#[expect(..., reason)]`.
 - **Example parser tests (`cargo test --examples --locked -- --list`):** 15 active unit tests.
-- **Zero-dependency fuzzer (`src/fuzz.rs`):** 19 `fuzz_*` targets covering `config.toml`, hex colors, Windows path checks, NT-to-DOS process image paths, PDH instance strings, RTSS Shared Memory v2 layouts and the frametime pipe, 1%/0.1% low calculations, ETW TraceLogging payloads, SMART buffers, SMBIOS Type 17 tables, pagefile lists, process lists, unified CPU topology and affinity pins, disk layouts and activity, VRAM breakdowns, signed update ZIP structures, and updater version ordering.
+- **Zero-dependency fuzzer (`src/fuzz.rs`):** 22 `fuzz_*` targets covering `config.toml`, hex colors, Windows path checks, NT-to-DOS process image paths, process command line buffers, PDH instance strings, RTSS Shared Memory v2 layouts and the frametime pipe, 1%/0.1% low calculations, ETW TraceLogging payloads, SMART buffers, SMBIOS Type 17 tables, pagefile lists, process lists (classes 5 and 148), TCP/UDP owner-PID socket tables, unified CPU topology and affinity pins, disk layouts and activity, VRAM breakdowns, signed update ZIP structures, and updater version ordering.
   - Default test suite and CI run: 20,000 iterations per target.
-  - Long fuzz run (`[profile.fuzz]`, release optimization with `overflow-checks = true` and `debug-assertions = true`): 2,000,000 iterations per target (all 19) completed in ~58 s with zero panics or invariant violations.
+  - Long fuzz run (`[profile.fuzz]`, release optimization with `overflow-checks = true` and `debug-assertions = true`): 2,000,000 iterations per target (all 22) completed in ~112 s with zero panics or invariant violations.
   - Weekly Miri run (`miri.yml`, pinned nightly): the same targets and a direct test of `win::u64_bytes` under Miri, 100 iterations per target, checking every read for out-of-bounds access, misalignment, uninitialized bytes and aliasing.
 
 Reproduce the long fuzz campaign:
