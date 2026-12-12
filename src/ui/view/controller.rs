@@ -5,6 +5,7 @@ use ratatui::crossterm::event::{
     KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 
+use super::options_modal::{OptionsFocus, OptionsSection, OptionsUi, apply_item};
 use super::table::{TableInput, TableOps};
 use super::{ApplyScope, Modal, ModalHit, Prefs, RuntimeJob, SensorsView, State, Tab, UpdateUi};
 use crate::collect::proc_ctl::{Priority, ProcTarget};
@@ -26,8 +27,10 @@ pub(in crate::ui) enum Effect {
     SetMouse(bool),
     SetDebug(bool),
     SetLanguage(crate::i18n::Lang),
+    SetGraphSymbols(crate::ui::glyphs::Symbols),
     SetRtssIgnored(Vec<String>),
     SaveConfig,
+    OpenConfigFolder,
     EndProcess {
         pid: u32,
         name: String,
@@ -140,9 +143,15 @@ impl State {
                 .to_string(),
             fold_pool: c.fold_pool.as_option(),
             show_game: c.show_game,
+            frametime_alert_ms: c.frametime_alert_ms,
+            net_bytes: c.net_bytes,
+            mouse: c.mouse,
+            start_maximized: c.start_maximized,
+            graph_symbols: c.graph_symbols,
+            language: c.language,
+            check_updates: c.check_updates,
+            debug: c.debug,
         });
-        self.frametime_alert_ms = c.frametime_alert_ms;
-        self.net_bytes = c.net_bytes;
         self.notice = warnings.first().cloned();
     }
 
@@ -166,6 +175,7 @@ impl State {
             },
             Effect::SetInterval(self.interval_ms),
             Effect::SetLanguage(c.language),
+            Effect::SetGraphSymbols(c.graph_symbols),
             Effect::SetRtssIgnored(c.rtss_ignored.clone()),
             Effect::SetMouse(c.mouse),
         ]);
@@ -215,6 +225,18 @@ impl State {
                 colors: colors.to_vec(),
                 honor_no_color: false,
             });
+        }
+        if after.mouse != before.mouse {
+            effects.push(Effect::SetMouse(after.mouse));
+        }
+        if after.debug != before.debug {
+            effects.push(Effect::SetDebug(after.debug));
+        }
+        if after.language != before.language {
+            effects.push(Effect::SetLanguage(after.language));
+        }
+        if after.graph_symbols != before.graph_symbols {
+            effects.push(Effect::SetGraphSymbols(after.graph_symbols));
         }
         if self.view() != view {
             effects.push(Effect::SetView(self.view()));
@@ -369,6 +391,54 @@ impl State {
                 }
                 return (dirty, effects);
             }
+            // Options menu: Esc / F2 closes; Tab switches pane; ↑↓ navigate; ←→/Enter/Space edit.
+            Modal::Options(ui) => {
+                if ctrl_c {
+                    effects.push(Effect::Quit);
+                    return (true, effects);
+                }
+                let mut dirty = true;
+                match lower(k.code) {
+                    KeyCode::Esc | KeyCode::F(2) => self.modal = Modal::None,
+                    KeyCode::Tab | KeyCode::BackTab => ui.toggle_focus(),
+                    KeyCode::Up | KeyCode::Char('k') => ui.move_up(),
+                    KeyCode::Down | KeyCode::Char('j') => ui.move_down(),
+                    KeyCode::Char(c @ '1'..='5') => {
+                        let idx = usize::from(c as u8 - b'1');
+                        ui.select_section(OptionsSection::from_index(idx));
+                        ui.focus = OptionsFocus::Items;
+                    }
+                    KeyCode::Right | KeyCode::Char('l') if ui.focus == OptionsFocus::Sections => {
+                        ui.focus = OptionsFocus::Items;
+                    }
+                    KeyCode::Enter if ui.focus == OptionsFocus::Sections => {
+                        ui.focus = OptionsFocus::Items;
+                    }
+                    KeyCode::Left | KeyCode::Char('h') if ui.focus == OptionsFocus::Items => {
+                        if let Some(item) = ui.current_item()
+                            && apply_item(self, item, -1)
+                        {
+                            effects.push(Effect::OpenConfigFolder);
+                        }
+                    }
+                    KeyCode::Right | KeyCode::Char('l') if ui.focus == OptionsFocus::Items => {
+                        if let Some(item) = ui.current_item()
+                            && apply_item(self, item, 1)
+                        {
+                            effects.push(Effect::OpenConfigFolder);
+                        }
+                    }
+                    KeyCode::Enter | KeyCode::Char(' ') if ui.focus == OptionsFocus::Items => {
+                        if let Some(item) = ui.current_item()
+                            && apply_item(self, item, 0)
+                        {
+                            effects.push(Effect::OpenConfigFolder);
+                        }
+                    }
+                    _ => dirty = false,
+                }
+                return (dirty, effects);
+            }
             // Ajuda aberta: setas/PgUp/PgDn/Home/End rolam; qualquer outra tecla fecha (Ctrl+C sai).
             Modal::Help { offset, max } => {
                 if ctrl_c {
@@ -428,13 +498,16 @@ impl State {
             KeyCode::Char('p' | ' ') => {
                 self.paused = !self.paused;
             }
-            // Esc com um filtro aplicado limpa o filtro (Esc no nível raiz nunca fecha o wintop).
+            // Esc with an active filter clears the filter (Esc at the clean root never quits).
             KeyCode::Esc
                 if matches!(self.tab, Tab::Processes | Tab::Gpu) && !self.filter.is_empty() =>
             {
                 self.filter.clear();
             }
             KeyCode::Esc => dirty = false,
+            KeyCode::F(2) => {
+                self.modal = Modal::Options(OptionsUi::default());
+            }
             KeyCode::Char('q') => effects.push(Effect::Quit),
             KeyCode::Char('c') if k.modifiers.contains(KeyModifiers::CONTROL) => {
                 effects.push(Effect::Quit);
@@ -445,19 +518,11 @@ impl State {
             KeyCode::Char('-' | '_') => {
                 self.interval_ms = clamp_interval(self.interval_ms.saturating_sub(STEP_MS));
             }
-            KeyCode::Char('t') => {
-                // Próximo tema; as cores avulsas do config continuam por cima.
-                self.theme_name = theme::next(&self.theme_name).to_string();
-            }
             KeyCode::Char('r') => {
                 self.reset_session();
             }
             KeyCode::Char('g') if matches!(self.tab, Tab::Overview | Tab::Gpu) => {
                 self.next_gpu();
-            }
-            KeyCode::Char('d') if self.tab == Tab::Overview => {
-                // Automático → recolhe → expande → recolhe...
-                self.toggle_fold_pool();
             }
             KeyCode::Char(c @ '1'..='4') => {
                 self.set_tab(match c {
@@ -645,6 +710,63 @@ impl State {
             }
             return (false, Vec::new());
         }
+        if let Modal::Options(ui) = &mut self.modal {
+            match m.kind {
+                MouseEventKind::ScrollUp => {
+                    ui.move_up();
+                    return (true, Vec::new());
+                }
+                MouseEventKind::ScrollDown => {
+                    ui.move_down();
+                    return (true, Vec::new());
+                }
+                MouseEventKind::Down(MouseButton::Left) => {
+                    // Clicking `[F2 Options]` again on row 0 closes the menu.
+                    if m.row == 0
+                        && self
+                            .hits
+                            .options_btn
+                            .is_some_and(|(a, b)| (a..b).contains(&m.column))
+                    {
+                        self.modal = Modal::None;
+                        return (true, Vec::new());
+                    }
+                    let in_rect = |r: ratatui::layout::Rect| {
+                        (r.x..r.x + r.width).contains(&m.column)
+                            && (r.y..r.y + r.height).contains(&m.row)
+                    };
+                    if let Some(ModalHit::Options { sections, items }) = &self.hits.modal {
+                        if let Some(&(_, sec)) = sections.iter().find(|(r, _)| in_rect(*r)) {
+                            ui.select_section(sec);
+                            ui.focus = OptionsFocus::Items;
+                            return (true, Vec::new());
+                        }
+                        if let Some(hit) = items.iter().find(|h| in_rect(h.row)) {
+                            let idx = hit.idx;
+                            let dir = if hit.prev.is_some_and(in_rect) {
+                                -1
+                            } else if hit.next.is_some_and(in_rect) {
+                                1
+                            } else {
+                                0
+                            };
+                            ui.focus = OptionsFocus::Items;
+                            ui.row = idx;
+                            let item = ui.section.items().get(idx).copied();
+                            let mut effects = Vec::new();
+                            if let Some(it) = item
+                                && apply_item(self, it, dir)
+                            {
+                                effects.push(Effect::OpenConfigFolder);
+                            }
+                            return (true, effects);
+                        }
+                    }
+                }
+                _ => {}
+            }
+            return (false, Vec::new());
+        }
         if !matches!(self.modal, Modal::None) {
             return (false, Vec::new());
         }
@@ -672,6 +794,15 @@ impl State {
                 true
             }
             MouseEventKind::Down(MouseButton::Left) => {
+                if m.row == 0
+                    && self
+                        .hits
+                        .options_btn
+                        .is_some_and(|(a, b)| (a..b).contains(&m.column))
+                {
+                    self.modal = Modal::Options(OptionsUi::default());
+                    return true;
+                }
                 if let Some(&(_, _, t)) = self
                     .hits
                     .tabs

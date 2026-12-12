@@ -2028,6 +2028,17 @@ fn pt_br_sem_texto_esquecido() {
             st.modal = view::Modal::Update(u);
             out.push(pt_br(st, 120, 30));
         }
+        // All 5 sections of the Options menu in pt-BR (wide and narrow).
+        for sec in view::OptionsSection::ALL {
+            let mut st = filled();
+            st.theme_name = "default".into();
+            st.modal = view::Modal::Options(view::OptionsUi {
+                section: sec,
+                focus: view::OptionsFocus::Items,
+                row: 0,
+            });
+            out.push(pt_br(st, 120, 30));
+        }
         out
     };
     let missed = crate::i18n::misses::record(|| {
@@ -2142,19 +2153,26 @@ const SAME_IN_PT_BR: &[&str] = &[
     "Driver",
     "ETW, pipe",
     "Enc",
+    "Enter",
     "FT, lows",
     "Handles",
+    "Interface",
+    "Mouse",
     "Normal",
     "P-state",
     "PCIe",
     "PCIe RX",
     "PCIe TX",
     "Sensor",
+    "Storage Space",
     "Tctl",
     "cap",
     "Tctl, CCD",
     "Threads",
     "app",
+    "bits",
+    "braille",
+    "bytes",
     "clk",
     "compositor",
     "copy",
@@ -2736,6 +2754,41 @@ fn membros_do_pool_ficam_logo_abaixo_do_disco_virtual_antes_dos_pendrives() {
     assert!(
         d2_pos < g_pos && g_pos < d10_pos && d10_pos < d11_pos,
         "pendrives antes dos membros:\n{out}"
+    );
+}
+
+/// Options menu snapshot (en-US, pt-BR, and narrow 80x24 floor) plus clickable hitboxes.
+#[test]
+fn options_menu_renders_and_records_hitboxes() {
+    let mut st = filled();
+    st.theme_name = "default".into();
+    st.modal = view::Modal::Options(view::OptionsUi::default());
+    let en = render(&mut st, 120, 30);
+    assert!(st.hits.options_btn.is_some(), "tab bar button missing");
+    assert!(matches!(
+        &st.hits.modal,
+        Some(view::ModalHit::Options { sections, items }) if sections.len() == 5 && items.len() == 6
+    ));
+    insta::assert_snapshot!("options_menu", en);
+
+    let mut st_pt = filled();
+    st_pt.theme_name = "default".into();
+    st_pt.language = crate::i18n::Lang::PtBr;
+    st_pt.modal = view::Modal::Options(view::OptionsUi::default());
+    insta::assert_snapshot!("options_menu_pt_br", pt_br(st_pt, 120, 30));
+
+    let mut st_narrow = filled();
+    st_narrow.theme_name = "default".into();
+    st_narrow.modal = view::Modal::Options(view::OptionsUi {
+        section: view::OptionsSection::UpdatesDebug,
+        focus: view::OptionsFocus::Items,
+        row: 2,
+    });
+    let narrow = render(&mut st_narrow, 80, 24);
+    assert!(narrow.contains("Open config folder"), "{narrow}");
+    assert!(
+        st_narrow.hits.options_btn.is_some(),
+        "button missing at 80x24"
     );
 }
 

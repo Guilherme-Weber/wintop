@@ -146,15 +146,15 @@ fn template(c: &Config) -> String {
         .collect();
     format!(
         "# wintop configuration. Edits here apply within a few seconds, even with wintop open;\n\
-         # changes made in the UI (keys) are saved here, keeping the comments.\n\
+         # changes made in the UI (F2 options menu or +/-) are saved here, keeping comments.\n\
          \n\
          # Refresh interval in milliseconds (100 to 10000, steps of 100). Keys: + and -.\n\
          interval_ms = {}\n\
          \n\
-         # Color theme: default, nord, gruvbox, dracula, mono. Key: t.\n\
+         # Color theme: default, nord, gruvbox, dracula, mono. Also in F2 Options.\n\
          theme = \"{}\"\n\
          \n\
-         # Storage Space members in the disk box: auto, fold, expand. Key: d.\n\
+         # Storage Space members in the disk box: auto, fold, expand. Also in F2 Options.\n\
          fold_pool = \"{}\"\n\
          \n\
          # Show the game box (FPS and frametime) on Overview. Key: f.\n\
@@ -320,6 +320,37 @@ pub fn open_home_dir(create: bool) -> Result<Option<crate::userfile::UserDir>, S
 /// Caminho do arquivo, para exibir: `%APPDATA%\wintop\config.toml` (ou o portátil).
 pub fn default_path() -> Option<PathBuf> {
     home().map(|loc| loc.file_path())
+}
+
+/// Opens the configuration folder in Explorer (with `config.toml` selected when it exists).
+/// Runs off the UI thread: validates the folder through `userfile` and starts `explorer.exe`
+/// by its absolute path in the Windows directory.
+pub fn open_config_folder() -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    let _ = open_home_dir(false)?;
+    let path = default_path().ok_or("no AppData folder")?;
+    if !crate::win::is_local_absolute(&path) {
+        return Err("config folder: unexpected path".into());
+    }
+    let path_str = path.to_string_lossy();
+    if path_str.contains('"') {
+        return Err("config folder: unexpected path".into());
+    }
+    let explorer = crate::win::windows_dir()
+        .ok_or("Windows folder not found")?
+        .join("explorer.exe");
+    let raw = if path.is_file() {
+        format!("/select,\"{path_str}\"")
+    } else if let Some(dir) = path.parent().filter(|d| d.is_dir()) {
+        format!("\"{}\"", dir.to_string_lossy())
+    } else {
+        return Err("config folder not found".into());
+    };
+    std::process::Command::new(explorer)
+        .raw_arg(raw)
+        .spawn()
+        .map_err(|e| format!("Explorer: {e}"))?;
+    Ok(())
 }
 
 /// Lê o config do lugar em uso (portátil ou `%APPDATA%`); `create` como em `load`.
@@ -533,12 +564,21 @@ fn from_doc(doc: &DocumentMut, warn: &mut Vec<String>) -> Config {
     c
 }
 
-/// Valores que a interface muda, no documento (o resto fica como o usuário deixou).
+/// Values editable from the UI (Options menu and +/-), written in place while keeping user
+/// comments, `[rtss]` and `[colors]` intact.
 fn update_doc(doc: &mut DocumentMut, c: &Config) {
     doc["interval_ms"] = value(c.interval_ms as i64);
     doc["theme"] = value(c.theme.as_str());
     doc["fold_pool"] = value(c.fold_pool.name());
     doc["show_game"] = value(c.show_game);
+    doc["frametime_alert_ms"] = value(c.frametime_alert_ms);
+    doc["net_unit"] = value(if c.net_bytes { "bytes" } else { "bits" });
+    doc["mouse"] = value(c.mouse);
+    doc["start_maximized"] = value(c.start_maximized);
+    doc["graph_symbols"] = value(c.graph_symbols.name());
+    doc["language"] = value(c.language.code());
+    doc["check_updates"] = value(c.check_updates);
+    doc["debug"] = value(c.debug);
     // A lista do RTSS só entra se a tabela não existe (um `rtss` que não é tabela fica como
     // o usuário deixou: indexar nele derrubaria o programa).
     if doc.get("rtss").is_none() {
@@ -880,9 +920,30 @@ mod tests {
                     back.interval_ms,
                     back.theme,
                     back.fold_pool.name(),
-                    back.show_game
+                    back.show_game,
+                    back.frametime_alert_ms,
+                    back.net_bytes,
+                    back.mouse,
+                    back.start_maximized,
+                    back.graph_symbols,
+                    back.language,
+                    back.check_updates,
+                    back.debug,
                 ),
-                (c.interval_ms, c.theme, c.fold_pool.name(), c.show_game)
+                (
+                    c.interval_ms,
+                    c.theme,
+                    c.fold_pool.name(),
+                    c.show_game,
+                    c.frametime_alert_ms,
+                    c.net_bytes,
+                    c.mouse,
+                    c.start_maximized,
+                    c.graph_symbols,
+                    c.language,
+                    c.check_updates,
+                    c.debug,
+                )
             );
         });
     }

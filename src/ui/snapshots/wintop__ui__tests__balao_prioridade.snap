@@ -2,7 +2,7 @@
 source: src/ui/tests.rs
 expression: out
 ---
-"  1 Overview   [2 Processes]   3 GPU    4 Sensors                                         - 1000 ms +  │  up 0d 05:08:00"
+"  1 Overview   [2 Processes]   3 GPU    4 Sensors                        - 1000 ms +  │  up 0d 05:08:00  │  [F2 Options]"
 "╭ processes ────────────────────────────────────────────────────────────────────────────────────────────── 6 processes ╮"
 "│    PID Name                                     CPU%▾     Memory     Commit  Threads  Handles        Read       Write│"
 "│   4242 deadlock.exe                              31.2     6.0 GB    11.9 GB        3      652           0           0│"

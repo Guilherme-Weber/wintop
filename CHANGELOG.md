@@ -8,6 +8,19 @@ All notable changes to this project. The format is based on
 
 ## [Unreleased]
 
+### Added
+
+- Interactive **Options** menu (`F2` or clickable `[F2 Options]` button in the tab bar) organized
+  into five sections (*Interface*, *Overview*, *Processes*, *Alerts and events*, *Updates and
+  debug*). Changes apply immediately and persist to `config.toml` (keeping comments, `[rtss]`, and
+  `[colors]`), including live theme/language/symbol/unit/mouse/debug switches, frametime alert
+  presets, Storage Space folding, and an action to open the configuration folder in Explorer.
+
+### Changed
+
+- Color theme (`t`) and Storage Space folding (`d`) moved from top-level shortcuts into the
+  **Options** menu.
+
 ### Fixed
 
 - **Processes** tab (`o` — open file location): runs off the UI thread so checking a path on a

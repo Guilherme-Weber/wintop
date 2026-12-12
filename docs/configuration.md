@@ -109,8 +109,8 @@ Any individual color token can be overridden under `[colors]` using `"#rrggbb"` 
 | `1` – `4` or `Tab` / `Shift+Tab` | Switch tabs: **Overview**, **Processes**, **GPU**, **Sensors** |
 | `+` / `-` | Decrease or increase refresh interval in 100 ms steps (saved to `config.toml`) |
 | `p` or `Space` | Pause or resume screen updates (collectors keep running in the background) |
+| `F2` | Open or close the **Options** menu (also clickable via `[F2 Options]` in the tab bar): theme, language, graph symbols, network unit, mouse, start maximized, refresh interval, game box, Storage Space folding, process tree, frametime alert, update checks, debug log, and open config folder (changes save immediately to `config.toml`) |
 | `r` | Reset session min/max values, the temperature history and the game FPS/frametime history |
-| `t` | Cycle color theme (saved to `config.toml`) |
 | `g` | Switch active GPU when more than one GPU is present (**Overview** and **GPU** tabs) |
 | `?` | Open or close the scrollable help overlay |
 | `q` or `Ctrl+C` | Quit cleanly (`Esc` closes modals, filter, or zoom, and does not exit at top level) |
@@ -121,7 +121,6 @@ Any individual color token can be overridden under `[colors]` using `"#rrggbb"` 
 | --- | --- | --- |
 | Overview | `z` | Zoom one panel to full tab; press `z` to cycle panels, `Esc` to restore |
 | Overview | `f` | Hide or show the game box (reclaims space for CPU, GPU, and disks; saved to `config.toml`) |
-| Overview | `d` | Fold or expand Storage Space member disks (saved to `config.toml`) |
 | Processes, GPU | `↑` / `↓`, `j` / `k`, `PgUp` / `PgDn`, `Home` / `End` | Move row selection |
 | Processes, GPU | `←` / `→` | Change sort column |
 | Processes, GPU | `i` | Invert sort direction |
@@ -139,7 +138,7 @@ Any individual color token can be overridden under `[colors]` using `"#rrggbb"` 
 
 When `mouse = true`:
 
-- Click tab headers to switch tabs.
+- Click tab headers to switch tabs, or click `[F2 Options]` to open and close the options menu (click sections, rows, or `◀`/`▶` inside the menu).
 - Click table rows to select them, or click column headers to sort and invert.
 - Use the scroll wheel to scroll lists and the **Sensors** tab.
 - Hold `Shift` while dragging to copy text from the terminal.
