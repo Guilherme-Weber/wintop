@@ -27,7 +27,7 @@ Every metric follows one rule: when running elevated, nothing fails silently. A 
 <details>
 <summary><strong>More screenshots: Processes, GPU per-process, and Sensors tabs</strong></summary>
 
-<p><strong>Processes tab:</strong> zero-handle listing via <code>SystemProcessInformation</code>, process tree (<code>e</code>), live filter (<code>/</code>), on-demand CPU affinity grid (<code>a</code>) and priority picker (<code>n</code>) for a single process or full subtree, and termination modal (<code>Del</code>).</p>
+<p><strong>Processes tab:</strong> zero-handle listing via <code>SystemProcessInformation</code>, process tree (<code>e</code>), live filter (<code>/</code>), on-demand CPU affinity grid (<code>a</code>) and priority picker (<code>n</code>) for a single process or full subtree, the executable's folder in Explorer (<code>o</code>), and termination modal (<code>Del</code>).</p>
 <p><img src="docs/images/processes.png" alt="wintop Processes tab" width="100%" /></p>
 
 <p><strong>GPU tab:</strong> per-process local, shared, and paged VRAM, per-engine load, and on-demand runtime detection (<code>Enter</code>, skipped on RTSS-hooked games).</p>
@@ -59,7 +59,7 @@ Numbers below were measured on an AMD Ryzen 7 5700X3D (16 threads), NVIDIA RTX 5
 
 - **CPU overhead:** `0.050%` system CPU average for `wintop.exe` over 3.07 hours of live uptime (`0.075%` `wintop.exe` + `0.296%` `conhost.exe` over a 30 s live sample; `0.06%–0.10%` combined in fullscreen Windows Terminal).
 - **Memory footprint:** `12.4 MiB` working set / `38.8 MiB` private commit after 3 hours (`nvml.dll` accounts for ~26 MiB; replacing disk PDH with `IOCTL_DISK_PERFORMANCE` saved ~54 MiB).
-- **Anticheat-safe design:** process listing uses a single `NtQuerySystemInformation` call without opening process handles; on-demand GPU runtime inspection (which reads process memory) refuses to open the active game or any RTSS-hooked PID. Affinity and priority changes never read process memory (same access as Task Manager), so they also work on games; if an anticheat denies access, the process shows as `protected`.
+- **Anticheat-safe design:** process listing uses a single `NtQuerySystemInformation` call without opening process handles; on-demand GPU runtime inspection (which reads process memory) refuses to open the active game or any RTSS-hooked PID. Affinity and priority changes never read process memory (same access as Task Manager), so they also work on games; if an anticheat denies access, the process shows as `protected`. Opening the file location (`o`) takes the executable path from the kernel by PID, without opening the process.
 - **Hardened elevated execution:** static and dynamic DLL loading locked to `System32`, ACL-verified `<Program Files>\wintop` install with native COM `ITaskService` no-UAC launch, anti-symlink/junction user file boundary, and Ed25519-signed in-place updates. Full details in [docs/architecture.md](docs/architecture.md).
 - **Verified parsers:** 320 library tests (294 active + 26 ignored: hardware integration tests and the screenshot generator), 15 example tests, and 18 fuzz targets verified at 2,000,000 iterations each with overflow checks enabled.
 
@@ -139,7 +139,7 @@ wintop --version        # Print version
 | `z` / `f` / `d` | Overview/Sensors: zoom a panel or temperature graphs / toggle game box / fold Storage Space members |
 | `r` / `t` / `g` | Reset session min/max & temp history / cycle color theme / switch active GPU |
 | `↑↓` `←→` `i` `/` | Processes & GPU tabs: select row, change sort column, invert order, filter by name or PID |
-| `e` / `a` / `n` / `Del` / `Enter` | Processes: tree view / CPU affinity grid / priority (process or tree) / end process; GPU: inspect runtimes on demand |
+| `e` / `a` / `n` / `o` / `Del` / `Enter` | Processes: tree view / CPU affinity grid / priority (process or tree) / open file location / end process; GPU: inspect runtimes on demand |
 | Mouse | Click tabs, rows, and sort headers; scroll lists (`Shift+drag` selects text) |
 | `?` / `q` or `Ctrl+C` | Open help overlay / quit |
 

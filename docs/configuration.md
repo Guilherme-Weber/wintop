@@ -127,6 +127,7 @@ Any individual color token can be overridden under `[colors]` using `"#rrggbb"` 
 | Processes, GPU | `i` | Invert sort direction |
 | Processes, GPU | `/` then type (`Esc` clears) | Filter rows by process name or PID (supports bracketed paste) |
 | Processes | `e` | Toggle parent/child process tree view |
+| Processes | `o` | Opens the folder of the selected process's executable in Explorer, with the file selected (the path comes from the kernel by PID; the process is not opened) |
 | Processes | `Del` | Terminate selected process after confirmation modal |
 | Processes | `a` | CPU affinity of the selected process or its tree: a grid of CPU threads (arrows or `h` `j` `k` `l` move, `Space` toggles, `a` all, `c` clear, `v` invert, `e` even threads on SMT CPUs, `Tab` switches between the process and its tree, `Enter` applies, `Esc` cancels) |
 | Processes | `n` | Priority of the selected process or its tree (`↑` / `↓` choose, `Tab` switches between the process and its tree, `Enter` applies; `Realtime` asks for confirmation with `y`) |

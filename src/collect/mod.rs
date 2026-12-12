@@ -67,6 +67,11 @@ mod probe_tests;
     reason = "affinity and priority of a process (OpenProcess with minimal rights)"
 )]
 pub mod proc_ctl;
+#[expect(
+    unsafe_code,
+    reason = "image path of a process by PID (NtQuerySystemInformation, QueryDosDeviceW)"
+)]
+pub mod proc_path;
 #[expect(unsafe_code, reason = "process list from SystemProcessInformation")]
 pub mod procs;
 pub mod rtss;

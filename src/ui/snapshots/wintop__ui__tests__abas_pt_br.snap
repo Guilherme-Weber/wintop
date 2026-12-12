@@ -17,7 +17,7 @@ expression: "format!(\"{p}\\n{g}\\n{s}\")"
 "│                                                                                                                                          │"
 "│                                                                                                                                          │"
 "╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"
-" 1-4 abas  ↑↓ selecionar  ←→ ordenar  i inverter  / filtrar  e árvore  p pausar  ? ajuda  q sair    wintop v1.6.2 0,01% 25,0 MB  │  tudo OK "
+" 1-4 abas  ↑↓ selecionar  ←→ ordenar  i inverter  / filtrar  e árvore  o local  ? ajuda  q sair     wintop v1.6.2 0,01% 25,0 MB  │  tudo OK "
 
 "  1 Geral    2 Processos   [3 GPU]   4 Sensores                                                                                   - 1000 ms +  │  up 0d 05:08:00"
 "╭ processos da gpu · NVIDIA GeForce RTX 5070 Ti ────────────────────────────────────────────────────────────────────────────────────────────────── 4 processos ╮"

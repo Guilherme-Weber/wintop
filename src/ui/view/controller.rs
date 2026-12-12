@@ -46,6 +46,7 @@ pub(in crate::ui) enum Effect {
     OpenPriority {
         targets: Vec<ProcTarget>,
     },
+    OpenLocation(ProcTarget),
     ApplyPriority {
         targets: Vec<ProcTarget>,
         priority: Priority,
@@ -548,7 +549,13 @@ impl State {
                     return false;
                 }
             }
-            // O filtro (nome ou PID) vale para as listas das duas abas.
+            KeyCode::Char('o') if self.tab == Tab::Processes => {
+                let Some(p) = self.selected_proc() else {
+                    return false;
+                };
+                effects.push(Effect::OpenLocation(ProcTarget::from(&p)));
+            }
+            // The filter (name or PID) applies to the lists of both tabs.
             KeyCode::Char('/') if matches!(self.tab, Tab::Processes | Tab::Gpu) => {
                 self.modal = Modal::Filter;
             }
