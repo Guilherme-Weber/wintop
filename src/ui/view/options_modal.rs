@@ -20,6 +20,26 @@ use crate::ui::theme::{self, th};
 
 /// Frametime alert presets (ms), ordered from lowest (120 FPS) to highest (10 FPS).
 pub(super) const FRAMETIME_PRESETS: [f64; 8] = [8.3, 11.1, 16.7, 20.0, 25.0, 33.3, 50.0, 100.0];
+const CPU_TEMP_PRESETS: [u32; 7] = [0, 75, 80, 85, 90, 95, 100];
+const GPU_TEMP_PRESETS: [u32; 7] = [0, 70, 75, 80, 85, 90, 95];
+const FPS_DROP_PRESETS: [u32; 5] = [0, 20, 30, 40, 50];
+
+fn step_u32_preset(presets: &[u32], current: u32, dir: i8) -> u32 {
+    if dir > 0 {
+        presets
+            .iter()
+            .copied()
+            .find(|&p| p > current)
+            .unwrap_or(presets[0])
+    } else {
+        presets
+            .iter()
+            .rev()
+            .copied()
+            .find(|&p| p < current)
+            .unwrap_or(presets[presets.len() - 1])
+    }
+}
 
 /// Left-pane section of the Options menu.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -92,7 +112,12 @@ impl OptionsSection {
                 OptionItem::UserColumn,
                 OptionItem::DiskColumn,
             ],
-            Self::Alerts => &[OptionItem::FrametimeAlert],
+            Self::Alerts => &[
+                OptionItem::FrametimeAlert,
+                OptionItem::CpuTempAlert,
+                OptionItem::GpuTempAlert,
+                OptionItem::FpsDropAlert,
+            ],
             Self::UpdatesDebug => &[
                 OptionItem::CheckUpdates,
                 OptionItem::DebugLog,
@@ -136,6 +161,9 @@ pub enum OptionItem {
     UserColumn,
     DiskColumn,
     FrametimeAlert,
+    CpuTempAlert,
+    GpuTempAlert,
+    FpsDropAlert,
     CheckUpdates,
     DebugLog,
     OpenConfigFolder,
@@ -158,6 +186,9 @@ impl OptionItem {
             Self::UserColumn => "User column",
             Self::DiskColumn => "Disk column",
             Self::FrametimeAlert => "Frametime alert",
+            Self::CpuTempAlert => "CPU temp alert",
+            Self::GpuTempAlert => "GPU temp alert",
+            Self::FpsDropAlert => "FPS drop alert",
             Self::CheckUpdates => "Check for updates",
             Self::DebugLog => "Debug log",
             Self::OpenConfigFolder => "Open config folder",
@@ -175,6 +206,9 @@ impl OptionItem {
                 | Self::GraphWindow
                 | Self::StorageSpace
                 | Self::FrametimeAlert
+                | Self::CpuTempAlert
+                | Self::GpuTempAlert
+                | Self::FpsDropAlert
         )
     }
 }
@@ -325,6 +359,18 @@ pub(super) fn apply_item(st: &mut State, item: OptionItem, dir: i8) -> bool {
             let step = if dir == 0 { 1 } else { dir };
             st.frametime_alert_ms = step_frametime_alert(st.frametime_alert_ms, step);
         }
+        OptionItem::CpuTempAlert => {
+            let step = if dir == 0 { 1 } else { dir };
+            st.cpu_temp_alert_c = step_u32_preset(&CPU_TEMP_PRESETS, st.cpu_temp_alert_c, step);
+        }
+        OptionItem::GpuTempAlert => {
+            let step = if dir == 0 { 1 } else { dir };
+            st.gpu_temp_alert_c = step_u32_preset(&GPU_TEMP_PRESETS, st.gpu_temp_alert_c, step);
+        }
+        OptionItem::FpsDropAlert => {
+            let step = if dir == 0 { 1 } else { dir };
+            st.fps_drop_alert_pct = step_u32_preset(&FPS_DROP_PRESETS, st.fps_drop_alert_pct, step);
+        }
         OptionItem::CheckUpdates => {
             st.check_updates = !st.check_updates;
         }
@@ -418,6 +464,30 @@ fn control_value(st: &State, item: OptionItem) -> ControlValue {
                 note: Some(format!("(~{fps} FPS)")),
             }
         }
+        OptionItem::CpuTempAlert => ControlValue::Cycle {
+            val: if st.cpu_temp_alert_c == 0 {
+                tr("off").into_owned()
+            } else {
+                format!("{} °C", st.cpu_temp_alert_c)
+            },
+            note: Some(format!("({})", tr("Events tab"))),
+        },
+        OptionItem::GpuTempAlert => ControlValue::Cycle {
+            val: if st.gpu_temp_alert_c == 0 {
+                tr("off").into_owned()
+            } else {
+                format!("{} °C", st.gpu_temp_alert_c)
+            },
+            note: Some(format!("({})", tr("Events tab"))),
+        },
+        OptionItem::FpsDropAlert => ControlValue::Cycle {
+            val: if st.fps_drop_alert_pct == 0 {
+                tr("off").into_owned()
+            } else {
+                format!("{}%", st.fps_drop_alert_pct)
+            },
+            note: Some(format!("({})", tr("below average"))),
+        },
         OptionItem::CheckUpdates => ControlValue::Toggle {
             on: st.check_updates,
             note: Some(format!("({})", tr("on startup"))),

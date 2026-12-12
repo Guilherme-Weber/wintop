@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use ratatui::layout::Rect;
 
+use super::events_tab::{AlertThresholds, EventFilter, EventLog};
 use super::gpu::busiest_engine;
 use super::gpu_tab::{self, GpuSort};
 use super::options_modal::{OptionsSection, OptionsUi};
@@ -39,6 +40,9 @@ pub struct Prefs {
     pub proc_user_col: bool,
     pub proc_disk_col: bool,
     pub graph_window: GraphWindow,
+    pub cpu_temp_alert_c: u32,
+    pub gpu_temp_alert_c: u32,
+    pub fps_drop_alert_pct: u32,
 }
 
 /// Leitura de temperatura/SMART da thread lenta, ligada ao disco da coleta rápida.
@@ -458,6 +462,7 @@ pub enum Tab {
     Processes,
     Gpu,
     Sensors,
+    Events,
 }
 
 /// Série com tamanho limitado (anel rápido de `HISTORY` pontos + anel grosso de 5 s até 15 min).
@@ -725,6 +730,10 @@ pub struct State {
     pub sensors: SensorScroll,
     /// Aba Sensores: divisão tabela+gráficos, só gráficos ou só tabela (tecla `z`).
     pub sensors_view: SensorsView,
+    /// Events tab (`5 Events`): session event log, category filter, and scroll state.
+    pub events: EventLog,
+    pub events_filter: EventFilter,
+    pub events_scroll: SensorScroll,
     pub filter: String,
     /// Aba GPU: processos da GPU exibida, cursor, ordem e runtimes pedidos (Enter), por PID.
     pub gpu_procs: Option<Metric<Vec<GpuProc>>>,
@@ -749,6 +758,9 @@ pub struct State {
     pub proc_user_col: bool,
     pub proc_disk_col: bool,
     pub graph_window: GraphWindow,
+    pub cpu_temp_alert_c: u32,
+    pub gpu_temp_alert_c: u32,
+    pub fps_drop_alert_pct: u32,
     /// Taxa de atualização do monitor principal (teto do gráfico de FPS); vem de fora.
     pub refresh_hz: Option<u32>,
     /// Tema atual (menu de opções, gravado no config).
@@ -769,6 +781,9 @@ impl State {
             check_updates: true,
             proc_user_col: true,
             proc_disk_col: true,
+            cpu_temp_alert_c: crate::config::DEFAULT_CPU_TEMP_ALERT_C,
+            gpu_temp_alert_c: crate::config::DEFAULT_GPU_TEMP_ALERT_C,
+            fps_drop_alert_pct: crate::config::DEFAULT_FPS_DROP_ALERT_PCT,
             ..Default::default()
         }
     }
@@ -847,7 +862,7 @@ impl State {
         match self.tab {
             Tab::Processes => Some(&mut self.proc_table),
             Tab::Gpu => Some(&mut self.gpu_table),
-            Tab::Overview | Tab::Sensors => None,
+            Tab::Overview | Tab::Sensors | Tab::Events => None,
         }
     }
 
@@ -882,6 +897,9 @@ impl State {
             proc_user_col: self.proc_user_col,
             proc_disk_col: self.proc_disk_col,
             graph_window: self.graph_window,
+            cpu_temp_alert_c: self.cpu_temp_alert_c,
+            gpu_temp_alert_c: self.gpu_temp_alert_c,
+            fps_drop_alert_pct: self.fps_drop_alert_pct,
         }
     }
 
@@ -902,6 +920,15 @@ impl State {
         self.proc_user_col = p.proc_user_col;
         self.proc_disk_col = p.proc_disk_col;
         self.graph_window = p.graph_window;
+        self.cpu_temp_alert_c = p.cpu_temp_alert_c;
+        self.gpu_temp_alert_c = p.gpu_temp_alert_c;
+        self.fps_drop_alert_pct = p.fps_drop_alert_pct;
+    }
+
+    /// Clears recorded session events on the Events tab (`c`).
+    pub fn clear_events(&mut self) {
+        self.events.clear();
+        self.events_scroll = SensorScroll::default();
     }
 
     /// Cycles the Overview graph time window (`auto` → `1 min` → `5 min` → `15 min`).
@@ -1094,6 +1121,12 @@ impl State {
                     .retain(|pid, (name, _)| list.iter().any(|p| p.pid == *pid && &p.name == name));
             }
         }
+        let disks = self
+            .fast
+            .as_ref()
+            .and_then(|f| f.disks.as_ref().ok())
+            .map(Vec::as_slice);
+        self.events.update_slow(&self.clock, &s, disks);
         self.slow = Some(s);
         self.update_sensors(0);
     }
@@ -1492,6 +1525,17 @@ impl State {
                 self.game_ft.clear();
             }
         }
+        let thresholds = AlertThresholds {
+            cpu_temp_c: self.cpu_temp_alert_c,
+            gpu_temp_c: self.gpu_temp_alert_c,
+        };
+        self.events.update_fast(&self.clock, step, &f, thresholds);
+        self.events.update_game(
+            &self.clock,
+            step,
+            self.fps.as_deref(),
+            self.fps_drop_alert_pct,
+        );
         self.fast = Some(f);
         self.update_sensors(step);
     }

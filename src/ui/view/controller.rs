@@ -160,6 +160,9 @@ impl State {
             proc_user_col: c.proc_user_col,
             proc_disk_col: c.proc_disk_col,
             graph_window: c.graph_window,
+            cpu_temp_alert_c: c.cpu_temp_alert_c,
+            gpu_temp_alert_c: c.gpu_temp_alert_c,
+            fps_drop_alert_pct: c.fps_drop_alert_pct,
         });
         self.notice = warnings.first().cloned();
     }
@@ -568,12 +571,13 @@ impl State {
             KeyCode::Char('g') if matches!(self.tab, Tab::Overview | Tab::Gpu) => {
                 self.next_gpu();
             }
-            KeyCode::Char(c @ '1'..='4') => {
+            KeyCode::Char(c @ '1'..='5') => {
                 self.set_tab(match c {
                     '1' => Tab::Overview,
                     '2' => Tab::Processes,
                     '3' => Tab::Gpu,
-                    _ => Tab::Sensors,
+                    '4' => Tab::Sensors,
+                    _ => Tab::Events,
                 });
             }
             KeyCode::Tab => {
@@ -581,15 +585,17 @@ impl State {
                     Tab::Overview => Tab::Processes,
                     Tab::Processes => Tab::Gpu,
                     Tab::Gpu => Tab::Sensors,
-                    Tab::Sensors => Tab::Overview,
+                    Tab::Sensors => Tab::Events,
+                    Tab::Events => Tab::Overview,
                 });
             }
             KeyCode::BackTab => {
                 self.set_tab(match self.tab {
-                    Tab::Overview => Tab::Sensors,
+                    Tab::Overview => Tab::Events,
                     Tab::Processes => Tab::Overview,
                     Tab::Gpu => Tab::Processes,
                     Tab::Sensors => Tab::Gpu,
+                    Tab::Events => Tab::Sensors,
                 });
             }
             code => dirty = self.list_key(code, &mut effects),
@@ -598,6 +604,27 @@ impl State {
     }
 
     fn list_key(&mut self, code: KeyCode, effects: &mut Vec<Effect>) -> bool {
+        if self.tab == Tab::Events {
+            match code {
+                KeyCode::Up | KeyCode::Char('k') => self.events_scroll.scroll_up(1),
+                KeyCode::Down | KeyCode::Char('j') => self.events_scroll.scroll_down(1),
+                KeyCode::PageUp => self.events_scroll.scroll_up(10),
+                KeyCode::PageDown => self.events_scroll.scroll_down(10),
+                KeyCode::Home => self.events_scroll.home(),
+                KeyCode::End => self.events_scroll.end(),
+                KeyCode::Left => {
+                    self.events_filter = self.events_filter.prev();
+                    self.events_scroll.home();
+                }
+                KeyCode::Right => {
+                    self.events_filter = self.events_filter.next();
+                    self.events_scroll.home();
+                }
+                KeyCode::Char('c') => self.clear_events(),
+                _ => return false,
+            }
+            return true;
+        }
         if self.tab == Tab::Sensors {
             match code {
                 KeyCode::Up | KeyCode::Char('k') => self.sensors.scroll_up(1),
@@ -872,6 +899,14 @@ impl State {
                     self.sensors.scroll_down(3);
                 } else {
                     self.sensors.scroll_up(3);
+                }
+                true
+            }
+            MouseEventKind::ScrollDown | MouseEventKind::ScrollUp if self.tab == Tab::Events => {
+                if m.kind == MouseEventKind::ScrollDown {
+                    self.events_scroll.scroll_down(3);
+                } else {
+                    self.events_scroll.scroll_up(3);
                 }
                 true
             }

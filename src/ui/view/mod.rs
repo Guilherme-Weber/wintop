@@ -23,6 +23,7 @@ use crate::win::printable;
 mod controller;
 mod cpu;
 mod disks;
+pub(in crate::ui) mod events_tab;
 mod game;
 mod gpu;
 pub(super) mod gpu_tab;
@@ -38,6 +39,8 @@ mod table;
 pub(super) use controller::Effect;
 use cpu::draw_cpu;
 use disks::{disk_notes, disk_order, draw_disks};
+#[cfg(test)]
+pub use events_tab::EventFilter;
 use game::draw_game;
 pub(super) use gpu::vram_legend;
 use gpu::{
@@ -479,6 +482,7 @@ pub fn draw(frame: &mut Frame<'_>, st: &mut State) {
         Tab::Processes => procs_tab::draw_processes(frame, body, st),
         Tab::Gpu => gpu_tab::draw_gpu_tab(frame, body, st),
         Tab::Sensors => sensors_tab::draw_sensors(frame, body, st),
+        Tab::Events => events_tab::draw_events(frame, body, st),
     }
     let modal_hit = if let Modal::Options(ui) = st.modal {
         options_modal::draw_options(frame, body, st, &ui)
@@ -586,8 +590,8 @@ fn draw_confirm_end(frame: &mut Frame<'_>, area: Rect, pid: u32, name: &str) {
 /// Atalhos e siglas da interface (tecla `?`), numa janela por cima da aba.
 const HELP: &[(&str, &str)] = &[
     (
-        "1-4, tab",
-        "switch tabs (Overview, Processes, GPU, Sensors)",
+        "1-5, tab",
+        "switch tabs (Overview, Processes, GPU, Sensors, Events)",
     ),
     (
         "+ / -",
@@ -824,12 +828,16 @@ fn draw_tabs(frame: &mut Frame<'_>, area: Rect, st: &mut State) {
         tab("2", &tr("Processes"), Tab::Processes),
         tab("3", "GPU", Tab::Gpu),
         tab("4", &tr("Sensors"), Tab::Sensors),
+        tab("5", &tr("Events"), Tab::Events),
     ];
     let mut x = area.x;
-    for (sp, t) in spans
-        .iter()
-        .zip([Tab::Overview, Tab::Processes, Tab::Gpu, Tab::Sensors])
-    {
+    for (sp, t) in spans.iter().zip([
+        Tab::Overview,
+        Tab::Processes,
+        Tab::Gpu,
+        Tab::Sensors,
+        Tab::Events,
+    ]) {
         let w = sp.width() as u16;
         st.hits.tabs.push((x, x + w, t));
         x += w;
@@ -980,7 +988,7 @@ fn draw_footer(frame: &mut Frame<'_>, area: Rect, st: &State) {
     let mut groups: Vec<[Span<'static>; 2]> = if filtering {
         Vec::new()
     } else {
-        vec![[key(" 1-4"), label(" tabs  ")]]
+        vec![[key(" 1-5"), label(" tabs  ")]]
     };
     let fps_lbl = if st.hide_game() {
         " show fps  "
@@ -1000,6 +1008,14 @@ fn draw_footer(frame: &mut Frame<'_>, area: Rect, st: &State) {
     }
     sensors.push(("z", sensors_zoom));
     sensors.push(("r", " reset min/max  "));
+    let mut events_bar: Vec<(&str, &str)> = Vec::new();
+    if st.events_scroll.overflow || st.events_scroll.offset > 0 {
+        events_bar.push(("↑↓", " scroll  "));
+    }
+    events_bar.push(("←→", " category  "));
+    if !st.events.is_empty() {
+        events_bar.push(("c", " clear  "));
+    }
     let pairs: &[(&str, &str)] = match st.tab {
         Tab::Overview => &overview,
         Tab::Processes | Tab::Gpu if filtering => &[
@@ -1048,6 +1064,7 @@ fn draw_footer(frame: &mut Frame<'_>, area: Rect, st: &State) {
             ("enter", " runtimes  "),
         ],
         Tab::Sensors => &sensors,
+        Tab::Events => &events_bar,
     };
     for (k, l) in pairs {
         groups.push([key(k), label(l)]);

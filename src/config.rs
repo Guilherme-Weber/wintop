@@ -175,11 +175,22 @@ pub struct Config {
     pub proc_disk_col: bool,
     /// Time window for Overview graphs (`auto`, `1m`, `5m`, `15m`).
     pub graph_window: GraphWindow,
+    /// CPU temperature alert threshold in °C for the Events tab (`0` = disabled, else `50..=115`).
+    pub cpu_temp_alert_c: u32,
+    /// GPU temperature alert threshold in °C for the Events tab (`0` = disabled, else `50..=115`).
+    pub gpu_temp_alert_c: u32,
+    /// FPS drop percentage threshold below rolling average for the Events tab (`0` = disabled, else `10..=90`).
+    pub fps_drop_alert_pct: u32,
 }
 
 /// Faixa aceita do limite de alerta do frametime (ms).
 pub const FRAMETIME_ALERT_RANGE: std::ops::RangeInclusive<f64> = 4.0..=1000.0;
 pub const DEFAULT_FRAMETIME_ALERT_MS: f64 = 33.3;
+pub const TEMP_ALERT_RANGE: std::ops::RangeInclusive<u32> = 50..=115;
+pub const DEFAULT_CPU_TEMP_ALERT_C: u32 = 90;
+pub const DEFAULT_GPU_TEMP_ALERT_C: u32 = 85;
+pub const FPS_DROP_ALERT_RANGE: std::ops::RangeInclusive<u32> = 10..=90;
+pub const DEFAULT_FPS_DROP_ALERT_PCT: u32 = 30;
 
 impl Default for Config {
     fn default() -> Self {
@@ -204,6 +215,9 @@ impl Default for Config {
             proc_user_col: true,
             proc_disk_col: true,
             graph_window: GraphWindow::Auto,
+            cpu_temp_alert_c: DEFAULT_CPU_TEMP_ALERT_C,
+            gpu_temp_alert_c: DEFAULT_GPU_TEMP_ALERT_C,
+            fps_drop_alert_pct: DEFAULT_FPS_DROP_ALERT_PCT,
         }
     }
 }
@@ -276,6 +290,11 @@ fn template(c: &Config) -> String {
          # Overview graph time window: \"auto\" (panel width), \"1m\", \"5m\", or \"15m\". Key: w.\n\
          graph_window = \"{}\"\n\
          \n\
+         # Events tab alert thresholds (0 disables each alert; also in F2 Options -> Alerts).\n\
+         cpu_temp_alert_c = {}\n\
+         gpu_temp_alert_c = {}\n\
+         fps_drop_alert_pct = {}\n\
+         \n\
          [rtss]\n\
          # Apps hooked by RTSS that are never treated as the game (lowercase executable names).\n\
          ignored = [\n{}]\n\
@@ -302,6 +321,9 @@ fn template(c: &Config) -> String {
         c.proc_user_col,
         c.proc_disk_col,
         c.graph_window.name(),
+        c.cpu_temp_alert_c,
+        c.gpu_temp_alert_c,
+        c.fps_drop_alert_pct,
         ignored.concat()
     )
 }
@@ -617,6 +639,27 @@ fn from_doc(doc: &DocumentMut, warn: &mut Vec<String>) -> Config {
             None => warn.push("config: graph_window must be auto, 1m, 5m or 15m".into()),
         }
     }
+    if let Some(v) = doc.get("cpu_temp_alert_c") {
+        match v.as_integer().and_then(|n| u32::try_from(n).ok()) {
+            Some(0) => c.cpu_temp_alert_c = 0,
+            Some(t) if TEMP_ALERT_RANGE.contains(&t) => c.cpu_temp_alert_c = t,
+            _ => warn.push("config: cpu_temp_alert_c must be 0 or 50..=115".into()),
+        }
+    }
+    if let Some(v) = doc.get("gpu_temp_alert_c") {
+        match v.as_integer().and_then(|n| u32::try_from(n).ok()) {
+            Some(0) => c.gpu_temp_alert_c = 0,
+            Some(t) if TEMP_ALERT_RANGE.contains(&t) => c.gpu_temp_alert_c = t,
+            _ => warn.push("config: gpu_temp_alert_c must be 0 or 50..=115".into()),
+        }
+    }
+    if let Some(v) = doc.get("fps_drop_alert_pct") {
+        match v.as_integer().and_then(|n| u32::try_from(n).ok()) {
+            Some(0) => c.fps_drop_alert_pct = 0,
+            Some(p) if FPS_DROP_ALERT_RANGE.contains(&p) => c.fps_drop_alert_pct = p,
+            _ => warn.push("config: fps_drop_alert_pct must be 0 or 10..=90".into()),
+        }
+    }
     if let Some(v) = doc.get("mouse") {
         match v.as_bool() {
             Some(b) => c.mouse = b,
@@ -687,6 +730,9 @@ fn update_doc(doc: &mut DocumentMut, c: &Config) {
     doc["proc_user_col"] = value(c.proc_user_col);
     doc["proc_disk_col"] = value(c.proc_disk_col);
     doc["graph_window"] = value(c.graph_window.name());
+    doc["cpu_temp_alert_c"] = value(i64::from(c.cpu_temp_alert_c));
+    doc["gpu_temp_alert_c"] = value(i64::from(c.gpu_temp_alert_c));
+    doc["fps_drop_alert_pct"] = value(i64::from(c.fps_drop_alert_pct));
     // A lista do RTSS só entra se a tabela não existe (um `rtss` que não é tabela fica como
     // o usuário deixou: indexar nele derrubaria o programa).
     if doc.get("rtss").is_none() {
@@ -1054,6 +1100,9 @@ mod tests {
                     back.proc_user_col,
                     back.proc_disk_col,
                     back.graph_window,
+                    back.cpu_temp_alert_c,
+                    back.gpu_temp_alert_c,
+                    back.fps_drop_alert_pct,
                 ),
                 (
                     c.graph_symbols,
@@ -1063,6 +1112,9 @@ mod tests {
                     c.proc_user_col,
                     c.proc_disk_col,
                     c.graph_window,
+                    c.cpu_temp_alert_c,
+                    c.gpu_temp_alert_c,
+                    c.fps_drop_alert_pct,
                 )
             );
         });
@@ -1363,5 +1415,50 @@ mod tests_1_1 {
             ..Config::default()
         };
         assert_eq!(read(&template(&c)), (GraphWindow::Min5, 0));
+    }
+
+    #[test]
+    fn event_alert_thresholds_no_config() {
+        let doc: DocumentMut =
+            "cpu_temp_alert_c = 85\ngpu_temp_alert_c = 0\nfps_drop_alert_pct = 40\n"
+                .parse()
+                .expect("toml");
+        let mut warn = Vec::new();
+        let c = from_doc(&doc, &mut warn);
+        assert!(warn.is_empty(), "{warn:?}");
+        assert_eq!(
+            (c.cpu_temp_alert_c, c.gpu_temp_alert_c, c.fps_drop_alert_pct),
+            (85, 0, 40)
+        );
+        // Out of range or wrong type: defaults + 3 warnings.
+        let bad: DocumentMut =
+            "cpu_temp_alert_c = 30\ngpu_temp_alert_c = 200\nfps_drop_alert_pct = 5\n"
+                .parse()
+                .expect("toml");
+        let mut warn = Vec::new();
+        let c2 = from_doc(&bad, &mut warn);
+        assert_eq!(warn.len(), 3, "{warn:?}");
+        assert_eq!(
+            (
+                c2.cpu_temp_alert_c,
+                c2.gpu_temp_alert_c,
+                c2.fps_drop_alert_pct
+            ),
+            (
+                DEFAULT_CPU_TEMP_ALERT_C,
+                DEFAULT_GPU_TEMP_ALERT_C,
+                DEFAULT_FPS_DROP_ALERT_PCT
+            )
+        );
+        // Template round-trips custom values cleanly.
+        let back = from_doc(&template(&c).parse().expect("tpl"), &mut Vec::new());
+        assert_eq!(
+            (
+                back.cpu_temp_alert_c,
+                back.gpu_temp_alert_c,
+                back.fps_drop_alert_pct
+            ),
+            (85, 0, 40)
+        );
     }
 }

@@ -2,7 +2,7 @@
 source: src/ui/tests.rs
 expression: "render(&mut st, 140, 16)"
 ---
-"  1 Overview   [2 Processes]   3 GPU    4 Sensors                                            - 1000 ms +  │  up 0d 05:08:00  │  [F2 Options]"
+"  1 Overview   [2 Processes]   3 GPU    4 Sensors    5 Events                                - 1000 ms +  │  up 0d 05:08:00  │  [F2 Options]"
 "╭ processes ────────────────────────────────────────────────────────────────────────────────────────────────────────────────── 6 processes ╮"
 "│    PID Name                               User          CPU%▾     Memory     Commit  Threads  Handles        Disk        Read       Write│"
 "│   4242 deadlock.exe                       guilw          31.2     6.0 GB    11.9 GB        3      652   78.1 KB/s           0           0│"
@@ -17,4 +17,4 @@ expression: "render(&mut st, 140, 16)"
 "│                                                                                                                                          │"
 "│                                                                                                                                          │"
 "╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"
-" 1-4 tabs  ↑↓ select  ←→ sort  i invert  / filter  enter detail  e tree  a affinity  ? help  q quit  wintop v1.6.3 0.01% 25.0 MB  │  all OK "
+" 1-5 tabs  ↑↓ select  ←→ sort  i invert  / filter  enter detail  e tree  a affinity  ? help  q quit  wintop v1.6.3 0.01% 25.0 MB  │  all OK "

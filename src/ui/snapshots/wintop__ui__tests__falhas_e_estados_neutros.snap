@@ -2,7 +2,7 @@
 source: src/ui/tests.rs
 expression: "render(&mut st, 140, 40)"
 ---
-" [1 Overview]   2 Processes    3 GPU    4 Sensors                                             - 500 ms +  │  up 0d 05:08:00  │  [F2 Options]"
+" [1 Overview]   2 Processes    3 GPU    4 Sensors    5 Events                                 - 500 ms +  │  up 0d 05:08:00  │  [F2 Options]"
 "╭ cpu · AMD Ryzen 7 5700X3D 8-Core Processor ────────── 8 cores · 16 threads ╮╭ gpu ───────────────────────────────────────────────────────╮"
 "│21% kern 6%  min 21% · max 21%   │ C0      0% C1     6% C2    12% C3    18% ││! NVML (C:\Windows\System32\nvml.dll): library not found    │"
 "│                                 │ ⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀ ⣀⣀⣀⣀⣀⣀⣀⣀⣀ ⣀⣀⣀⣀⣀⣀⣀⣀⣀ ⣀⣀⣀⣀⣀⣀⣀⣀⣀ ││                                                            │"
@@ -41,4 +41,4 @@ expression: "render(&mut st, 140, 40)"
 "│                                             ⢸││                                             │                                            │"
 "│disconnected: Ethernet                        ││RTSS ! RTSS not running                                                                   │"
 "╰──────────────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────────────────╯"
-" 1-4 tabs  r reset min/max  z zoom  f hide fps  p pause  ? help  q quit                 wintop v1.6.3 0.01% 25.0 MB  │  ! 2 sources failing "
+" 1-5 tabs  r reset min/max  z zoom  f hide fps  p pause  ? help  q quit                 wintop v1.6.3 0.01% 25.0 MB  │  ! 2 sources failing "

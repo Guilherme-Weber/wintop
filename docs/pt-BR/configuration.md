@@ -34,6 +34,9 @@ O log de depuração (com `debug = true`) é gravado como `wintop-debug.log` na 
 | `proc_user_col` | booleano | `true` | `true`, `false` | Mostra ou esconde a coluna `Usuário` na aba **Processos**. Alterna na hora pelo menu `F2`. |
 | `proc_disk_col` | booleano | `true` | `true`, `false` | Mostra ou esconde a coluna de `Disco` real (separada da `E/S` lógica) na aba **Processos**. Alterna na hora pelo menu `F2`. |
 | `graph_window` | texto | `"auto"` | `"auto"`, `"1m"`, `"5m"`, `"15m"` | Janela de tempo dos gráficos da aba **Geral** (`auto` = 1 amostra por subcoluna; janelas fixas usam max-pooling para preservar picos e um anel de 5 s em intervalos curtos). Alterna na hora com `w` ou no menu `F2`. |
+| `cpu_temp_alert_c` | inteiro | `90` | `0` (desligado) ou `50` a `115` | Limiar de temperatura da CPU (°C) para alertas na aba **Eventos** (com histerese de 2 °C). Muda na hora no menu `F2`. |
+| `gpu_temp_alert_c` | inteiro | `85` | `0` (desligado) ou `50` a `115` | Limiar de temperatura da GPU (°C) para alertas na aba **Eventos** (com histerese de 2 °C). Muda na hora no menu `F2`. |
+| `fps_drop_alert_pct` | inteiro | `30` | `0` (desligado) ou `10` a `90` | Queda percentual abaixo da média móvel de FPS que gera alerta na aba **Eventos** (intervalo de 10 s). Muda na hora no menu `F2`. |
 | `[rtss] ignored` | lista de textos | 13 padrões | Nomes `.exe` em minúsculas | Executáveis com o hook do RTSS que nunca contam como o jogo ativo (navegadores, overlays, apps Electron). |
 | `[colors]` | tabela | vazia | Textos `"#rrggbb"` | Cores avulsas por cima do `theme` escolhido. |
 
@@ -55,6 +58,9 @@ debug = false
 proc_user_col = true
 proc_disk_col = true
 graph_window = "auto"
+cpu_temp_alert_c = 90
+gpu_temp_alert_c = 85
+fps_drop_alert_pct = 30
 
 [rtss]
 ignored = [
@@ -114,10 +120,10 @@ A interface em pt-BR usa as mesmas teclas; só os textos mudam.
 
 | Tecla | Ação |
 | --- | --- |
-| `1` – `4` ou `Tab` / `Shift+Tab` | Troca de aba: **Geral**, **Processos**, **GPU**, **Sensores** |
+| `1` – `5` ou `Tab` / `Shift+Tab` | Troca de aba: **Geral**, **Processos**, **GPU**, **Sensores**, **Eventos** |
 | `+` / `-` | Diminui ou aumenta o intervalo de atualização em passos de 100 ms (gravado no `config.toml`) |
 | `p` ou `Espaço` | Pausa ou retoma a tela (a coleta continua em segundo plano) |
-| `F2` | Abre ou fecha o menu de **Opções** (também clicável em `[F2 Opções]` na barra de abas): tema, idioma, símbolos dos gráficos, unidade de rede, mouse, iniciar maximizado, intervalo de atualização, janela dos gráficos, caixa de jogo, Storage Space, árvore de processos, colunas `Usuário` e `Disco` de processos, alerta de frametime, checar atualizações, log de depuração e abrir pasta do config (gravado na hora no `config.toml`) |
+| `F2` | Abre ou fecha o menu de **Opções** (também clicável em `[F2 Opções]` na barra de abas): tema, idioma, símbolos dos gráficos, unidade de rede, mouse, iniciar maximizado, intervalo de atualização, janela dos gráficos, caixa de jogo, Storage Space, árvore de processos, colunas `Usuário` e `Disco` de processos, limiares de frametime e eventos, checar atualizações, log de depuração e abrir pasta do config (gravado na hora no `config.toml`) |
 | `r` | Zera o mínimo/máximo da sessão, o histórico de temperaturas e o histórico de FPS/frametime do jogo |
 | `g` | Próxima GPU, quando há mais de uma (abas **Geral** e **GPU**) |
 | `?` | Abre ou fecha a ajuda (rolável) |
@@ -143,6 +149,9 @@ A interface em pt-BR usa as mesmas teclas; só os textos mudam.
 | GPU | `Enter` | Lê sob demanda os runtimes de GPU do processo selecionado (pulado em apps com o hook do RTSS) |
 | Sensores | `↑` / `↓`, `PgUp` / `PgDn`, `Home` / `End` | Rola a tabela de sensores |
 | Sensores | `z` | Alterna a visão: tabela com gráficos de temperatura, só gráficos, só tabela (`Esc` volta à primeira) |
+| Eventos | `↑` / `↓`, `j` / `k`, `PgUp` / `PgDn`, `Home` / `End` | Rola o registro de eventos da sessão (mais recentes primeiro) |
+| Eventos | `←` / `→` | Filtra eventos por categoria (**Todos**, **GPU**, **CPU**, **Jogo**, **Disco**) |
+| Eventos | `c` | Limpa os eventos registrados |
 
 ### Mouse
 

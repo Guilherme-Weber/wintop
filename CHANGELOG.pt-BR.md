@@ -10,6 +10,13 @@ Todas as mudanças relevantes do projeto. Formato baseado em
 
 ### Adicionado
 
+- Aba **Eventos** (`5 Eventos`): 5ª aba dedicada com anel de até 200 transições da sessão em ordem
+  reversa — throttle de GPU (ignorando `idle` e `power cap` normal de APU, atualizando duração e
+  pico de watts no mesmo registro), alertas de temperatura de CPU e GPU (com histerese de 2 °C),
+  início/fim de jogo, quedas de FPS abaixo da média móvel (com aquecimento e intervalo de 10 s),
+  falha prevista pelo SMART e discos abaixo de 10% livres. Traz filtro por categoria (`←`/`→`:
+  Todos, GPU, CPU, Jogo, Disco), rolagem, limpeza (`c`) e limiares editáveis em `F2` Opções ->
+  Alertas e eventos (`cpu_temp_alert_c`, `gpu_temp_alert_c`, `fps_drop_alert_pct`).
 - Janela de tempo dos gráficos na aba **Geral** (`w` na Geral ou `F2` Opções -> Geral, salva em
   `graph_window` no `config.toml`): alterna ao vivo entre `auto` (largura do painel), `1 min`,
   `5 min` e `15 min` com max-pooling que preserva picos curtos e um segundo anel de 5 s para manter

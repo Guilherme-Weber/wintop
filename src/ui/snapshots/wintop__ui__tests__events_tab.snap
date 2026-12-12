@@ -1,0 +1,26 @@
+---
+source: src/ui/tests.rs
+expression: en
+---
+"  1 Overview    2 Processes    3 GPU    4 Sensors   [5 Events]           - 1000 ms +  │  up 0d 05:08:00  │  [F2 Options]"
+"╭ events ──────────────────────────────────────────────────────────────────────────────────────────────────── 7 events ╮"
+"│ [All]  GPU   CPU   Game   Disk    CPU ≥ 90 °C · GPU ≥ 85 °C · FPS drop ≥ 30%                                         │"
+"│──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────│"
+"│ 21:14:02  Disk   E: SMART predicts failure                                                                           │"
+"│ 21:14:02  Game   deadlock.exe started (D3D11, 2560x1440)                                                             │"
+"│ 21:14:02  Disk   F: free space below 10% (6%, 30.0 GB free)                                                          │"
+"│ 21:14:02  Disk   E: free space below 10% (5%, 45.0 GB free)                                                          │"
+"│ 21:14:02  GPU    GPU 0: 86 °C (limit 85 °C), 1 s                                                                     │"
+"│ 21:14:02  GPU    GPU 0: power cap throttling for 1 s (max 286 W)                                                     │"
+"│ 21:14:02  CPU    Tctl 91.4 °C (limit 90 °C), 1 s                                                                     │"
+"│                                                                                                                      │"
+"│                                                                                                                      │"
+"│                                                                                                                      │"
+"│                                                                                                                      │"
+"│                                                                                                                      │"
+"│                                                                                                                      │"
+"│                                                                                                                      │"
+"│                                                                                                                      │"
+"│                                                                                                                      │"
+"╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"
+" 1-5 tabs  ←→ category  c clear  p pause  ? help  q quit                         wintop v1.6.3 0.01% 25.0 MB  │  all OK "
