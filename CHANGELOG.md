@@ -8,6 +8,13 @@ All notable changes to this project. The format is based on
 
 ## [Unreleased]
 
+### Fixed
+
+- **Game box** without frame generation (Vulkan with Reflex): fall back to Reflex `PRESENT_START` /
+  `PRESENT_END` markers for CPU busy / wait when no DXGI swap-chain events arrive.
+- **Tables** (`fit`): split spare width evenly across multiple `fill` columns instead of letting
+  each claim the entire remainder.
+
 ## [1.7.2] - 2026-12-13
 
 ### Fixed

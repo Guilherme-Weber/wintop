@@ -794,13 +794,18 @@ impl FrameTracker {
         };
         // With frame generation the swap chain also presents the generated frames: CPU busy and
         // wait come from the game's own present markers (Reflex), one per real frame, or are
-        // hidden when the game has none (a figure per presented frame would be wrong).
+        // hidden when the game has none (a figure per presented frame would be wrong). Without
+        // frame generation, DXGI swap-chain timings are preferred, falling back to Reflex present
+        // markers for APIs without DXGI presents (such as Vulkan with Reflex).
+        let same_pid = self.frames.pid == Some(g.pid);
         let cpu_time = if framegen.is_some() {
-            self.frames.app_cpu_time(t_etw)
+            same_pid.then(|| self.frames.app_cpu_time(t_etw)).flatten()
         } else {
-            chain.and_then(|id| self.frames.cpu_time(id, t_etw))
+            chain
+                .and_then(|id| self.frames.cpu_time(id, t_etw))
+                .or_else(|| same_pid.then(|| self.frames.app_cpu_time(t_etw)).flatten())
         };
-        let render_latency_ms = (self.frames.pid == Some(g.pid))
+        let render_latency_ms = same_pid
             .then(|| self.frames.render_latency(t_etw))
             .flatten();
         Game {
@@ -1977,6 +1982,58 @@ mod tests {
         let (busy, wait) = f.app_cpu_time(t_etw).expect("busy/wait per real frame");
         assert!((busy - 16.268).abs() < 0.05, "busy={busy}");
         assert!((wait - 0.4).abs() < 0.05, "wait={wait}");
+    }
+
+    /// Vulkan game with Reflex and frame generation off: no DXGI swap-chain events arrive, so
+    /// `FrameTracker` falls back to Reflex `PRESENT_START`/`PRESENT_END` for CPU busy/wait.
+    #[test]
+    fn vulkan_reflex_without_framegen_falls_back_to_app_cpu_time() {
+        let now = Instant::now();
+        let t_etw = now - ETW_LAG;
+        let freq = 1_000_000i64;
+        let now_qpc = 50_000_000i64;
+        let mut tracker = FrameTracker::new(Vec::new());
+        tracker
+            .frames
+            .retarget(Some(42), now - Duration::from_secs(3));
+        let mut ev = Vec::new();
+        let frame_us = 16_667i64;
+        for i in 0..80i64 {
+            let base = now_qpc - (80 - i) * frame_us;
+            let fid = i as u64 + 1;
+            ev.push(etw::Event {
+                pid: 42,
+                tid: 10,
+                qpc: base,
+                kind: etw::Kind::AppPresentStart { frame_id: fid },
+            });
+            ev.push(etw::Event {
+                pid: 42,
+                tid: 10,
+                qpc: base + 1_200,
+                kind: etw::Kind::PresentEnd { frame_id: fid },
+            });
+        }
+        tracker.frames.ingest(&mut ev, now_qpc, freq, now);
+        assert!(tracker.frames.dominant(t_etw).is_none());
+        assert!(tracker.frames.framegen(t_etw, now, 60.0).is_none());
+
+        let g = shm::App {
+            index: 0,
+            pid: 42,
+            name: "vk_game.exe".into(),
+            api: 0x0000_0020, // Vulkan
+            fps: 60.0,
+            frametime_us: 16_667,
+            age_ms: Some(0),
+            res: Some((2560, 1440)),
+            gpu: Some((0, 0)),
+        };
+        let out = tracker.build_game(&g, now);
+        assert!(out.framegen.is_none());
+        let (busy, wait) = out.cpu_time.expect("Reflex fallback busy/wait");
+        assert!((busy - 15.467).abs() < 0.05, "busy={busy}");
+        assert!((wait - 1.2).abs() < 0.05, "wait={wait}");
     }
 }
 
