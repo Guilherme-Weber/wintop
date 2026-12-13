@@ -219,12 +219,20 @@ impl<S: SortCol> TableOps for TableState<S> {
 
 // --- Tabela ---
 
-/// Coluna: título, largura, alinhada à direita, e ordem de saída quando falta largura
+/// Horizontal alignment of a table column (both header and cell rows).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Align {
+    Left,
+    Center,
+    Right,
+}
+
+/// Coluna: título, largura, alinhamento, e ordem de saída quando falta largura
 /// (0 = nunca sai; maior sai primeiro). A coluna flexível (`flex`) fica com o que sobra.
 pub(super) struct Col {
     pub title: &'static str,
     pub w: u16,
-    pub right: bool,
+    pub align: Align,
     pub drop: u8,
     pub flex: bool,
     /// Takes whatever width is left at the right edge (a long text column such as a path).
@@ -235,7 +243,18 @@ pub(super) const fn col(title: &'static str, w: u16, right: bool, drop: u8) -> C
     Col {
         title,
         w,
-        right,
+        align: if right { Align::Right } else { Align::Left },
+        drop,
+        flex: false,
+        fill: false,
+    }
+}
+
+pub(super) const fn col_center(title: &'static str, w: u16, drop: u8) -> Col {
+    Col {
+        title,
+        w,
+        align: Align::Center,
         drop,
         flex: false,
         fill: false,
@@ -246,7 +265,7 @@ pub(super) const fn flex(title: &'static str, min: u16) -> Col {
     Col {
         title,
         w: min,
-        right: false,
+        align: Align::Left,
         drop: 0,
         flex: true,
         fill: false,
@@ -259,7 +278,7 @@ pub(super) const fn fill(title: &'static str, min: u16, drop: u8) -> Col {
     Col {
         title,
         w: min,
-        right: false,
+        align: Align::Left,
         drop,
         flex: false,
         fill: true,
@@ -352,18 +371,27 @@ pub(super) fn fit(cols: &[Col], avail: u16) -> Vec<Option<u16>> {
         .collect()
 }
 
+/// Pads `s` (whose display width is `used`) into `w` terminal columns using `align`.
+fn pad_aligned(s: &str, used: usize, w: usize, align: Align) -> String {
+    let rem = w.saturating_sub(used);
+    match align {
+        Align::Left => format!("{s}{}", " ".repeat(rem)),
+        Align::Right => format!("{}{s}", " ".repeat(rem)),
+        Align::Center => {
+            let left = rem / 2;
+            let right = rem - left;
+            format!("{}{s}{}", " ".repeat(left), " ".repeat(right))
+        }
+    }
+}
+
 /// Texto que cabe em `w` colunas do terminal (corta no fim com `…`) e alinhado.
-pub(super) fn cell(s: &str, w: u16, right: bool) -> String {
+pub(super) fn cell_aligned(s: &str, w: u16, align: Align) -> String {
     let w = usize::from(w);
     let total = Span::raw(s).width();
     // Caminho comum: cabe inteiro, só alinha.
     if total <= w {
-        let pad = " ".repeat(w - total);
-        return if right {
-            format!("{pad}{s}")
-        } else {
-            format!("{s}{pad}")
-        };
+        return pad_aligned(s, total, w, align);
     }
     let mut out = String::new();
     let mut used = 0;
@@ -371,23 +399,23 @@ pub(super) fn cell(s: &str, w: u16, right: bool) -> String {
     for ch in s.chars() {
         let cw = Span::raw(&*ch.encode_utf8(&mut tmp)).width();
         // Reserva 1 coluna para o `…` quando o texto não cabe inteiro.
-        let limit = if total > w { w.saturating_sub(1) } else { w };
+        let limit = w.saturating_sub(1);
         if used + cw > limit {
             break;
         }
         out.push(ch);
         used += cw;
     }
-    if total > w && w > 0 {
+    if w > 0 {
         out.push('…');
         used += 1;
     }
-    let pad = " ".repeat(w.saturating_sub(used));
-    if right {
-        format!("{pad}{out}")
-    } else {
-        format!("{out}{pad}")
-    }
+    pad_aligned(&out, used, w, align)
+}
+
+/// Texto que cabe em `w` colunas do terminal (corta no fim com `…`) e alinhado à esquerda/direita.
+pub(super) fn cell(s: &str, w: u16, right: bool) -> String {
+    cell_aligned(s, w, if right { Align::Right } else { Align::Left })
 }
 
 /// Linha da tabela: uma célula por coluna visível, cada uma com o seu estilo.
@@ -404,7 +432,7 @@ pub(super) fn row(
             spans.push(Span::raw(" "));
         }
         first = false;
-        spans.push(Span::styled(cell(&s, *w, c.right), style));
+        spans.push(Span::styled(cell_aligned(&s, *w, c.align), style));
     }
     Line::from(spans)
 }
@@ -608,5 +636,13 @@ mod tests {
         assert_eq!(used, avail);
         assert_eq!(visible[1], FLEX_MAX_WITH_FILL);
         assert!(visible[2].abs_diff(visible[3]) <= 1);
+    }
+
+    #[test]
+    fn cell_aligned_centers_and_truncates() {
+        assert_eq!(cell_aligned("PID", 7, Align::Center), "  PID  ");
+        assert_eq!(cell_aligned("42", 7, Align::Center), "  42   ");
+        assert_eq!(cell_aligned("1234567", 7, Align::Center), "1234567");
+        assert_eq!(cell_aligned("12345678", 7, Align::Center), "123456…");
     }
 }

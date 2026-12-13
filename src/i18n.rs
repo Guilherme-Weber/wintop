@@ -409,13 +409,15 @@ const PT_BR: &[(&str, &str)] = &[
         "o leitor de conexões falhou",
     ),
     ("real disk, not cache", "disco real, sem cache"),
-    // Process detail modal.
+    // Process detail drawer.
     ("Process", "Processo"),
     ("exited", "encerrado"),
     ("esc close", "esc fechar"),
+    ("close detail", "fechar detalhe"),
     ("Path", "Caminho"),
     ("open", "abrir"),
     ("Command", "Comando"),
+    ("command", "comando"),
     ("read command line", "ler linha de comando"),
     ("(on demand)", "(sob demanda)"),
     ("User", "Usuário"),

@@ -2141,7 +2141,7 @@ fn pt_br_sem_texto_esquecido() {
             });
             out.push(pt_br(st, 120, 30));
         }
-        // Process Detail modal in pt-BR (with package, disk counters, and idle command).
+        // Docked Process Detail drawer in pt-BR (with package, disk counters, and idle command).
         {
             let mut st = tab_state(view::Tab::Processes);
             let mut p = proc(9120, "firefox.exe", 4.7, 1450);
@@ -2151,7 +2151,7 @@ fn pt_br_sem_texto_esquecido() {
                 view::DetailPath::Ready(Ok(r"C:\Program Files\Mozilla Firefox\firefox.exe".into()));
             ui.started_at = Some("2026-12-12 09:14".into());
             ui.elapsed_secs = Some(3 * 3600 + 12 * 60);
-            st.modal = view::Modal::ProcDetail(Box::new(ui));
+            st.proc_detail = Some(Box::new(ui));
             out.push(pt_br(st, 120, 30));
         }
         out
@@ -2300,6 +2300,7 @@ const SAME_IN_PT_BR: &[&str] = &[
     "encode",
     "encoder",
     "enter",
+    "enter/esc",
     "esc",
     "frametime",
     "gpu",
@@ -2951,24 +2952,39 @@ fn sample_detail_state() -> State {
         (1380 * MB) as f64,
         (1450 * MB) as f64,
     ]);
-    st.modal = view::Modal::ProcDetail(Box::new(ui));
+    st.proc_detail = Some(Box::new(ui));
     st
 }
 
-/// Process Detail modal snapshot (en-US and pt-BR) and clickable [o]/[c] hitboxes.
+/// Docked Process Detail drawer snapshot (en-US and pt-BR) and clickable [× close]/[o]/[c] hitboxes.
 #[test]
 fn proc_detail_modal_renders_and_records_hitboxes() {
     let make_detail = sample_detail_state;
 
     let mut st_en = make_detail();
-    let en = render(&mut st_en, 120, 30);
-    assert!(matches!(
-        &st_en.hits.modal,
-        Some(view::ModalHit::ProcDetail {
-            open_btn: Some(_),
-            cmd_btn: Some(_)
-        })
-    ));
+    let mut term = Terminal::new(TestBackend::new(120, 30)).expect("test terminal");
+    term.draw(|f| view::draw(f, &mut st_en)).expect("draw");
+    let en = term.backend().to_string();
+    let hit = st_en.hits.proc_detail.clone().expect("proc_detail hitbox");
+    assert!(hit.close_btn.is_some() && hit.open_btn.is_some() && hit.cmd_btn.is_some());
+    let close = hit.close_btn.unwrap();
+    let close_slice: String = (close.x..close.x + close.width)
+        .map(|x| term.backend().buffer()[(x, close.y)].symbol())
+        .collect();
+    assert_eq!(close_slice, "[× close]");
+    // Clicking `[× close]` closes the drawer cleanly.
+    let (dirty, _) = st_en.on_mouse(
+        ratatui::crossterm::event::MouseEvent {
+            kind: ratatui::crossterm::event::MouseEventKind::Down(
+                ratatui::crossterm::event::MouseButton::Left,
+            ),
+            column: close.x + 1,
+            row: close.y,
+            modifiers: ratatui::crossterm::event::KeyModifiers::NONE,
+        },
+        &[],
+    );
+    assert!(dirty && st_en.proc_detail.is_none());
     insta::assert_snapshot!("proc_detail", en);
 
     let st_pt = make_detail();

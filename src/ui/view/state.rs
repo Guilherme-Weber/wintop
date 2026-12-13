@@ -387,8 +387,6 @@ pub enum Modal {
     Affinity(AffinityUi),
     /// Balão de prioridade do processo (tecla `n` na aba Processos).
     Priority(PriorityUi),
-    /// Process detail modal (`Enter` on Processes tab).
-    ProcDetail(Box<ProcDetailUi>),
     /// Interactive Options menu (`F2` or `[F2 Options]`).
     Options(OptionsUi),
     /// Pergunta de atualização (versão nova encontrada) ou atualização em andamento.
@@ -722,6 +720,9 @@ pub struct State {
     pub proc_table: TableState<ProcSort>,
     /// Árvore de processos (tecla `e`), sem filtro.
     pub proc_tree: bool,
+    /// Docked bottom Process Detail drawer (`Enter` on Processes tab); focus stays pinned on this
+    /// process until closed (`Enter`, `Esc`, `[× close]`, or switching tabs).
+    pub proc_detail: Option<Box<ProcDetailUi>>,
     /// Áreas clicáveis do último desenho (mouse).
     pub hits: Hits,
     /// Caixa da aba Geral ampliada para a aba inteira (tecla `z`).
@@ -1071,7 +1072,9 @@ impl State {
             self.tab = t;
             self.procs = None;
             self.gpu_procs = None;
+            self.proc_detail = None;
             self.hits.list = None;
+            self.hits.proc_detail = None;
             if matches!(self.modal, Modal::Filter) {
                 self.modal = Modal::None;
             }
@@ -1100,7 +1103,7 @@ impl State {
             && self.tab == Tab::Processes
         {
             if let Ok(list) = p
-                && let Modal::ProcDetail(ui) = &mut self.modal
+                && let Some(ui) = &mut self.proc_detail
             {
                 ui.update_from(list, Some(crate::win::now_filetime()));
             }
@@ -1226,7 +1229,7 @@ impl State {
         }
     }
 
-    /// Finishes the async kernel path + local start-time lookup for an open Process Detail modal.
+    /// Finishes the async kernel path + local start-time lookup for an open Process Detail drawer.
     pub fn finish_proc_path(
         &mut self,
         target: &ProcTarget,
@@ -1234,7 +1237,7 @@ impl State {
         started_at: Option<String>,
         elapsed_secs: Option<u64>,
     ) {
-        if let Modal::ProcDetail(ui) = &mut self.modal
+        if let Some(ui) = &mut self.proc_detail
             && ui.target == *target
         {
             ui.path = DetailPath::Ready(path);
@@ -1247,22 +1250,22 @@ impl State {
         }
     }
 
-    /// Finishes the on-demand command line read for an open Process Detail modal.
+    /// Finishes the on-demand command line read for an open Process Detail drawer.
     pub fn finish_proc_command(&mut self, target: &ProcTarget, cmd: Metric<String>) {
-        if let Modal::ProcDetail(ui) = &mut self.modal
+        if let Some(ui) = &mut self.proc_detail
             && ui.target == *target
         {
             ui.command = DetailCmd::Ready(cmd);
         }
     }
 
-    /// Stores the result of an async TCP/UDP socket query for an open Process Detail modal.
+    /// Stores the result of an async TCP/UDP socket query for an open Process Detail drawer.
     pub fn finish_proc_conns(
         &mut self,
         target: &ProcTarget,
         conns: Result<Vec<crate::collect::proc_net::ProcConn>, String>,
     ) {
-        if let Modal::ProcDetail(ui) = &mut self.modal
+        if let Some(ui) = &mut self.proc_detail
             && ui.target == *target
         {
             ui.conns = DetailConns::Ready(conns);
@@ -1291,13 +1294,11 @@ impl State {
         vec![target.clone()]
     }
 
-    /// Prepares an on-demand command-line read for the open Process Detail modal, applying the
+    /// Prepares an on-demand command-line read for the open Process Detail drawer, applying the
     /// same RTSS anticheat safety guard as GPU runtime inspection.
     pub(super) fn request_proc_command(&mut self) -> Option<(ProcTarget, Vec<u32>)> {
         let protected = self.protected_pids();
-        let Modal::ProcDetail(ui) = &mut self.modal else {
-            return None;
-        };
+        let ui = self.proc_detail.as_mut()?;
         if !matches!(ui.command, DetailCmd::Idle) {
             return None;
         }
@@ -1693,8 +1694,18 @@ pub struct Hits {
     pub options_btn: Option<(u16, u16)>,
     /// Lista da aba Processos ou GPU.
     pub list: Option<ListHit>,
+    /// Clickable buttons inside the docked Process Detail drawer (`2 Processes`).
+    pub proc_detail: Option<ProcDetailHit>,
     /// Áreas clicáveis do balão ativo (afinidade, prioridade ou opções).
     pub modal: Option<ModalHit>,
+}
+
+/// Clickable regions inside the docked Process Detail bottom drawer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProcDetailHit {
+    pub close_btn: Option<Rect>,
+    pub open_btn: Option<Rect>,
+    pub cmd_btn: Option<Rect>,
 }
 
 /// Clickable regions of a single row in the Options modal.
@@ -1722,10 +1733,6 @@ pub enum ModalHit {
     Options {
         sections: Vec<(Rect, OptionsSection)>,
         items: Vec<OptionItemHit>,
-    },
-    ProcDetail {
-        open_btn: Option<Rect>,
-        cmd_btn: Option<Rect>,
     },
 }
 

@@ -1,14 +1,16 @@
-//! Process detail modal (`Enter` on the Processes tab).
+//! Docked bottom Process Detail drawer (`Enter` on the Processes tab).
 //!
 //! Shows live counters from `SystemFullProcessInformation` (class 148, zero process handles):
 //! user account, session, parent, start time, base priority, CPU user/kernel time, context
 //! switches, private/peak/virtual memory, hard faults, real disk read/write vs total I/O,
-//! optional Store package, and live mini-graphs of CPU % and RAM for the opened PID.
+//! optional Store package, and live mini-graphs of CPU % and RAM for the pinned PID.
 //!
 //! - Executable path comes from the kernel (`SystemProcessIdInformation`, no handle) in a short
-//!   background job when the modal opens.
+//!   background job when the drawer opens.
 //! - Command line is **on demand only** (`c` key or clicking `[c] read`): never opens the active
 //!   game or any RTSS-hooked process (ADR 0004).
+//! - Because the drawer is docked below the table rather than floating over text, its CPU/RAM
+//!   mini-graphs automatically render in Sixel when `graph_symbols = "sixel"`.
 
 use std::collections::VecDeque;
 
@@ -16,10 +18,10 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Clear, Paragraph};
+use ratatui::widgets::{Block, BorderType, Paragraph};
 
-use super::state::ModalHit;
-use super::{boxed_subject, label, label_raw, line, text};
+use super::state::ProcDetailHit;
+use super::{label, label_raw, line, text};
 use crate::collect::proc_ctl::ProcTarget;
 use crate::collect::proc_net::ProcConn;
 use crate::fmt::{bytes, num};
@@ -207,26 +209,82 @@ fn row_label(name: &str, width: usize) -> Span<'static> {
     Span::styled(format!(" {t}{:pad$} ", ""), Style::new().fg(th().label))
 }
 
-/// Draws the centered Process Detail modal and returns clickable `[o] open` / `[c] read` regions.
-pub(super) fn draw_proc_detail(
+/// Desired outer height (including top/bottom borders) of the docked bottom Process Detail drawer,
+/// leaving at least 6 lines for the process list box above (4 on very short terminals).
+pub(super) fn drawer_height(ui: &ProcDetailUi, avail_h: u16) -> u16 {
+    let has_pkg = u16::from(ui.snap.package.is_some());
+    let max_conns: usize = if avail_h >= 34 { 3 } else { 2 };
+    let conn_detail_rows: u16 = match &ui.conns {
+        DetailConns::Ready(Ok(list)) if !list.is_empty() => list.len().min(max_conns) as u16,
+        _ => 0,
+    };
+    // Inner rows: Path, Command, User/Session/Parent, Started/Priority/Threads/Handles, [Package],
+    // CPU, Memory, Disk, Network summary + up to 2–3 endpoints, mini-graphs (2 rows), footer.
+    let desired_inner = 11 + has_pkg + conn_detail_rows;
+    let min_table = if avail_h >= 16 { 6 } else { 4 };
+    let max_drawer = avail_h.saturating_sub(min_table).max(6);
+    (desired_inner + 2).min(max_drawer).min(avail_h)
+}
+
+/// Builds a rounded panel border with a left `"Title · subject"` header and a clickable
+/// `[× close]` button on the top-right border, returning `(block, close_btn_rect)`.
+pub(super) fn drawer_block(
+    title: &str,
+    subject: &str,
+    area: Rect,
+) -> (Block<'static>, Option<Rect>) {
+    let title_style = Style::new().fg(th().title).add_modifier(Modifier::BOLD);
+    let left_spans = vec![
+        Span::raw(" "),
+        Span::styled(printable(&tr(title)), title_style),
+        Span::styled(format!(" · {}", printable(subject)), title_style),
+        Span::raw(" "),
+    ];
+    let close_txt = format!("[× {}]", tr("close"));
+    let close_w = Span::raw(close_txt.as_str()).width() as u16;
+    let close_btn = if area.width > close_w + 4 {
+        // Right-aligned title sits immediately left of the top-right `╮` corner (`area.right() - 1`)
+        // with one trailing space inside the title: `[× close]` ends at `area.right() - 2`.
+        let bx = area.x + area.width - 2 - close_w;
+        Some(Rect::new(bx, area.y, close_w, 1))
+    } else {
+        None
+    };
+    let mut b = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(Style::new().fg(th().border))
+        .title(Line::from(left_spans));
+    if close_btn.is_some() {
+        b = b.title(
+            Line::from(vec![
+                Span::raw(" "),
+                Span::styled(
+                    close_txt,
+                    Style::new().fg(th().accent).add_modifier(Modifier::BOLD),
+                ),
+                Span::raw(" "),
+            ])
+            .right_aligned(),
+        );
+    }
+    (b, close_btn)
+}
+
+/// Draws the docked bottom Process Detail drawer and returns clickable `[× close]` / `[o] open` /
+/// `[c] read command line` regions.
+pub(super) fn draw_proc_detail_drawer(
     frame: &mut Frame<'_>,
     area: Rect,
     ui: &ProcDetailUi,
-) -> Option<ModalHit> {
-    if area.width < 44 || area.height < 12 {
+) -> Option<ProcDetailHit> {
+    if area.width < 36 || area.height < 6 {
         return None;
     }
-    let has_pkg = ui.snap.package.is_some();
+    let conn_cap: usize = if area.height >= 16 { 3 } else { 2 };
     let conn_detail_rows: u16 = match &ui.conns {
-        DetailConns::Ready(Ok(list)) if !list.is_empty() => list.len().min(4) as u16,
+        DetailConns::Ready(Ok(list)) if !list.is_empty() => list.len().min(conn_cap) as u16,
         _ => 0,
     };
-    let w = area.width.saturating_sub(4).clamp(44, 98);
-    // Rows: Path, Command, User/Session/Parent, Started/Priority, [Package], CPU, Memory, Disk,
-    // Network summary + up to 4 endpoints, mini-graphs (2 rows), blank, footer.
-    let desired_inner_h: u16 = 12 + u16::from(has_pkg) + conn_detail_rows;
-    let h = (desired_inner_h + 2).min(area.height).max(11);
-    let r = area.centered(Constraint::Length(w), Constraint::Length(h));
 
     let subject = if ui.exited {
         format!(
@@ -238,13 +296,16 @@ pub(super) fn draw_proc_detail(
     } else {
         format!("{} {}", ui.target.pid, printable(&ui.target.name))
     };
-    let block = boxed_subject("Process", Some(&subject), &tr("esc close"));
-    frame.render_widget(Clear, r);
-    let inner = block.inner(r);
-    frame.render_widget(block, r);
+    let (block, close_btn) = drawer_block("Process", &subject, area);
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
 
-    if inner.height < 6 || inner.width < 30 {
-        return None;
+    if inner.height < 4 || inner.width < 30 {
+        return Some(ProcDetailHit {
+            close_btn,
+            open_btn: None,
+            cmd_btn: None,
+        });
     }
 
     let lbl_w = [
@@ -688,7 +749,7 @@ pub(super) fn draw_proc_detail(
             label(" priority  "),
             key_span("r"),
             label(" refresh  "),
-            key_span("esc"),
+            key_span("enter/esc"),
             label(" close"),
         ];
         frame.render_widget(
@@ -697,7 +758,11 @@ pub(super) fn draw_proc_detail(
         );
     }
 
-    Some(ModalHit::ProcDetail { open_btn, cmd_btn })
+    Some(ProcDetailHit {
+        close_btn,
+        open_btn,
+        cmd_btn,
+    })
 }
 
 #[cfg(test)]
