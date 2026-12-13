@@ -1,9 +1,9 @@
 ; Instalador do wintop (Inno Setup 6). Gerado por scripts\package.ps1 a partir da pasta do pacote:
 ;   ISCC /DAppVersion=1.4.6 /DPayload=<dist\wintop-1.4.6-windows-x64> installer\wintop.iss
 ;
-; O assistente não copia nada para Program Files por conta própria: extrai o exe e os módulos
-; numa pasta temporária e roda `wintop.exe --install`, o mesmo caminho endurecido de sempre
-; (pasta com dono Administradores e ACL protegida, tarefa agendada sem UAC, atalho no Menu
+; O assistente não copia nada para Program Files por conta própria: extrai o exe, os módulos e o
+; terminal portátil numa pasta temporária e roda `wintop.exe --install`, o mesmo caminho endurecido
+; de sempre (pasta com dono Administradores e ACL protegida, tarefa agendada sem UAC, atalho no Menu
 ; Iniciar e a entrada em "Aplicativos instalados", cuja desinstalação é o `--uninstall`).
 ; Também instala o PawnIO (download do release oficial, SHA-256 conferido) e oferece o RTSS.
 
@@ -77,6 +77,7 @@ Name: "rtss"; Description: "{cm:TaskRtss}"; GroupDescription: "{cm:GroupDeps}"; 
 [Files]
 Source: "{#Payload}\wintop.exe"; DestDir: "{tmp}\wintop"; Flags: ignoreversion deleteafterinstall
 Source: "{#Payload}\modules\*"; DestDir: "{tmp}\wintop\modules"; Flags: ignoreversion recursesubdirs deleteafterinstall
+Source: "{#Payload}\terminal\*"; DestDir: "{tmp}\wintop\terminal"; Flags: ignoreversion recursesubdirs deleteafterinstall
 
 [Run]
 Filename: "{#RtssUrl}"; Flags: shellexec nowait runasoriginaluser; Tasks: rtss
