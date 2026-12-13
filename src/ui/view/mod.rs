@@ -1014,6 +1014,7 @@ fn draw_footer(frame: &mut Frame<'_>, area: Rect, st: &State) {
     }
     events_bar.push(("←→", " category  "));
     if !st.events.is_empty() {
+        events_bar.push(("y", " copy  "));
         events_bar.push(("c", " clear  "));
     }
     let pairs: &[(&str, &str)] = match st.tab {

@@ -12,6 +12,7 @@
 //!   `start_maximized`).
 
 pub mod caps;
+pub mod vt;
 
 use std::path::{Path, PathBuf};
 

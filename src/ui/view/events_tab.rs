@@ -761,6 +761,15 @@ fn event_spans(e: &EventEntry) -> Vec<Span<'static>> {
     out
 }
 
+/// Formats an event as a single plain-text line (`HH:MM:SS  Category  detail`) for clipboard copy.
+pub(super) fn format_event_plain(entry: &EventEntry) -> String {
+    let mut line = String::new();
+    for sp in event_spans(entry) {
+        line.push_str(sp.content.as_ref());
+    }
+    line
+}
+
 /// Draws the Events tab (`5 Events`).
 pub(super) fn draw_events(frame: &mut Frame<'_>, area: Rect, st: &mut State) {
     let total = st.events.len();

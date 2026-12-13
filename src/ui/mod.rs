@@ -122,6 +122,7 @@ pub fn run(
     let ui_thread = std::thread::current().id();
     std::panic::set_hook(Box::new(move |info| {
         if std::thread::current().id() == ui_thread {
+            crate::terminal::vt::clear_taskbar_progress();
             set_mouse(false);
             set_paste(false);
             ratatui_hook(info);
@@ -153,6 +154,7 @@ pub fn run(
     );
     // Threads paradas (handles fechados, PawnIO e NVML liberados) antes de restaurar.
     drop(engine);
+    crate::terminal::vt::clear_taskbar_progress();
     set_mouse(false);
     set_paste(false);
     ratatui::restore();
@@ -479,6 +481,20 @@ impl LoopRuntime<'_> {
             Effect::StartUpdate(version) => {
                 if let Some(u) = self.updates {
                     *self.applying = Some(crate::update::spawn_apply(version, u.mode.clone()));
+                    crate::terminal::vt::set_taskbar_progress(
+                        crate::terminal::vt::TaskbarProgress::Indeterminate,
+                    );
+                }
+            }
+            Effect::CopyClipboard { text, label } => {
+                if crate::terminal::vt::copy_to_clipboard(&text) {
+                    st.show_toast(
+                        format!("copied {label} to clipboard"),
+                        false,
+                        Instant::now(),
+                    );
+                } else {
+                    st.show_toast("clipboard unavailable", true, Instant::now());
                 }
             }
         }
@@ -529,9 +545,29 @@ fn event_loop(
             dirty |= st.on_update_offer(v);
         }
         match poll_apply(rt.applying, &mut st) {
-            Some(Ok(pending)) => return Ok(Outcome::Restart(pending)),
-            Some(Err(())) => dirty = true,
-            None => {}
+            Some(Ok(pending)) => {
+                crate::terminal::vt::clear_taskbar_progress();
+                return Ok(Outcome::Restart(pending));
+            }
+            Some(Err(())) => {
+                crate::terminal::vt::set_taskbar_progress(
+                    crate::terminal::vt::TaskbarProgress::Error(100),
+                );
+                dirty = true;
+            }
+            None => {
+                if let Some(handle) = rt.applying.as_ref() {
+                    let state = match handle.progress() {
+                        crate::update::UpdateProgress::Downloading(pct) => {
+                            crate::terminal::vt::TaskbarProgress::Normal(pct)
+                        }
+                        crate::update::UpdateProgress::Indeterminate => {
+                            crate::terminal::vt::TaskbarProgress::Indeterminate
+                        }
+                    };
+                    crate::terminal::vt::set_taskbar_progress(state);
+                }
+            }
         }
         // Resultados de gravações assíncronas do `config.toml`.
         for ev in rt.cfg.poll() {
@@ -570,7 +606,12 @@ fn event_loop(
         dirty |= st.ingest(rt.engine, &mut seen);
         dirty |= tick_clock(&mut st, &mut last_second);
         // Expira a mensagem curta mesmo com a tela pausada (mantém `view::draw` puro).
-        dirty |= st.expire_toast(Instant::now());
+        if st.expire_toast(Instant::now()) {
+            dirty = true;
+            if rt.applying.is_none() {
+                crate::terminal::vt::clear_taskbar_progress();
+            }
+        }
         if dirty {
             if caps.sync_update {
                 use ratatui::crossterm::terminal::{
@@ -1342,6 +1383,25 @@ mod controller_tests {
                 ui.command,
                 view::DetailCmd::Ready(Err(crate::model::Missing::Neutral(_)))
             )
+        ));
+
+        // Pressing `y` inside ProcDetail copies path (or command line once loaded, else name).
+        let (_, eff) = st.on_key(key(KeyCode::Char('y')), &[], false);
+        assert!(matches!(
+            eff.as_slice(),
+            [Effect::CopyClipboard { text, label: "name" }] if text == "app.exe"
+        ));
+        st.finish_proc_path(&target, Ok(r"C:\Tools\app.exe".into()), None, None);
+        let (_, eff) = st.on_key(key(KeyCode::Char('y')), &[], false);
+        assert!(matches!(
+            eff.as_slice(),
+            [Effect::CopyClipboard { text, label: "path" }] if text == r"C:\Tools\app.exe"
+        ));
+        st.finish_proc_command(&target, Ok(r#""C:\Tools\app.exe" --flag"#.into()));
+        let (_, eff) = st.on_key(key(KeyCode::Char('y')), &[], false);
+        assert!(matches!(
+            eff.as_slice(),
+            [Effect::CopyClipboard { text, label: "command line" }] if text.contains("--flag")
         ));
 
         // Pressing `o` inside ProcDetail emits OpenLocation without closing the modal.
