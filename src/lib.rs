@@ -173,7 +173,9 @@ pub fn run() {
     let instance = match instance::acquire() {
         Ok(guard) => guard,
         Err(instance::Error::AlreadyRunning) => {
-            eprintln!("wintop is already running in this session.");
+            if !terminal::focus_existing_portable_window() {
+                eprintln!("wintop is already running in this session.");
+            }
             std::process::exit(1);
         }
         Err(instance::Error::Os(e)) => {

@@ -71,13 +71,19 @@ pub fn run(
     // Harden our own portable Windows Terminal window (remove title-bar Settings menu item) and
     // apply `start_maximized` before entering the alternate screen.
     let wt_host = crate::terminal::portable_host();
-    if let Some(host) = wt_host {
+    let _host_icon = wt_host.and_then(|host| {
         let locked = host.harden();
+        let icon = host.apply_app_icon();
         crate::debug::log(
             "ui",
-            &format!("portable WT host pid={} hardened={locked}", host.pid),
+            &format!(
+                "portable WT host pid={} hardened={locked} icon={}",
+                host.pid,
+                icon.is_some()
+            ),
         );
-    }
+        icon
+    });
     if cfg.config().start_maximized {
         if let Some(host) = wt_host {
             host.maximize();
@@ -93,6 +99,14 @@ pub fn run(
     } else {
         crate::terminal::caps::TerminalCaps::default()
     };
+    theme::set_terminal_bg_light(caps.bg_is_light());
+    if cfg.config().theme == theme::AUTO {
+        theme::set(theme::build_with_no_color(
+            theme::AUTO,
+            &cfg.config().colors,
+            theme::no_color(),
+        ));
+    }
     if is_tty {
         use std::io::Write;
         let mut out = std::io::stdout();
@@ -255,9 +269,16 @@ impl LoopRuntime<'_> {
                     // O usuário pediu troca explícita (`t`): libera cores no crossterm mesmo com NO_COLOR.
                     ratatui::crossterm::style::force_color_output(true);
                 }
-                let t = theme::build_with_no_color(&name, &colors, honor_no_color && self.no_color);
+                let forced_mono = honor_no_color && self.no_color;
+                let t = theme::build_with_no_color(&name, &colors, forced_mono);
                 theme::set(t);
-                st.theme_name = t.name.to_string();
+                st.theme_name = if forced_mono {
+                    "mono".to_string()
+                } else if name == theme::AUTO {
+                    theme::AUTO.to_string()
+                } else {
+                    t.name.to_string()
+                };
             }
             Effect::SetMouse(on) => set_mouse(on),
             Effect::SetDebug(on) => crate::debug::set_enabled(on),
@@ -515,7 +536,13 @@ fn event_loop(
     let mut st = view::State::new(engine.interval_ms());
     st.sync_config(cfg.config(), cfg.warnings(), no_color);
     st.interval_ms = engine.interval_ms();
-    st.theme_name = theme::th().name.to_string();
+    st.theme_name = if no_color {
+        "mono".to_string()
+    } else if cfg.config().theme == theme::AUTO {
+        theme::AUTO.to_string()
+    } else {
+        theme::th().name.to_string()
+    };
     st.refresh_hz = crate::win::primary_refresh_hz();
     crate::i18n::set(cfg.config().language);
     // Config editado com o wintop aberto: a data do arquivo é conferida a cada 2 s.

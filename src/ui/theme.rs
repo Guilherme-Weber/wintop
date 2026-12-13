@@ -255,11 +255,63 @@ const MONO: Theme = Theme {
     high: rgb(0xffffff),
 };
 
+pub const LIGHT: Theme = Theme {
+    name: "light",
+    border: rgb(0x9CA3AF),
+    title: rgb(0x111827),
+    text: rgb(0x1F2937),
+    label: rgb(0x4B5563),
+    accent: rgb(0x1D4ED8),
+    ok: rgb(0x047857),
+    warn: rgb(0xB45309),
+    neutral: rgb(0x6B7280),
+    fail: rgb(0xC82829),
+    selected: rgb(0xDBEAFE),
+    dim: rgb(0xD1D5DB),
+    net_send: rgb(0x7E22CE),
+    net_recv: rgb(0x0369A1),
+    fps: rgb(0x0F766E),
+    frametime: rgb(0x4338CA),
+    frametime_spike: rgb(0xC2410C),
+    fps_over: rgb(0x1D4ED8),
+    fps_low: rgb(0xC2410C),
+    encode: rgb(0x0E7490),
+    decode: rgb(0x6D28D9),
+    ram_in_use: rgb(0x0F766E),
+    ram_compressed: rgb(0x6D28D9),
+    disk_low: rgb(0xC2410C),
+    ram_modified: rgb(0xA16207),
+    ram_standby: rgb(0x1D4ED8),
+    game: rgb(0x047857),
+    vram_app: rgb(0x1D4ED8),
+    vram_compositor: rgb(0x047857),
+    vram_browser: rgb(0xB45309),
+    vram_system: rgb(0x6D28D9),
+    vram_kernel: rgb(0x4B5563),
+    low: rgb(0x047857),
+    mid: rgb(0xB45309),
+    high: rgb(0xC82829),
+};
+
 /// Temas prontos, na ordem da tecla `t`.
-pub const ALL: [Theme; 5] = [DEFAULT, NORD, GRUVBOX, DRACULA, MONO];
+pub const ALL: [Theme; 6] = [DEFAULT, NORD, GRUVBOX, DRACULA, LIGHT, MONO];
+
+/// Theme name that follows the terminal background detected via `OSC 11` (`light` on light
+/// backgrounds, `default` on dark or undetected backgrounds).
+pub const AUTO: &str = "auto";
+
+const CYCLE: [&str; 7] = [
+    "default", "nord", "gruvbox", "dracula", "light", "mono", AUTO,
+];
 
 thread_local! {
     static CURRENT: Cell<Theme> = const { Cell::new(DEFAULT) };
+    static BG_LIGHT: Cell<Option<bool>> = const { Cell::new(None) };
+}
+
+/// Records the terminal background polarity detected via `OSC 11` on startup (used by `theme = "auto"`).
+pub fn set_terminal_bg_light(light: Option<bool>) {
+    BG_LIGHT.with(|c| c.set(light));
 }
 
 /// Tema atual (da thread da interface).
@@ -272,7 +324,7 @@ pub fn set(t: Theme) {
 }
 
 pub fn exists(name: &str) -> bool {
-    ALL.iter().any(|t| t.name == name)
+    name == AUTO || ALL.iter().any(|t| t.name == name)
 }
 
 /// `NO_COLOR` (https://no-color.org/): presente e não vazio pede paleta monocromática.
@@ -289,10 +341,19 @@ impl Theme {
 
 /// Tema pelo nome (padrão se não existir), com as cores avulsas do config aplicadas.
 pub fn build(name: &str, overrides: &[(String, String)]) -> Theme {
+    let resolved = if name == AUTO {
+        if BG_LIGHT.with(Cell::get) == Some(true) {
+            "light"
+        } else {
+            "default"
+        }
+    } else {
+        name
+    };
     let mut t = ALL
         .iter()
         .copied()
-        .find(|t| t.name == name)
+        .find(|t| t.name == resolved)
         .unwrap_or(DEFAULT);
     for (k, hex) in overrides {
         if let (Some(c), Some(slot)) = (parse_hex(hex), slot(&mut t, k)) {
@@ -313,14 +374,14 @@ pub fn build_with_no_color(name: &str, overrides: &[(String, String)], no_color:
 
 /// Next color theme in the list.
 pub fn next(name: &str) -> &'static str {
-    let i = ALL.iter().position(|t| t.name == name).unwrap_or(0);
-    ALL[(i + 1) % ALL.len()].name
+    let i = CYCLE.iter().position(|&n| n == name).unwrap_or(0);
+    CYCLE[(i + 1) % CYCLE.len()]
 }
 
 /// Previous color theme in the list.
 pub fn prev(name: &str) -> &'static str {
-    let i = ALL.iter().position(|t| t.name == name).unwrap_or(0);
-    ALL[(i + ALL.len() - 1) % ALL.len()].name
+    let i = CYCLE.iter().position(|&n| n == name).unwrap_or(0);
+    CYCLE[(i + CYCLE.len() - 1) % CYCLE.len()]
 }
 
 /// `#rrggbb` → cor.
@@ -414,7 +475,16 @@ mod tests {
         assert_eq!(t.title, NORD.title);
         assert_eq!(build("nenhum", &[]), DEFAULT);
         assert_eq!(next("default"), "nord");
-        assert_eq!(next("mono"), "default");
+        assert_eq!(next("dracula"), "light");
+        assert_eq!(next("mono"), "auto");
+        assert_eq!(next("auto"), "default");
+        assert!(exists("light") && exists("auto"));
+        set_terminal_bg_light(Some(true));
+        assert_eq!(build("auto", &[]).name, "light");
+        set_terminal_bg_light(Some(false));
+        assert_eq!(build("auto", &[]).name, "default");
+        set_terminal_bg_light(None);
+        assert_eq!(build("auto", &[]).name, "default");
         // A falha é avermelhada em todos os temas.
         for t in ALL {
             let Color::Rgb(r, g, b) = t.fail else {

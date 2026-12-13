@@ -406,7 +406,7 @@ fn control_value(st: &State, item: OptionItem) -> ControlValue {
     match item {
         OptionItem::Theme => ControlValue::Cycle {
             val: st.theme_name.clone(),
-            note: None,
+            note: (st.theme_name == theme::AUTO).then(|| format!("({})", theme::th().name)),
         },
         OptionItem::Language => ControlValue::Cycle {
             val: match st.language {

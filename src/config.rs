@@ -249,7 +249,7 @@ fn template(c: &Config) -> String {
          # Refresh interval in milliseconds (100 to 10000, steps of 100). Keys: + and -.\n\
          interval_ms = {}\n\
          \n\
-         # Color theme: default, nord, gruvbox, dracula, mono. Also in F2 Options.\n\
+         # Color theme: default, nord, gruvbox, dracula, light, mono, auto. Also in F2 Options.\n\
          theme = \"{}\"\n\
          \n\
          # Storage Space members in the disk box: auto, fold, expand. Also in F2 Options.\n\

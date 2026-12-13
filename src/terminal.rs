@@ -17,13 +17,15 @@ pub mod vt;
 use std::path::{Path, PathBuf};
 
 use windows::Wdk::System::Threading::{NtQueryInformationProcess, ProcessBasicInformation};
-use windows::Win32::Foundation::{HWND, LPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::Threading::GetCurrentProcess;
+use windows::Win32::UI::Shell::ExtractIconExW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    DeleteMenu, EnumWindows, GetClassNameW, GetSystemMenu, GetWindowThreadProcessId,
-    IsWindowVisible, MF_BYCOMMAND, SW_MAXIMIZE, ShowWindowAsync,
+    DeleteMenu, DestroyIcon, EnumWindows, GetClassNameW, GetSystemMenu, GetWindowThreadProcessId,
+    HICON, ICON_BIG, ICON_SMALL, IsIconic, IsWindowVisible, MF_BYCOMMAND, SW_MAXIMIZE, SW_RESTORE,
+    SendMessageW, SetForegroundWindow, ShowWindowAsync, WM_SETICON,
 };
-use windows::core::BOOL;
+use windows::core::{BOOL, PCWSTR};
 
 /// Pinned official `microsoft/terminal` portable release version.
 pub const WT_VERSION: &str = "1.25.3131.0";
@@ -297,6 +299,100 @@ impl HostWindow {
         // SAFETY: `ShowWindowAsync` posts a show-state command asynchronously without blocking.
         unsafe { ShowWindowAsync(hwnd, SW_MAXIMIZE).as_bool() }
     }
+
+    /// Applies `wintop.exe`'s embedded application icon to the portable Windows Terminal title
+    /// bar and taskbar button, returning an RAII guard that restores the previous icons and
+    /// destroys the extracted `HICON` handles on drop.
+    pub fn apply_app_icon(&self) -> Option<HostIconGuard> {
+        let exe = std::env::current_exe().ok()?;
+        let exe_w = crate::win::wide_os(exe.as_os_str());
+        let mut large = HICON::default();
+        let mut small = HICON::default();
+        // SAFETY: `exe_w` is NUL-terminated; `large` and `small` are valid local out pointers.
+        let extracted = unsafe {
+            ExtractIconExW(
+                PCWSTR(exe_w.as_ptr()),
+                0,
+                Some(&raw mut large),
+                Some(&raw mut small),
+                1,
+            )
+        };
+        if extracted == 0 || (large.is_invalid() && small.is_invalid()) {
+            return None;
+        }
+        let hwnd = HWND(std::ptr::without_provenance_mut(self.hwnd as usize));
+        // SAFETY: `hwnd` is our verified parent WT window; `WM_SETICON` takes `ICON_BIG`/`ICON_SMALL`
+        // and an `HICON` handle (owned by `HostIconGuard` for the full UI lifetime).
+        let (prev_large, prev_small) = unsafe {
+            let pl = if large.is_invalid() {
+                LRESULT(0)
+            } else {
+                SendMessageW(
+                    hwnd,
+                    WM_SETICON,
+                    Some(WPARAM(ICON_BIG as usize)),
+                    Some(LPARAM(large.0 as isize)),
+                )
+            };
+            let ps = if small.is_invalid() {
+                LRESULT(0)
+            } else {
+                SendMessageW(
+                    hwnd,
+                    WM_SETICON,
+                    Some(WPARAM(ICON_SMALL as usize)),
+                    Some(LPARAM(small.0 as isize)),
+                )
+            };
+            (pl, ps)
+        };
+        Some(HostIconGuard {
+            hwnd: self.hwnd,
+            large,
+            small,
+            prev_large,
+            prev_small,
+        })
+    }
+}
+
+/// Keeps the `HICON` handles applied to the portable Windows Terminal window alive until `ui::run`
+/// exits, then restores the previous icons and frees the handles.
+pub struct HostIconGuard {
+    hwnd: isize,
+    large: HICON,
+    small: HICON,
+    prev_large: LRESULT,
+    prev_small: LRESULT,
+}
+
+impl Drop for HostIconGuard {
+    fn drop(&mut self) {
+        let hwnd = HWND(std::ptr::without_provenance_mut(self.hwnd as usize));
+        // SAFETY: restore previous icons (best-effort if the window is already closing) before
+        // destroying our extracted `HICON` handles.
+        unsafe {
+            if !self.large.is_invalid() {
+                let _ = SendMessageW(
+                    hwnd,
+                    WM_SETICON,
+                    Some(WPARAM(ICON_BIG as usize)),
+                    Some(LPARAM(self.prev_large.0)),
+                );
+                let _ = DestroyIcon(self.large);
+            }
+            if !self.small.is_invalid() {
+                let _ = SendMessageW(
+                    hwnd,
+                    WM_SETICON,
+                    Some(WPARAM(ICON_SMALL as usize)),
+                    Some(LPARAM(self.prev_small.0)),
+                );
+                let _ = DestroyIcon(self.small);
+            }
+        }
+    }
 }
 
 /// Documented x64 layout of `PROCESS_BASIC_INFORMATION` (`ProcessBasicInformation` = class 0).
@@ -411,6 +507,80 @@ pub fn portable_host() -> Option<HostWindow> {
     let ppid = portable_host_pid()?;
     let hwnd = find_wt_window(ppid)?;
     Some(HostWindow { pid: ppid, hwnd })
+}
+
+/// Brings an already-running portable `wintop` window hosted by our sibling
+/// `terminal\WindowsTerminal.exe` to the foreground when a second instance is launched.
+///
+/// Matches by kernel image path (`SystemProcessIdInformation`, zero process handles) and skips our
+/// own parent PID, so unrelated Windows Terminal windows are never touched.
+pub fn focus_existing_portable_window() -> bool {
+    let Some(expected) = sibling_terminal_exe() else {
+        return false;
+    };
+    if !expected.is_file() {
+        return false;
+    }
+    let expected_canon = canon_lower(&expected);
+    let own_parent = parent_pid();
+
+    struct Search {
+        expected_canon: String,
+        own_parent: Option<u32>,
+        found: Option<isize>,
+    }
+
+    unsafe extern "system" fn callback(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        // SAFETY: `lparam` points to `Search` on the stack for the duration of `EnumWindows`.
+        let search = unsafe { &mut *(lparam.0 as *mut Search) };
+        // SAFETY: `hwnd` is a valid enumerated window.
+        if !unsafe { IsWindowVisible(hwnd).as_bool() } {
+            return BOOL(1);
+        }
+        let mut buf = [0u16; 64];
+        // SAFETY: local buffer with length passed.
+        let n = unsafe { GetClassNameW(hwnd, &mut buf) } as usize;
+        let cls = String::from_utf16_lossy(&buf[..n.min(buf.len())]);
+        if cls != WT_WINDOW_CLASS {
+            return BOOL(1);
+        }
+        let mut win_pid = 0u32;
+        // SAFETY: `win_pid` is a local `u32`.
+        unsafe {
+            let _ = GetWindowThreadProcessId(hwnd, Some(&raw mut win_pid));
+        }
+        if win_pid == 0 || Some(win_pid) == search.own_parent {
+            return BOOL(1);
+        }
+        let Some(path) = crate::collect::proc_path::dos_image_path(win_pid) else {
+            return BOOL(1);
+        };
+        if canon_lower(&path) == search.expected_canon {
+            search.found = Some(hwnd.0 as isize);
+            return BOOL(0);
+        }
+        BOOL(1)
+    }
+
+    let mut search = Search {
+        expected_canon,
+        own_parent,
+        found: None,
+    };
+    // SAFETY: `callback` accesses `search` synchronously during `EnumWindows`.
+    let _ = unsafe { EnumWindows(Some(callback), LPARAM((&raw mut search) as isize)) };
+    let Some(raw_hwnd) = search.found else {
+        return false;
+    };
+    let hwnd = HWND(std::ptr::without_provenance_mut(raw_hwnd as usize));
+    // SAFETY: `hwnd` is the verified existing portable WT window.
+    unsafe {
+        if IsIconic(hwnd).as_bool() {
+            let _ = ShowWindowAsync(hwnd, SW_RESTORE);
+        }
+        let _ = SetForegroundWindow(hwnd);
+    }
+    true
 }
 
 /// Environment guard preventing an infinite relaunch loop if `WindowsTerminal.exe` ever falls back
