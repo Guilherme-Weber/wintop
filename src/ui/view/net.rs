@@ -211,16 +211,10 @@ pub(super) fn draw_net(frame: &mut Frame<'_>, area: Rect, st: &State) {
             );
             y += 1;
         }
-        for l in rates {
-            put(
-                frame,
-                Paragraph::new(l),
-                Rect::new(inner.x, y, inner.width, 1),
-                inner,
-            );
-            y += 1;
-        }
-        if graph_h >= 2 {
+        // The graph scale goes at the right end of the (last) rate line when it fits there, so
+        // the graph keeps every row below; otherwise it takes its own row above the graph (never
+        // over the latest peaks).
+        let scale = (graph_h >= 2).then(|| {
             let n_samples = usize::from(inner.width) * 2;
             let peak = |m: &HashMap<String, Series>| {
                 m.get(&n.alias).map_or(0.0, |s| {
@@ -228,13 +222,42 @@ pub(super) fn draw_net(frame: &mut Frame<'_>, area: Rect, st: &State) {
                 })
             };
             let scale = peak(&st.send).max(peak(&st.recv)).max(NET_FLOOR);
-            // Com ≥ 3 linhas, a escala ganha linha própria acima do gráfico (nunca sobrescreve
-            // os picos mais recentes) e upload/download ficam com alturas exatamente simétricas.
-            let (graph_y, half) = if graph_h >= 3 {
+            (scale, label(&format!("scale {}", net_rate(st, scale))))
+        });
+        let scale_inline = scale.as_ref().is_some_and(|(_, s)| {
+            let last = rates.last().map_or(0, Line::width);
+            last + 2 + s.width() <= usize::from(inner.width)
+        });
+        let rate_rows = rates.len();
+        for (i, l) in rates.into_iter().enumerate() {
+            put(
+                frame,
+                Paragraph::new(l),
+                Rect::new(inner.x, y, inner.width, 1),
+                inner,
+            );
+            if scale_inline
+                && i + 1 == rate_rows
+                && let Some((_, s)) = &scale
+            {
                 put(
                     frame,
-                    Paragraph::new(label(&format!("scale {}", net_rate(st, scale))))
-                        .right_aligned(),
+                    Paragraph::new(s.clone()).right_aligned(),
+                    Rect::new(inner.x, y, inner.width, 1),
+                    inner,
+                );
+            }
+            y += 1;
+        }
+        if let Some((scale, scale_label)) = scale {
+            // Upload and download always get the same height; an odd leftover row stays blank
+            // at the bottom.
+            let (graph_y, half) = if scale_inline {
+                (y, graph_h / 2)
+            } else if graph_h >= 3 {
+                put(
+                    frame,
+                    Paragraph::new(scale_label).right_aligned(),
                     Rect::new(inner.x, y, inner.width, 1),
                     inner,
                 );

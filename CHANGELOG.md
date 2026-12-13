@@ -8,6 +8,13 @@ All notable changes to this project. The format is based on
 
 ## [Unreleased]
 
+### Changed
+
+- **Overview** net box: the graph `scale` label moved from its own row above the graph to the
+  right end of the rate line (`↑ ... max ...  ↓ ... max ...`), so the graph gets that row back and
+  upload and download stay the same height. It keeps its own row only when the rate line has no
+  room for it.
+
 ## [1.7.0] - 2026-12-12
 
 ### Added

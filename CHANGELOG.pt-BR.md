@@ -8,6 +8,13 @@ Todas as mudanças relevantes do projeto. Formato baseado em
 
 ## [Não lançado]
 
+### Alterado
+
+- Caixa de rede da **Visão geral**: o rótulo `scale` (escala) do gráfico saiu da linha própria
+  acima do gráfico e foi para o fim da linha de velocidade (`↑ ... max ...  ↓ ... max ...`); o
+  gráfico ganha essa linha e upload e download continuam com a mesma altura. Ele só volta a ter
+  linha própria quando não cabe na linha de velocidade.
+
 ## [1.7.0] - 2026-12-12
 
 ### Adicionado

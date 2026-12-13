@@ -380,6 +380,23 @@ fn geral_com_jogo() {
     insta::assert_snapshot!(render(&mut filled(), 160, 48));
 }
 
+/// The net graph scale sits at the right end of the rate line (the graph keeps every row
+/// below), on the wrapped second rate line when the box is narrow.
+#[test]
+fn net_scale_on_the_rate_line() {
+    for (w, h) in [(120, 30), (240, 67)] {
+        let out = render(&mut filled(), w, h);
+        let rate = out
+            .lines()
+            .find(|l| l.contains("scale "))
+            .unwrap_or_else(|| panic!("no scale at {w}x{h}:\n{out}"));
+        assert!(
+            rate.contains("max "),
+            "scale not on the rate line at {w}x{h}: {rate}"
+        );
+    }
+}
+
 #[test]
 fn geral_conhost_120x30() {
     // Tamanho padrão do console clássico, onde o atalho sem UAC abre o wintop.
