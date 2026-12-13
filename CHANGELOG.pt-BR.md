@@ -14,6 +14,9 @@ Todas as mudanças relevantes do projeto. Formato baseado em
   inclusive os gerados (5,3 / 0,3 ms com DLSS frame generation 3x a 60 FPS reais). Agora vem dos
   marcadores de apresentação do Reflex do próprio jogo, um por frame real, como no PresentMon, e
   fica oculto num jogo com geração de quadros sem marcadores do Reflex.
+- **Caixa do jogo** sem o tempo de GPU do RTSS (jogos Vulkan): a linha do gargalo dizia
+  "limitado pela indisponível neste jogo"; agora diz "limitado pela n/d (indisponível neste
+  jogo)".
 
 ## [1.7.1] - 2026-12-13
 

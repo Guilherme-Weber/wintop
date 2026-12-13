@@ -380,6 +380,31 @@ fn geral_com_jogo() {
     insta::assert_snapshot!(render(&mut filled(), 160, 48));
 }
 
+/// Without the RTSS GPU time (Vulkan games) the CPU/GPU verdict is neutral: the line reads
+/// "limited by n/a (cause)", not "limited by <cause>" as if the cause were the verdict.
+#[test]
+fn game_bound_without_gpu_time_reads_n_a() {
+    let mut st = State::new(1000);
+    for i in 0..120 {
+        st.push_fast(fast(i));
+        let mut f = game();
+        if let Ok(g) = &mut f.game {
+            let none = crate::model::Missing::Neutral("not available in this game".into());
+            g.gpu_time = Err(none.clone());
+            g.bound = Err(none);
+        }
+        st.push_fps(f);
+    }
+    st.slow = Some(slow().into());
+    let out = render(&mut st, 160, 48);
+    assert!(
+        out.contains("limited by n/a (not available in this game)"),
+        "{out}"
+    );
+    let pt = pt_br(st, 160, 48);
+    assert!(pt.contains("n/d ("), "{pt}");
+}
+
 /// The net graph scale sits at the right end of the rate line (the graph keeps every row
 /// below), on the wrapped second rate line when the box is narrow.
 #[test]

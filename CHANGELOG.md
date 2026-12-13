@@ -14,6 +14,8 @@ All notable changes to this project. The format is based on
   generated ones included (5.3 / 0.3 ms with DLSS frame generation 3x at 60 real FPS). They now
   come from the game's own Reflex present markers, one per real frame, as in PresentMon, and are
   hidden in a game with frame generation but without Reflex markers.
+- **Game box** without the RTSS GPU time (Vulkan games): the verdict line read "limited by not
+  available in this game"; it now reads "limited by n/a (not available in this game)".
 
 ## [1.7.1] - 2026-12-13
 

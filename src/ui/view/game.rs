@@ -340,10 +340,23 @@ fn game_lines(g: &crate::model::Game, interval_ms: u64) -> Vec<Line<'static>> {
             th().fps,
             |(_, b)| if *b < FPS_LOW { th().fps_low } else { th().fps },
         );
-    let mut line2 = vec![
-        label("limited by "),
-        metric_styled(&g.bound, bound_color, |b| crate::i18n::tr(b).into_owned()),
-    ];
+    let mut line2 = vec![label("limited by ")];
+    match &g.bound {
+        // "limited by not available in this game" reads as a verdict: say n/a, then the cause.
+        Err(Missing::Neutral(cause)) => line2.extend([
+            Span::styled(
+                crate::i18n::tr("n/a").into_owned(),
+                Style::new().fg(th().neutral),
+            ),
+            Span::styled(
+                format!(" ({})", printable(&crate::i18n::tr(cause))),
+                Style::new().fg(th().neutral),
+            ),
+        ]),
+        bound => line2.push(metric_styled(bound, bound_color, |b| {
+            crate::i18n::tr(b).into_owned()
+        })),
+    }
     if let Some((busy, wait)) = g.cpu_time {
         line2.extend([
             bar_sep(),
