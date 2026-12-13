@@ -26,6 +26,7 @@ mod disks;
 pub(in crate::ui) mod events_tab;
 mod game;
 mod gpu;
+mod gpu_detail;
 pub(super) mod gpu_tab;
 mod net;
 mod options_modal;
@@ -47,6 +48,8 @@ use gpu::{
     draw_gpu, draw_unified_vram_bar, engine_label, prepare_gpu, snap_top_height,
     unified_vram_legend, vram_bar,
 };
+#[cfg(test)]
+pub use gpu_detail::GpuDetailUi;
 use net::draw_net;
 #[cfg(test)]
 pub use options_modal::{OptionsFocus, OptionsSection, OptionsUi};
@@ -618,10 +621,7 @@ const HELP: &[(&str, &str)] = &[
     ("↑↓ j k", "select a row (PgUp/PgDn, Home/End)"),
     ("←→  i", "sort column / invert order (Processes, GPU)"),
     ("/  esc", "filter by name or PID / clear the filter"),
-    (
-        "enter",
-        "Processes: detail panel; GPU: runtimes (on demand)",
-    ),
+    ("enter", "Processes / GPU: docked detail panel"),
     (
         "e, del",
         "Processes tab: process tree / end selected process (confirms)",
@@ -1057,20 +1057,26 @@ fn draw_footer(frame: &mut Frame<'_>, area: Rect, st: &State) {
             ("o", " location  "),
             ("del", " end process  "),
         ],
+        Tab::Gpu if st.gpu_detail.is_some() => &[
+            ("enter/esc", " close detail  "),
+            ("o", " location  "),
+            ("y", " copy  "),
+            ("r", " runtimes  "),
+        ],
         Tab::Gpu if !st.filter.is_empty() => &[
             ("↑↓", " select  "),
             ("←→", " sort  "),
             ("i", " invert  "),
             ("/", " filter  "),
             ("esc", " clear filter  "),
-            ("enter", " runtimes  "),
+            ("enter", " detail  "),
         ],
         Tab::Gpu => &[
             ("↑↓", " select  "),
             ("←→", " sort  "),
             ("i", " invert  "),
             ("/", " filter  "),
-            ("enter", " runtimes  "),
+            ("enter", " detail  "),
         ],
         Tab::Sensors => &sensors,
         Tab::Events => &events_bar,

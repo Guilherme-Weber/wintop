@@ -4,11 +4,12 @@
 use std::collections::HashMap;
 
 use ratatui::Frame;
-use ratatui::layout::Rect;
+use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style, Stylize};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
+use super::gpu_detail;
 use super::table::{
     Col, SortCol, cmp_name_ascii, col_center, dim, filter_header, flex, game_pid, matches_filter,
     note, pct_cell, plain, render_table,
@@ -167,6 +168,15 @@ pub(in crate::ui) fn sorted_gpu_with<'a>(
 }
 
 pub(super) fn draw_gpu_tab(frame: &mut Frame<'_>, area: Rect, st: &mut State) {
+    let (top_area, detail_area) = match &st.gpu_detail {
+        Some(_) if area.height >= 12 => {
+            let dh = gpu_detail::drawer_height(area.height);
+            let [top, bot] =
+                Layout::vertical([Constraint::Min(6), Constraint::Length(dh)]).areas(area);
+            (top, Some(bot))
+        }
+        _ => (area, None),
+    };
     let n = st.gpu_count();
     let sel = st.gpu_index(n);
     let gpu = st
@@ -184,10 +194,13 @@ pub(super) fn draw_gpu_tab(frame: &mut Frame<'_>, area: Rect, st: &mut State) {
     let Some(Ok(list)) = &st.gpu_procs else {
         empty_box_block(
             frame,
-            area,
+            top_area,
             boxed_subject(&head, gpu_name, ""),
             st.gpu_procs.as_ref(),
         );
+        if let (Some(bot), Some(ui)) = (detail_area, st.gpu_detail.as_ref()) {
+            st.hits.gpu_detail = gpu_detail::draw_gpu_detail_drawer(frame, bot, ui, &st.runtimes);
+        }
         return;
     };
     let unified_video = gpu.is_some_and(|g| g.unified_video);
@@ -201,16 +214,27 @@ pub(super) fn draw_gpu_tab(frame: &mut Frame<'_>, area: Rect, st: &mut State) {
         &st.filter,
         unified_video,
     );
+    // Keep the selected row highlight pinned on the inspected GPU process while the drawer is open.
+    if let Some(ui) = &st.gpu_detail
+        && let Some(idx) = rows
+            .iter()
+            .position(|p| p.pid == ui.target.pid && p.name == ui.target.name)
+    {
+        st.gpu_table.cursor.select(idx);
+    }
     let right = if !st.filter.is_empty() || st.is_filtering() {
         filter_header(rows.len(), list.len(), &st.filter, st.is_filtering())
     } else {
         tr(&format!("{} processes", list.len())).into_owned()
     };
     let block = boxed_subject(&head, gpu_name, &right);
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-    // VRAM, adapter, folga, cabeçalho, 1 linha, divisória e 2 de detalhe.
-    if inner.height < 8 || inner.width < 4 {
+    let inner = block.inner(top_area);
+    frame.render_widget(block, top_area);
+    let min_inner = if detail_area.is_some() { 4 } else { 8 };
+    if inner.height < min_inner || inner.width < 4 {
+        if let (Some(bot), Some(ui)) = (detail_area, st.gpu_detail.as_ref()) {
+            st.hits.gpu_detail = gpu_detail::draw_gpu_detail_drawer(frame, bot, ui, &st.runtimes);
+        }
         return;
     }
     // Linha 0: VRAM por categoria; linha 1: engines do adaptador (NVML).
@@ -293,8 +317,13 @@ pub(super) fn draw_gpu_tab(frame: &mut Frame<'_>, area: Rect, st: &mut State) {
         }
         head_lines.extend(super::wrap(spans, inner.width, 0, 9));
     }
-    // Sem altura, a tabela fica com pelo menos o cabeçalho e 3 linhas.
-    let head_max = usize::from(inner.height.saturating_sub(1 + 4 + 3));
+    // Sem altura, a tabela fica com pelo menos o cabeçalho e 2–3 linhas.
+    let head_reserve = if detail_area.is_some() {
+        1 + 2
+    } else {
+        1 + 4 + 3
+    };
+    let head_max = usize::from(inner.height.saturating_sub(head_reserve));
     head_lines.truncate(head_max.max(1));
     let head_count = head_lines.len() as u16;
     for (k, l) in head_lines.into_iter().enumerate() {
@@ -305,22 +334,27 @@ pub(super) fn draw_gpu_tab(frame: &mut Frame<'_>, area: Rect, st: &mut State) {
             inner,
         );
     }
-    // Detalhe do selecionado embaixo (linhas quebradas, nada cortado); a tabela fica com o
-    // meio. A seleção é resolvida antes, para o detalhe ser do processo que vai aparecer.
+    // Detalhe do selecionado embaixo (ou painel inferior ancorado quando aberto).
     let table_y = inner.y + 1 + head_count;
-    let pids: Vec<u32> = rows.iter().map(|p| p.pid).collect();
-    let detail = gpu_detail(
-        st,
-        st.gpu_table
-            .cursor
-            .peek(&pids)
-            .and_then(|i| rows.get(i).copied()),
-        inner.width,
-    );
-    // Pelo menos uma linha de processo fica (cabeçalho + 1 + divisória).
     let head_h = 1 + head_count;
-    let detail_h = (detail.len() as u16).clamp(2, inner.height.saturating_sub(head_h + 3).max(2));
-    let table_h = inner.height.saturating_sub(head_h + 1 + detail_h);
+    let (detail, detail_h, table_h) = if detail_area.is_some() {
+        (Vec::new(), 0u16, inner.height.saturating_sub(head_h))
+    } else {
+        let pids: Vec<u32> = rows.iter().map(|p| p.pid).collect();
+        let detail = gpu_detail(
+            st,
+            st.gpu_table
+                .cursor
+                .peek(&pids)
+                .and_then(|i| rows.get(i).copied()),
+            inner.width,
+        );
+        // Pelo menos uma linha de processo fica (cabeçalho + 1 + divisória).
+        let detail_h =
+            (detail.len() as u16).clamp(2, inner.height.saturating_sub(head_h + 3).max(2));
+        let table_h = inner.height.saturating_sub(head_h + 1 + detail_h);
+        (detail, detail_h, table_h)
+    };
     let procs: HashMap<u32, &Proc> = match &st.procs {
         Some(Ok(l)) => l.iter().map(|p| (p.pid, p)).collect(),
         _ => HashMap::new(),
@@ -382,25 +416,30 @@ pub(super) fn draw_gpu_tab(frame: &mut Frame<'_>, area: Rect, st: &mut State) {
             ]
         },
     );
-    let detail_y = inner.y + inner.height - detail_h;
-    for (k, l) in detail.into_iter().take(usize::from(detail_h)).enumerate() {
+    if detail_h > 0 {
+        let detail_y = inner.y + inner.height - detail_h;
+        for (k, l) in detail.into_iter().take(usize::from(detail_h)).enumerate() {
+            put(
+                frame,
+                Paragraph::new(l),
+                Rect::new(inner.x, detail_y + k as u16, inner.width, 1),
+                inner,
+            );
+        }
+        // Linha divisória acima do detalhe.
         put(
             frame,
-            Paragraph::new(l),
-            Rect::new(inner.x, detail_y + k as u16, inner.width, 1),
+            Paragraph::new(Span::styled(
+                "─".repeat(usize::from(inner.width)),
+                Style::new().fg(th().border),
+            )),
+            Rect::new(inner.x, detail_y - 1, inner.width, 1),
             inner,
         );
     }
-    // Linha divisória acima do detalhe.
-    put(
-        frame,
-        Paragraph::new(Span::styled(
-            "─".repeat(usize::from(inner.width)),
-            Style::new().fg(th().border),
-        )),
-        Rect::new(inner.x, detail_y - 1, inner.width, 1),
-        inner,
-    );
+    if let (Some(bot), Some(ui)) = (detail_area, st.gpu_detail.as_ref()) {
+        st.hits.gpu_detail = gpu_detail::draw_gpu_detail_drawer(frame, bot, ui, &st.runtimes);
+    }
 }
 
 /// Detalhe da aba GPU: engines do selecionado (todas), runtimes e a falha da lista de
@@ -442,7 +481,7 @@ fn gpu_detail(st: &State, sel: Option<&GpuProc>, width: u16) -> Vec<Line<'static
             Some(RuntimeStatus::Ready(Ok(r))) => l2.push(text(r.join(", "))),
             Some(RuntimeStatus::Ready(Err(e))) => l2.push(missing(e)),
             None => l2.push(label(
-                "press enter to read the loaded modules (never on RTSS-hooked apps)",
+                "press enter for process details (r reads modules; never on RTSS-hooked apps)",
             )),
         }
         out.extend(super::wrap(l2, width, 0, 2));

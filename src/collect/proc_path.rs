@@ -163,7 +163,7 @@ pub fn image_path_of(target: &ProcTarget) -> Result<String, String> {
         }
     };
     match identity_of(*pid)? {
-        Some((n, c)) if n == *name && c == *create => {}
+        Some((n, c)) if n == *name && (*create == 0 || c == *create) => {}
         Some(_) => return Err("process changed: select it again".into()),
         None => return Err(format!("{name} (PID {pid}) already exited")),
     }
