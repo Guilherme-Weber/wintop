@@ -436,6 +436,27 @@ const PT_BR: &[(&str, &str)] = &[
     ("I/O total", "E/S total"),
     ("open location", "abrir local"),
     ("read command", "ler comando"),
+    ("copy", "copiar"),
+    (
+        "copied path to clipboard",
+        "caminho copiado para a área de transferência",
+    ),
+    (
+        "copied command line to clipboard",
+        "linha de comando copiada para a área de transferência",
+    ),
+    (
+        "copied name to clipboard",
+        "nome copiado para a área de transferência",
+    ),
+    (
+        "copied event to clipboard",
+        "evento copiado para a área de transferência",
+    ),
+    (
+        "clipboard unavailable",
+        "área de transferência indisponível",
+    ),
     ("command line reader panicked", "o leitor de comando falhou"),
     (
         "Processes: detail panel; GPU: runtimes (on demand)",

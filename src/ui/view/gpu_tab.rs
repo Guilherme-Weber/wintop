@@ -283,16 +283,13 @@ pub(super) fn draw_gpu_tab(frame: &mut Frame<'_>, area: Rect, st: &mut State) {
             bar_sep(),
             label("other engine "),
             metric(&g.other_engine, |(t, v)| {
-                format!("{} {v}%", tr(&super::engine_label(t)))
+                format!("{} {v}%", super::engine_label(t))
             }),
         ]);
         if g.unified_video
             && let Ok((t, v)) = &g.other_engine_2
         {
-            spans.extend([
-                bar_sep(),
-                text(format!("{} {v}%", tr(&super::engine_label(t)))),
-            ]);
+            spans.extend([bar_sep(), text(format!("{} {v}%", super::engine_label(t)))]);
         }
         head_lines.extend(super::wrap(spans, inner.width, 0, 9));
     }

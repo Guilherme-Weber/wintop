@@ -24,7 +24,7 @@ expression: en
 "│          │ CPU %                                      ⢰⣸  RAM                                        ⢠⣶   │          │"
 "│          │                                           ⢠⣾⣿                                             ⢸⣿   │          │"
 "│          │                                                                                                │          │"
-"│          │ o open location   c read command   a affinity   n priority   r refresh   esc close             │          │"
+"│          │ o open location  c read command  y copy  a affinity  n priority  r refresh  esc close          │          │"
 "│          ╰────────────────────────────────────────────────────────────────────────────────────────────────╯          │"
 "│                                                                                                                      │"
 "│                                                                                                                      │"

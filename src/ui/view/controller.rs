@@ -63,6 +63,10 @@ pub(in crate::ui) enum Effect {
     },
     RunRuntimes(RuntimeJob),
     StartUpdate(String),
+    CopyClipboard {
+        text: String,
+        label: &'static str,
+    },
     LogConfigWarnings(Vec<String>),
 }
 
@@ -425,6 +429,22 @@ impl State {
                             effects.push(Effect::ReadProcCommand { target: t, hooked });
                         }
                     }
+                    KeyCode::Char('y') => {
+                        let (text, label) = match (&ui.command, &ui.path) {
+                            (super::proc_detail::DetailCmd::Ready(Ok(cmd)), _)
+                                if !cmd.trim().is_empty() =>
+                            {
+                                (cmd.clone(), "command line")
+                            }
+                            (_, super::proc_detail::DetailPath::Ready(Ok(path)))
+                                if !path.trim().is_empty() =>
+                            {
+                                (path.clone(), "path")
+                            }
+                            _ => (ui.target.name.clone(), "name"),
+                        };
+                        effects.push(Effect::CopyClipboard { text, label });
+                    }
                     KeyCode::Char('a') => {
                         let targets = self.subtree_of(&target);
                         let has_smt = self.cpu_has_smt();
@@ -630,6 +650,27 @@ impl State {
                 KeyCode::Right => {
                     self.events_filter = self.events_filter.next();
                     self.events_scroll.home();
+                }
+                KeyCode::Char('y') => {
+                    let filter = self.events_filter;
+                    let filtered: Vec<_> = self
+                        .events
+                        .entries()
+                        .iter()
+                        .rev()
+                        .filter(|e| filter.matches(e.cat))
+                        .collect();
+                    if let Some(entry) = filtered
+                        .get(self.events_scroll.offset)
+                        .or_else(|| filtered.first())
+                    {
+                        effects.push(Effect::CopyClipboard {
+                            text: super::events_tab::format_event_plain(entry),
+                            label: "event",
+                        });
+                    } else {
+                        return false;
+                    }
                 }
                 KeyCode::Char('c') => self.clear_events(),
                 _ => return false,

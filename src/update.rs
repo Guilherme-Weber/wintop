@@ -14,16 +14,18 @@
 //!   lidos na memória (nada é extraído por caminho do arquivo).
 
 use std::path::Path;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 use windows::Win32::Networking::WinHttp::{
     WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_AUTOLOGON_SECURITY_LEVEL_HIGH,
     WINHTTP_DISABLE_COOKIES, WINHTTP_DISABLE_REDIRECTS, WINHTTP_FLAG_SECURE,
-    WINHTTP_OPTION_AUTOLOGON_POLICY, WINHTTP_OPTION_DISABLE_FEATURE, WINHTTP_QUERY_FLAG_NUMBER,
-    WINHTTP_QUERY_LOCATION, WINHTTP_QUERY_STATUS_CODE, WinHttpCloseHandle, WinHttpConnect,
-    WinHttpOpen, WinHttpOpenRequest, WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse,
-    WinHttpSendRequest, WinHttpSetOption, WinHttpSetTimeouts,
+    WINHTTP_OPTION_AUTOLOGON_POLICY, WINHTTP_OPTION_DISABLE_FEATURE, WINHTTP_QUERY_CONTENT_LENGTH,
+    WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_LOCATION, WINHTTP_QUERY_STATUS_CODE,
+    WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryHeaders,
+    WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetOption,
+    WinHttpSetTimeouts,
 };
 use windows::core::PCWSTR;
 
@@ -133,7 +135,12 @@ struct Request {
 }
 
 /// Um GET, sem seguir redirecionamento; corpo lido até `max` bytes (passou disso = erro).
-fn get_once(url: &str, max: usize, timeout: Duration) -> Result<Response, String> {
+fn get_once(
+    url: &str,
+    max: usize,
+    timeout: Duration,
+    progress: Option<&AtomicU8>,
+) -> Result<Response, String> {
     let (host, path) = split_url(url)?;
     let r = send_request(host, path, timeout)?;
     let status = status_code(&r.req)?;
@@ -152,10 +159,11 @@ fn get_once(url: &str, max: usize, timeout: Duration) -> Result<Response, String
             body: Vec::new(),
         });
     }
+    let total = progress.and_then(|_| content_length_header(&r.req));
     Ok(Response {
         status,
         location: None,
-        body: read_body(&r.req, host, url, max)?,
+        body: read_body(&r.req, host, url, max, total, progress)?,
     })
 }
 
@@ -276,8 +284,34 @@ fn location_header(req: &Hi) -> Option<String> {
     ))
 }
 
+/// `Content-Length` numérico (quando informado e positivo).
+fn content_length_header(req: &Hi) -> Option<u64> {
+    let mut size = 0u32;
+    let mut len = 4u32;
+    // SAFETY: `req` com resposta pronta; buffer local de 4 bytes para `WINHTTP_QUERY_FLAG_NUMBER`.
+    unsafe {
+        WinHttpQueryHeaders(
+            req.0,
+            WINHTTP_QUERY_CONTENT_LENGTH | WINHTTP_QUERY_FLAG_NUMBER,
+            PCWSTR::null(),
+            Some((&raw mut size).cast()),
+            &raw mut len,
+            std::ptr::null_mut(),
+        )
+    }
+    .ok()?;
+    (size > 0).then(|| u64::from(size))
+}
+
 /// Corpo da resposta, em blocos de 64 KB, até `max` bytes (passou disso = erro).
-fn read_body(req: &Hi, host: &str, url: &str, max: usize) -> Result<Vec<u8>, String> {
+fn read_body(
+    req: &Hi,
+    host: &str,
+    url: &str,
+    max: usize,
+    total_bytes: Option<u64>,
+    progress: Option<&AtomicU8>,
+) -> Result<Vec<u8>, String> {
     let mut body = Vec::new();
     let mut chunk = vec![0u8; 64 << 10];
     loop {
@@ -299,14 +333,23 @@ fn read_body(req: &Hi, host: &str, url: &str, max: usize) -> Result<Vec<u8>, Str
             return Err(format!("{url}: larger than {max} bytes"));
         }
         body.extend_from_slice(&chunk[..read as usize]);
+        if let (Some(slot), Some(total)) = (progress, total_bytes) {
+            let pct = ((body.len() as u64).saturating_mul(100) / total).min(99) as u8;
+            slot.store(pct, Ordering::Relaxed);
+        }
     }
 }
 
 /// GET seguindo até 5 redirecionamentos HTTPS; só 200 é sucesso.
-fn get(url: &str, max: usize, timeout: Duration) -> Result<Vec<u8>, String> {
+fn get(
+    url: &str,
+    max: usize,
+    timeout: Duration,
+    progress: Option<&AtomicU8>,
+) -> Result<Vec<u8>, String> {
     let mut url = url.to_string();
     for _ in 0..=5 {
-        let r = get_once(&url, max, timeout)?;
+        let r = get_once(&url, max, timeout, progress)?;
         match r.status {
             200 => return Ok(r.body),
             300..=399 => url = r.location.ok_or("redirect without Location")?,
@@ -322,6 +365,7 @@ pub fn latest_version() -> Result<String, String> {
         &format!("https://github.com/{REPO}/releases/latest"),
         0,
         CHECK_TIMEOUT,
+        None,
     )?;
     if !(300..400).contains(&r.status) {
         return Err(format!("releases/latest: HTTP {}", r.status));
@@ -562,8 +606,23 @@ pub fn unpack(verified: VerifiedZip<'_>, version: &str) -> Result<Package, Strin
     })
 }
 
+const PROGRESS_INDETERMINATE: u8 = u8::MAX;
+
+/// Progresso da atualização em segundo plano para a barra de tarefas (`OSC 9;4`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UpdateProgress {
+    Indeterminate,
+    Downloading(u8),
+}
+
 /// Baixa e confere a release `version` (rejeita versão inválida ou downgrade).
-pub fn download(version: &str) -> Result<Package, String> {
+#[cfg(test)]
+fn download(version: &str) -> Result<Package, String> {
+    download_with_progress(version, None)
+}
+
+/// Baixa e confere a release `version` (rejeita versão inválida ou downgrade).
+fn download_with_progress(version: &str, progress: Option<&AtomicU8>) -> Result<Package, String> {
     if parse_version(version).is_none() {
         return Err(format!("invalid version: {version}"));
     }
@@ -575,9 +634,22 @@ pub fn download(version: &str) -> Result<Package, String> {
     }
     let base = format!("https://github.com/{REPO}/releases/download/v{version}");
     let name = format!("wintop-{version}-windows-x64.zip");
-    let sig = get(&format!("{base}/{name}.sig"), MAX_SIG, DOWNLOAD_TIMEOUT)
-        .map_err(|e| format!("signature: {e}"))?;
-    let zip = get(&format!("{base}/{name}"), MAX_ZIP, DOWNLOAD_TIMEOUT)?;
+    let sig = get(
+        &format!("{base}/{name}.sig"),
+        MAX_SIG,
+        DOWNLOAD_TIMEOUT,
+        None,
+    )
+    .map_err(|e| format!("signature: {e}"))?;
+    let zip = get(
+        &format!("{base}/{name}"),
+        MAX_ZIP,
+        DOWNLOAD_TIMEOUT,
+        progress,
+    )?;
+    if let Some(slot) = progress {
+        slot.store(PROGRESS_INDETERMINATE, Ordering::Relaxed);
+    }
     let verified = verify(&zip, &sig, &PUBLIC_KEY)?;
     unpack(verified, version)
 }
@@ -626,12 +698,20 @@ impl Drop for WritePhaseGuard<'_> {
 pub struct ApplyHandle {
     rx: mpsc::Receiver<Result<PendingRestart, String>>,
     phase: Arc<Mutex<ApplyPhase>>,
+    progress: Arc<AtomicU8>,
     join: Option<std::thread::JoinHandle<()>>,
 }
 
 impl ApplyHandle {
     pub fn try_recv(&self) -> Result<Result<PendingRestart, String>, mpsc::TryRecvError> {
         self.rx.try_recv()
+    }
+
+    pub fn progress(&self) -> UpdateProgress {
+        match self.progress.load(Ordering::Relaxed) {
+            pct @ 0..=100 => UpdateProgress::Downloading(pct),
+            _ => UpdateProgress::Indeterminate,
+        }
     }
 }
 
@@ -673,16 +753,18 @@ fn apply_with_guards(
 }
 
 fn spawn_apply_with(
-    work: impl FnOnce(&Mutex<ApplyPhase>) -> Result<PendingRestart, String> + Send + 'static,
+    work: impl FnOnce(&Mutex<ApplyPhase>, &AtomicU8) -> Result<PendingRestart, String> + Send + 'static,
 ) -> ApplyHandle {
     let (tx, rx) = mpsc::sync_channel(1);
     let phase = Arc::new(Mutex::new(ApplyPhase::Downloading));
+    let progress = Arc::new(AtomicU8::new(PROGRESS_INDETERMINATE));
     let p = Arc::clone(&phase);
+    let prog = Arc::clone(&progress);
     let tx_err = tx.clone();
     let join = match std::thread::Builder::new()
         .name("wintop-update".into())
         .spawn(move || {
-            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(&p)))
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(&p, &prog)))
                 .unwrap_or_else(|_| Err("update failed (panic)".into()));
             let _ = tx.send(r);
         }) {
@@ -692,16 +774,24 @@ fn spawn_apply_with(
             None
         }
     };
-    ApplyHandle { rx, phase, join }
+    ApplyHandle {
+        rx,
+        phase,
+        progress,
+        join,
+    }
 }
 
 /// `apply` numa thread (a TUI segue desenhando).
 pub fn spawn_apply(version: String, mode: Mode) -> ApplyHandle {
-    spawn_apply_with(move |phase| {
+    spawn_apply_with(move |phase, progress| {
         apply_with_guards(
             phase,
-            || download(&version),
-            |pkg| crate::install::apply_update(&mode, &pkg.exe, &pkg.modules, &pkg.terminal),
+            || download_with_progress(&version, Some(progress)),
+            |pkg| {
+                progress.store(PROGRESS_INDETERMINATE, Ordering::Relaxed);
+                crate::install::apply_update(&mode, &pkg.exe, &pkg.modules, &pkg.terminal)
+            },
         )
     })
 }
@@ -1169,10 +1259,11 @@ mod tests {
         let (release_dl_tx, release_dl_rx) = mpsc::channel();
         let wrote = Arc::new(AtomicBool::new(false));
         let wrote_c = Arc::clone(&wrote);
-        let h = spawn_apply_with(move |phase| {
+        let h = spawn_apply_with(move |phase, progress| {
             apply_with_guards(
                 phase,
                 || {
+                    progress.store(42, Ordering::Relaxed);
                     let _ = dl_started_tx.send(());
                     let _ = release_dl_rx.recv();
                     Ok(Package {
@@ -1188,6 +1279,7 @@ mod tests {
             )
         });
         dl_started_rx.recv().unwrap();
+        assert_eq!(h.progress(), UpdateProgress::Downloading(42));
         let t0 = std::time::Instant::now();
         drop(h);
         assert!(t0.elapsed() < Duration::from_millis(200));
@@ -1199,7 +1291,7 @@ mod tests {
         let (wr_started_tx, wr_started_rx) = mpsc::channel();
         let finished = Arc::new(AtomicBool::new(false));
         let finished_c = Arc::clone(&finished);
-        let h2 = spawn_apply_with(move |phase| {
+        let h2 = spawn_apply_with(move |phase, _progress| {
             apply_with_guards(
                 phase,
                 || {
