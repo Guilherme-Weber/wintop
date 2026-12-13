@@ -47,6 +47,8 @@ pub const PCL: GUID = GUID::from_u128(0x0d216f06_82a6_4d49_bc4f_8f38ae56efab);
 pub const INTEL_PRESENTMON: GUID = GUID::from_u128(0xECAA4712_4644_442F_B94C_A32F6CF8A499);
 /// `PCLSTATS_SIMULATION_START`: um por frame real.
 const MARKER_SIM_START: u64 = 0;
+/// `PCLSTATS_PRESENT_START`: the game enters its own `Present` call for a real frame.
+const MARKER_PRESENT_START: u64 = 4;
 /// `PCLSTATS_PRESENT_END`: fim da submissão do Present do frame (pareado por `FrameID`).
 const MARKER_PRESENT_END: u64 = 5;
 /// `PCLSTATS_NUM_PRESENTS_IN_BATCH`: `Value` = frames apresentados por frame real.
@@ -79,6 +81,8 @@ pub enum Kind {
     PresentStop { ok: bool },
     /// Início da simulação de um frame real (Reflex `PCLStatsEvent`, marker 0).
     SimStart { frame_id: Option<u64> },
+    /// Start of the game's own `Present` call for a real frame (Reflex `PCLStatsEvent`, marker 4).
+    AppPresentStart { frame_id: u64 },
     /// Fim do Present de um frame real (Reflex `PCLStatsEvent`, marker 5).
     PresentEnd { frame_id: u64 },
     /// Frames apresentados por frame real (Reflex `PCLStatsEventV3`; frame gen ativo quando > 1).
@@ -266,6 +270,9 @@ fn classify(provider: &GUID, id: u16, ptr64: bool, data: &[u8], tl: Option<&[u8]
     match (name, marker) {
         (b"PCLStatsEvent" | b"PCLStatsEventV2", MARKER_SIM_START) => {
             Some(Kind::SimStart { frame_id })
+        }
+        (b"PCLStatsEvent" | b"PCLStatsEventV2", MARKER_PRESENT_START) => {
+            frame_id.map(|frame_id| Kind::AppPresentStart { frame_id })
         }
         (b"PCLStatsEvent" | b"PCLStatsEventV2", MARKER_PRESENT_END) => {
             frame_id.map(|frame_id| Kind::PresentEnd { frame_id })
@@ -681,6 +688,13 @@ pub(crate) mod tests {
             classify(&PCL, 0, true, &d, Some(&m)),
             Some(Kind::PresentEnd { frame_id: 77 })
         );
+        let (m, d) = pcl_v1(4, 77);
+        assert_eq!(
+            classify(&PCL, 0, true, &d, Some(&m)),
+            Some(Kind::AppPresentStart { frame_id: 77 })
+        );
+        let (m, d) = pcl_v1(4, 0);
+        assert_eq!(classify(&PCL, 0, true, &d, Some(&m)), None);
         let (m, d) = pcl_v1(5, 0);
         assert_eq!(classify(&PCL, 0, true, &d, Some(&m)), None);
         let (m, d) = pcl_v1(3, 77);
@@ -808,16 +822,22 @@ pub(crate) mod tests {
     /// qualquer conteúdo vira `None` ou um `Kind` coerente, sem pânico.
     #[test]
     fn fuzz_eventos_etw() {
-        let seeds: Vec<Vec<u8>> = [pcl_v1(0, 9), pcl_v1(5, 9), pcl_v3(22, 9, 4), pcl_v1(3, 1)]
-            .into_iter()
-            .map(|(m, d)| {
-                // [len(meta) u16][meta][data]
-                let mut b = (m.len() as u16).to_le_bytes().to_vec();
-                b.extend(m);
-                b.extend(d);
-                b
-            })
-            .collect();
+        let seeds: Vec<Vec<u8>> = [
+            pcl_v1(0, 9),
+            pcl_v1(4, 9),
+            pcl_v1(5, 9),
+            pcl_v3(22, 9, 4),
+            pcl_v1(3, 1),
+        ]
+        .into_iter()
+        .map(|(m, d)| {
+            // [len(meta) u16][meta][data]
+            let mut b = (m.len() as u16).to_le_bytes().to_vec();
+            b.extend(m);
+            b.extend(d);
+            b
+        })
+        .collect();
         crate::fuzz::run("eventos_etw", &seeds, 512, |r, b| {
             let n = b
                 .get(..2)
@@ -827,7 +847,9 @@ pub(crate) mod tests {
             let ptr64 = r.chance(2);
             match classify(&PCL, 0, ptr64, data, Some(meta)) {
                 None | Some(Kind::SimStart { .. }) => {}
-                Some(Kind::PresentEnd { frame_id }) => assert!(frame_id > 0),
+                Some(Kind::PresentEnd { frame_id } | Kind::AppPresentStart { frame_id }) => {
+                    assert!(frame_id > 0);
+                }
                 Some(Kind::Multiplier(v)) => assert!((1..=16).contains(&v)),
                 Some(
                     Kind::Present { .. }
