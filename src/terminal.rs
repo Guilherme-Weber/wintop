@@ -11,6 +11,8 @@
 //!   `Settings` in the title-bar system menu and `ShowWindowAsync(SW_MAXIMIZE)` for
 //!   `start_maximized`).
 
+pub mod caps;
+
 use std::path::{Path, PathBuf};
 
 use windows::Wdk::System::Threading::{NtQueryInformationProcess, ProcessBasicInformation};
