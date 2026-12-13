@@ -190,6 +190,13 @@ struct EtwFrames {
     sim_starts: VecDeque<(u64, i64)>,
     /// Recent Reflex approximate render latencies `(at, lat_us)` (pruned to 2 s).
     render_lat: VecDeque<(Instant, u32)>,
+    /// Reflex `PRESENT_START` of the real frame in flight: `(frame_id, qpc, cpu_busy_us)`.
+    app_present: Option<(u64, i64, Option<u32>)>,
+    /// QPC of the last Reflex `PRESENT_END` that closed a `PRESENT_START`.
+    app_last_end_qpc: Option<i64>,
+    /// Per real frame `(at, cpu_busy_us, cpu_wait_us)` from the Reflex present markers (pruned
+    /// to 2 s): with frame generation the DXGI presents also include the generated frames.
+    app_cpu: VecDeque<(Instant, u32, u32)>,
     /// Início de cada frame real (Reflex `SIMULATION_START`).
     real: VecDeque<Instant>,
     /// Início de cada frame real pelo `Intel-PresentMon` (`AppSimulationStart_Info`).
@@ -201,6 +208,27 @@ struct EtwFrames {
     /// Último multiplicador informado (1 = frame gen desligado).
     mult: Option<(Instant, u32)>,
     scratch: Vec<etw::Event>,
+}
+
+/// Average `(cpu_busy_ms, cpu_wait_ms)` of the `(at, busy_us, wait_us)` samples in `(t-1s)..=t`.
+fn average_cpu(samples: &VecDeque<(Instant, u32, u32)>, t: Instant) -> Option<(f64, f64)> {
+    let start = t.checked_sub(Duration::from_secs(1))?;
+    let mut busy_sum = 0u64;
+    let mut wait_sum = 0u64;
+    let mut count = 0u64;
+    for &(at, b, w) in samples {
+        if at > start && at <= t {
+            busy_sum += u64::from(b);
+            wait_sum += u64::from(w);
+            count += 1;
+        }
+    }
+    (count > 0).then(|| {
+        (
+            busy_sum as f64 / count as f64 / 1000.0,
+            wait_sum as f64 / count as f64 / 1000.0,
+        )
+    })
 }
 
 fn push_ts(q: &mut VecDeque<Instant>, at: Instant) {
@@ -229,6 +257,9 @@ impl EtwFrames {
             self.in_flight.clear();
             self.sim_starts.clear();
             self.render_lat.clear();
+            self.app_present = None;
+            self.app_last_end_qpc = None;
+            self.app_cpu.clear();
             self.real.clear();
             self.pm_real.clear();
             self.pm_orig.clear();
@@ -322,7 +353,33 @@ impl EtwFrames {
                         self.sim_starts.push_back((fid, ev.qpc));
                     }
                 }
+                etw::Kind::AppPresentStart { frame_id } => {
+                    let busy = self
+                        .app_last_end_qpc
+                        .filter(|end| ev.qpc >= *end)
+                        .map(|end| etw::ticks_us(ev.qpc.saturating_sub(end), freq))
+                        .filter(|b| *b <= MAX_FRAME_US)
+                        .map(|b| b as u32);
+                    self.app_present = Some((frame_id, ev.qpc, busy));
+                }
                 etw::Kind::PresentEnd { frame_id } => {
+                    if let Some((fid, start_qpc, busy)) = self.app_present
+                        && fid == frame_id
+                        && ev.qpc >= start_qpc
+                    {
+                        self.app_present = None;
+                        self.app_last_end_qpc = Some(ev.qpc);
+                        let wait = etw::ticks_us(ev.qpc.saturating_sub(start_qpc), freq);
+                        if let Some(busy) = busy
+                            && wait <= MAX_FRAME_US
+                        {
+                            if self.app_cpu.len() >= MAX_REAL {
+                                self.app_cpu.pop_front();
+                            }
+                            let ts = after(self.app_cpu.back().map(|x| x.0));
+                            self.app_cpu.push_back((ts, busy, wait as u32));
+                        }
+                    }
                     if let Some(pos) = self.sim_starts.iter().position(|&(id, _)| id == frame_id) {
                         let (_, start_qpc) = self.sim_starts[pos];
                         self.sim_starts.remove(pos);
@@ -355,6 +412,13 @@ impl EtwFrames {
         {
             self.render_lat.pop_front();
         }
+        while self
+            .app_cpu
+            .front()
+            .is_some_and(|(t, _, _)| now.saturating_duration_since(*t) > Duration::from_secs(2))
+        {
+            self.app_cpu.pop_front();
+        }
         for c in self.chains.values_mut() {
             c.ring.prune(now);
             while c
@@ -369,24 +433,14 @@ impl EtwFrames {
 
     /// Average `(cpu_busy_ms, cpu_wait_ms)` over the 1 s window ending at `t` for `chain_id`.
     fn cpu_time(&self, chain_id: u64, t: Instant) -> Option<(f64, f64)> {
-        let start = t.checked_sub(Duration::from_secs(1))?;
-        let c = self.chains.get(&chain_id)?;
-        let mut busy_sum = 0u64;
-        let mut wait_sum = 0u64;
-        let mut count = 0u64;
-        for &(at, b, w) in &c.cpu_times {
-            if at > start && at <= t {
-                busy_sum += u64::from(b);
-                wait_sum += u64::from(w);
-                count += 1;
-            }
-        }
-        (count > 0).then(|| {
-            (
-                busy_sum as f64 / count as f64 / 1000.0,
-                wait_sum as f64 / count as f64 / 1000.0,
-            )
-        })
+        average_cpu(&self.chains.get(&chain_id)?.cpu_times, t)
+    }
+
+    /// Average `(cpu_busy_ms, cpu_wait_ms)` per real frame over `(t-1s)..=t`, from the Reflex
+    /// present markers: the figure to show with frame generation, where the DXGI presents of the
+    /// swap chain also carry the generated frames (PresentMon counts application frames only).
+    fn app_cpu_time(&self, t: Instant) -> Option<(f64, f64)> {
+        average_cpu(&self.app_cpu, t)
     }
 
     /// Average Reflex PCL render latency (`SIMULATION_START -> PRESENT_END`) in ms over `(t-1s)..=t`.
@@ -738,7 +792,14 @@ impl FrameTracker {
             (Err(e), _) | (_, Err(e)) => Err(e.clone()),
             _ => fail("no frametime"),
         };
-        let cpu_time = chain.and_then(|id| self.frames.cpu_time(id, t_etw));
+        // With frame generation the swap chain also presents the generated frames: CPU busy and
+        // wait come from the game's own present markers (Reflex), one per real frame, or are
+        // hidden when the game has none (a figure per presented frame would be wrong).
+        let cpu_time = if framegen.is_some() {
+            self.frames.app_cpu_time(t_etw)
+        } else {
+            chain.and_then(|id| self.frames.cpu_time(id, t_etw))
+        };
         let render_latency_ms = (self.frames.pid == Some(g.pid))
             .then(|| self.frames.render_latency(t_etw))
             .flatten();
@@ -1850,6 +1911,72 @@ mod tests {
 
         let lat = f.render_latency(t_etw).expect("Reflex render latency");
         assert!((lat - 14.0).abs() < 0.05, "lat={lat}");
+    }
+
+    /// DLSS frame generation 3x at 60 real FPS: the swap chain presents 180 frames a second (the
+    /// generated ones included), so DXGI busy/wait follows the 5.6 ms presentation cadence. The
+    /// Reflex present markers, one pair per real frame, give the game's CPU time per real frame.
+    #[test]
+    fn framegen_cpu_busy_wait_per_real_frame_from_reflex_markers() {
+        let now = Instant::now();
+        let t_etw = now - ETW_LAG;
+        let freq = 1_000_000i64;
+        let now_qpc = 50_000_000i64;
+        let mut f = EtwFrames::default();
+        f.retarget(Some(42), now - Duration::from_secs(3));
+        let mut ev = Vec::new();
+        let real_us = 16_668i64;
+        for i in 0..120i64 {
+            let base = now_qpc - (120 - i) * real_us;
+            let fid = i as u64 + 1;
+            let push = |ev: &mut Vec<etw::Event>, tid, qpc, kind| {
+                ev.push(etw::Event {
+                    pid: 42,
+                    tid,
+                    qpc,
+                    kind,
+                });
+            };
+            push(
+                &mut ev,
+                10,
+                base - 12_000,
+                etw::Kind::SimStart {
+                    frame_id: Some(fid),
+                },
+            );
+            // The game's Present call: 0.4 ms inside it, the rest of the frame is CPU work.
+            push(
+                &mut ev,
+                10,
+                base,
+                etw::Kind::AppPresentStart { frame_id: fid },
+            );
+            push(
+                &mut ev,
+                10,
+                base + 400,
+                etw::Kind::PresentEnd { frame_id: fid },
+            );
+            push(&mut ev, 10, base, etw::Kind::Multiplier(3));
+            // Streamline presents 3 frames per real one on its own thread, 5.556 ms apart.
+            for k in 0..3i64 {
+                let q = base + k * 5_556;
+                push(&mut ev, 20, q, etw::Kind::Present { swapchain: 9 });
+                push(&mut ev, 20, q + 200, etw::Kind::PresentStop { ok: true });
+            }
+        }
+        f.ingest(&mut ev, now_qpc, freq, now);
+
+        let (dxgi_busy, _) = f.cpu_time(9, t_etw).expect("DXGI busy/wait");
+        assert!(dxgi_busy < 6.0, "per presented frame: {dxgi_busy}");
+        let fg = f
+            .framegen(t_etw, now, 180.0)
+            .expect("frame generation detected");
+        assert_eq!(fg.multiplier, Some(3));
+        let (busy, wait) = f.app_cpu_time(t_etw).expect("busy/wait per real frame");
+        assert!((busy - 16.268).abs() < 0.05, "busy={busy}");
+        assert!((wait - 0.4).abs() < 0.05, "wait={wait}");
     }
 }
 
