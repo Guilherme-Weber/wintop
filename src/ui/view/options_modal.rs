@@ -311,9 +311,10 @@ pub(super) fn apply_item(st: &mut State, item: OptionItem, dir: i8) -> bool {
         }
         OptionItem::GraphSymbols => {
             st.graph_symbols = match (st.graph_symbols, dir < 0) {
-                (Symbols::Auto, false) | (Symbols::Block, true) => Symbols::Braille,
+                (Symbols::Auto, false) | (Symbols::Braille, true) => Symbols::Sixel,
+                (Symbols::Sixel, false) | (Symbols::Block, true) => Symbols::Braille,
                 (Symbols::Braille, false) | (Symbols::Auto, true) => Symbols::Block,
-                (Symbols::Block, false) | (Symbols::Braille, true) => Symbols::Auto,
+                (Symbols::Block, false) | (Symbols::Sixel, true) => Symbols::Auto,
             };
         }
         OptionItem::NetworkUnit => {
@@ -417,7 +418,7 @@ fn control_value(st: &State, item: OptionItem) -> ControlValue {
         },
         OptionItem::GraphSymbols => ControlValue::Cycle {
             val: tr(st.graph_symbols.name()).into_owned(),
-            note: Some(format!("({})", tr("braille / block"))),
+            note: (st.graph_symbols == Symbols::Auto).then(|| "(braille)".into()),
         },
         OptionItem::NetworkUnit => ControlValue::Cycle {
             val: tr(if st.net_bytes { "bytes" } else { "bits" }).into_owned(),

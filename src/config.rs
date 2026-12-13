@@ -272,8 +272,8 @@ fn template(c: &Config) -> String {
          # console fallback). An unrelated installed Windows Terminal window is not touched.\n\
          start_maximized = {}\n\
          \n\
-         # Graph and bar symbols: \"braille\" (like btop), \"block\" (eighth-blocks), or \"auto\"\n\
-         # (braille; supported natively by the bundled portable Windows Terminal and Cascadia Mono).\n\
+         # Graph and bar symbols: \"auto\" (braille), \"sixel\" (pixel graphs in Windows Terminal),\n\
+         # \"braille\" (like btop), or \"block\" (eighth-blocks).\n\
          graph_symbols = \"{}\"\n\
          \n\
          # Interface language: \"en-US\" (default) or \"pt-BR\" (Brazilian Portuguese).\n\
@@ -602,7 +602,7 @@ fn from_doc(doc: &DocumentMut, warn: &mut Vec<String>) -> Config {
     if let Some(v) = doc.get("graph_symbols") {
         match v.as_str().and_then(crate::ui::glyphs::Symbols::from_name) {
             Some(s) => c.graph_symbols = s,
-            None => warn.push("config: graph_symbols must be auto, braille or block".into()),
+            None => warn.push("config: graph_symbols must be auto, sixel, braille or block".into()),
         }
     }
     if let Some(v) = doc.get("language") {
