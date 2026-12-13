@@ -394,6 +394,8 @@ const PT_BR: &[(&str, &str)] = &[
     ("User column", "Coluna Usuário"),
     ("Disk column", "Coluna Disco"),
     ("Connections column", "Coluna Conexões"),
+    ("Path column", "Coluna Caminho"),
+    ("executable location", "local do executável"),
     ("TCP/UDP sockets", "sockets TCP/UDP"),
     ("Conns", "Conex."),
     ("connections:", "conexões:"),

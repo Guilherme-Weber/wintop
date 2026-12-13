@@ -8,6 +8,21 @@ Todas as mudanças relevantes do projeto. Formato baseado em
 
 ## [Não lançado]
 
+### Adicionado
+
+- Aba **Processos**: coluna `Caminho` com o caminho de cada executável (classe 148, mostrado como
+  caminho DOS), ordenável, no fim da tabela, onde ocupa a largura que sobra; ligada por padrão
+  (`proc_path_col`, também em `F2` Opções -> Processos) e a primeira a sair em tela estreita.
+
+### Corrigido
+
+- Aba **Processos** (elevado): a coluna `Nome` mostrava o caminho NT completo
+  (`\Device\HarddiskVolume5\...\app.exe`), porque a classe 148 põe o caminho inteiro no
+  `ImageName`. O nome voltou a ser só o do arquivo, o que corrige também o que o comparava:
+  encerrar, afinidade e prioridade falhavam com "already exited" (a checagem de identidade lê
+  só o nome do arquivo), a lista de processos críticos deixava de reconhecê-los e a aba GPU
+  mostrava caminhos como nome de processo.
+
 ## [1.7.0] - 2026-12-12
 
 ### Adicionado

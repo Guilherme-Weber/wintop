@@ -387,6 +387,9 @@ pub struct Proc {
     pub user: Option<std::sync::Arc<str>>,
     /// Store/MSIX package full name from class 148, when present.
     pub package: Option<String>,
+    /// Executable path (class 148 `ImageName`, as a DOS path when a drive letter maps its
+    /// volume); `None` with the class 5 fallback and for kernel processes (System, Registry).
+    pub path: Option<String>,
     /// Active TCP + UDP sockets owned by this PID (`GetExtendedTcpTable`/`GetExtendedUdpTable`,
     /// zero process handles).
     pub connections: Option<u32>,

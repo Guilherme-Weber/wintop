@@ -265,6 +265,7 @@ impl LoopRuntime<'_> {
                 c.proc_user_col = p.proc_user_col;
                 c.proc_disk_col = p.proc_disk_col;
                 c.proc_conns_col = p.proc_conns_col;
+                c.proc_path_col = p.proc_path_col;
                 c.graph_window = p.graph_window;
                 c.cpu_temp_alert_c = p.cpu_temp_alert_c;
                 c.gpu_temp_alert_c = p.gpu_temp_alert_c;
@@ -1323,10 +1324,12 @@ mod controller_tests {
         let _ = st.on_key(key(KeyCode::Esc), &[], false);
         assert_eq!(st.modal, view::Modal::None);
 
-        // Hiding User, Disk, and Conns columns skips them when cycling sort with Left/Right.
+        // Hiding User, Disk, Conns, and Path columns skips them when cycling sort with
+        // Left/Right.
         st.proc_user_col = false;
         st.proc_disk_col = false;
         st.proc_conns_col = false;
+        st.proc_path_col = false;
         st.proc_table.sort = view::ProcSort::Name;
         let _ = st.on_key(key(KeyCode::Right), &[], false);
         assert_eq!(st.proc_table.sort, view::ProcSort::Cpu);
@@ -1340,5 +1343,8 @@ mod controller_tests {
         st.proc_table.sort = view::ProcSort::Write;
         let _ = st.on_key(key(KeyCode::Right), &[], false);
         assert_eq!(st.proc_table.sort, view::ProcSort::Conns);
+        st.proc_path_col = true;
+        let _ = st.on_key(key(KeyCode::Right), &[], false);
+        assert_eq!(st.proc_table.sort, view::ProcSort::Path);
     }
 }

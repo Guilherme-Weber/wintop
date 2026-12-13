@@ -710,6 +710,13 @@ fn proc(pid: u32, name: &str, cpu: f64, mem_mb: u64) -> crate::model::Proc {
     } else {
         Some(std::sync::Arc::from("DESKTOP\\user"))
     };
+    let path = match name {
+        _ if pid <= 4 => None,
+        "dwm.exe" => Some(r"C:\Windows\System32\dwm.exe".to_string()),
+        "firefox.exe" => Some(r"C:\Program Files\Mozilla Firefox\firefox.exe".to_string()),
+        "Code.exe" => Some(r"C:\Program Files\Microsoft VS Code\Code.exe".to_string()),
+        _ => Some(format!(r"D:\Games\{name}")),
+    };
     crate::model::Proc {
         pid,
         parent: 4,
@@ -739,6 +746,7 @@ fn proc(pid: u32, name: &str, cpu: f64, mem_mb: u64) -> crate::model::Proc {
         user,
         package: None,
         connections: Some(pid % 12),
+        path,
     }
 }
 
@@ -2931,6 +2939,42 @@ fn proc_detail_modal_renders_and_records_hitboxes() {
     assert!(out.contains("Conns"), "missing Conns header:\n{out}");
 }
 
+/// The Name column keeps the file name and the `Path` column (on by default, last, taking the
+/// spare width) shows where the executable lives; it is the first column dropped on a narrow
+/// screen and `proc_path_col = false` hides it.
+#[test]
+fn path_column_shows_executable_path_and_name_stays_short() {
+    let mut st = tab_state(view::Tab::Processes);
+    assert!(st.proc_path_col, "on by default");
+    let wide = render(&mut st, 200, 16);
+    insta::assert_snapshot!("processes_path_column", wide);
+    assert!(wide.contains("Path"), "{wide}");
+    assert!(
+        wide.contains(r"C:\Program Files\Mozilla Firefox\firefox.exe"),
+        "{wide}"
+    );
+    let firefox = wide
+        .lines()
+        .find(|l| l.contains("9120"))
+        .expect("firefox row");
+    assert!(firefox.contains(" firefox.exe "), "{firefox}");
+
+    let narrow = render(&mut st, 140, 16);
+    assert!(
+        !narrow.contains("Mozilla Firefox"),
+        "dropped first:\n{narrow}"
+    );
+
+    st.proc_path_col = false;
+    let off = render(&mut st, 200, 16);
+    assert!(!off.contains("Mozilla Firefox"), "{off}");
+
+    let mut st_pt = tab_state(view::Tab::Processes);
+    st_pt.language = crate::i18n::Lang::PtBr;
+    let pt = pt_br(st_pt, 200, 16);
+    assert!(pt.contains("Caminho"), "{pt}");
+}
+
 /// The socket tables are read only while the `Conns` column is on screen, and a table that
 /// cannot be read shows up as a failure instead of a count of 0.
 #[test]
@@ -3293,7 +3337,13 @@ fn capturas_da_documentacao() {
     };
     for (_, st, _, _) in &mut shots {
         if let Some(Ok(l)) = &mut st.procs {
-            l.iter_mut().for_each(|p| rename(&mut p.name));
+            for p in l.iter_mut() {
+                let old = p.name.clone();
+                rename(&mut p.name);
+                if let Some(path) = &mut p.path {
+                    *path = path.replace(&old, &p.name);
+                }
+            }
         }
         if let Some(Ok(l)) = &mut st.gpu_procs {
             l.iter_mut().for_each(|p| rename(&mut p.name));
