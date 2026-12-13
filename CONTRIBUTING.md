@@ -51,6 +51,7 @@ cargo run --example spike_pawnio
 cargo run --example spike_discos
 cargo run --example spike_nvml
 cargo run --example spike_rtss 30                     # open a game while it runs
+pwsh -File scripts/check-deps.ps1                    # pre-release supply-chain and version audit
 pwsh -File scripts/screenshots.ps1                   # docs/images from the test fixtures
 pwsh -File scripts/package.ps1 -NoSetup              # dist\ zip + .sha256 + notes.md
 ```
@@ -79,6 +80,7 @@ pwsh -File scripts/package.ps1 -NoSetup              # dist\ zip + .sha256 + not
 
 ## Release
 
+0. Run `pwsh -File scripts/check-deps.ps1` (`cargo audit`, eligible `Cargo.lock` updates outside the 7-day cooldown via `cargo update -p`, Rust toolchain, pinned Windows Terminal / PawnIO / Inno Setup, CI tools and SHA-pinned Actions; any third-party binary bump requires its security and compatibility audit first).
 1. Bump `version` in `Cargo.toml` and `wintop.exe.manifest`; `cargo update -w`; rewrite the snapshots (`INSTA_UPDATE=always cargo test ui::`).
 2. `[Unreleased]` / `[Não lançado]` become `[x.y.z] - date` in both changelogs (`package.ps1 -RequireNotes` fails without them); README files, `docs/benchmarks.md` (exe size, test count) and the screenshots (`scripts/screenshots.ps1`, after the bump) updated.
 3. `scripts/regression.ps1` against the previous tag; explain any difference.
