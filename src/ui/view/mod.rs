@@ -1143,11 +1143,17 @@ fn draw_footer(frame: &mut Frame<'_>, area: Rect, st: &State) {
             ),
             1 => Span::styled(
                 tr("! 1 source failing ").into_owned(),
-                Style::new().fg(th().fail),
+                Style::new()
+                    .fg(th().fail)
+                    .add_modifier(Modifier::UNDERLINED)
+                    .underline_color(th().fail),
             ),
             n => Span::styled(
                 tr(&format!("! {n} sources failing ")).into_owned(),
-                Style::new().fg(th().fail),
+                Style::new()
+                    .fg(th().fail)
+                    .add_modifier(Modifier::UNDERLINED)
+                    .underline_color(th().fail),
             ),
         });
         right
