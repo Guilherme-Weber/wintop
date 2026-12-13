@@ -50,6 +50,7 @@ Earlier controlled measurements across versions on the same Ryzen 7 5700X3D + RT
 | 2-minute soak sample (`scripts/soak.ps1`, `conhost`) | v1.0 | 0.06% – 0.08% | ~26 MiB WS / 34 MiB commit | Zero handle or memory growth |
 | Dependency-update A/B against v1.6.0 (default `conhost` window, Overview idle, 2 × 90 s each, portable copies) | v1.6.1 | 0.039% (`wintop` only), 0.38% with `conhost` | 37.8 MiB (54.0 MiB WS) | v1.6.0 on the same run: 0.037%, 0.39%, 37.5 MiB (54.1 MiB WS); same 404 handles |
 | Release regression against v1.6.3 (`scripts/regression.ps1`, default `conhost` window, Overview idle, 60 s after a 15 s warm-up, portable copies) | v1.7.0 | 0.202% with `conhost` | 36.7 MiB | v1.6.3 on the same run: 0.267%, 36.8 MiB; only difference in `--check`: the new `gpu.0.temp_margin` |
+| Release regression against v1.7.0 (`scripts/regression.ps1`, default `conhost` window, Overview idle, 60 s after a 15 s warm-up, portable copies; measured after the release, with the installed copy closed) | v1.7.1 | 0.057% with `conhost` | 35.8 MiB | v1.7.0 on the same run: 0.101%, 35.5 MiB; `--check` identical |
 
 ### Memory footprint breakdown
 
