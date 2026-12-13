@@ -8,7 +8,7 @@ All notable changes to this project. The format is based on
 
 ## [Unreleased]
 
-## [1.8.0] - 2026-12-13
+## [1.9.0] - 2026-12-13
 
 ### Added
 
