@@ -8,7 +8,7 @@ use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 
 use super::table::{
-    Col, SortCol, cmp_name_ascii, col, dim, filter_header, flex, game_pid, matches_filter,
+    Col, SortCol, cmp_name_ascii, col, dim, fill, filter_header, flex, game_pid, matches_filter,
     pct_cell, plain, rate, render_table,
 };
 use super::{State, boxed_subject, empty_box};
@@ -34,6 +34,7 @@ pub enum ProcSort {
     Read,
     Write,
     Conns,
+    Path,
 }
 
 impl SortCol for ProcSort {
@@ -50,14 +51,15 @@ impl SortCol for ProcSort {
         Self::Read,
         Self::Write,
         Self::Conns,
+        Self::Path,
     ];
 
     fn natural_desc(self) -> bool {
-        !matches!(self, Self::Pid | Self::Name | Self::User)
+        !matches!(self, Self::Pid | Self::Name | Self::User | Self::Path)
     }
 }
 
-fn proc_cols(show_user: bool, show_disk: bool, show_conns: bool) -> [Col; 12] {
+fn proc_cols(show_user: bool, show_disk: bool, show_conns: bool, show_path: bool) -> [Col; 13] {
     [
         col("PID", 7, true, 0),
         flex("Name", 16),
@@ -82,6 +84,11 @@ fn proc_cols(show_user: bool, show_disk: bool, show_conns: bool) -> [Col; 12] {
             col("Conns", 7, true, 5)
         } else {
             col("", 0, true, 0)
+        },
+        if show_path {
+            fill("Path", 20, 7)
+        } else {
+            col("", 0, false, 0)
         },
     ]
 }
@@ -115,6 +122,10 @@ pub(super) fn sorted_procs<'a>(
             ProcSort::Read => a.io_read.total_cmp(&b.io_read),
             ProcSort::Write => a.io_write.total_cmp(&b.io_write),
             ProcSort::Conns => a.connections.unwrap_or(0).cmp(&b.connections.unwrap_or(0)),
+            ProcSort::Path => cmp_name_ascii(
+                a.path.as_deref().unwrap_or(""),
+                b.path.as_deref().unwrap_or(""),
+            ),
         };
         // Desempate estável pelo PID (a lista não "pula" entre coletas iguais).
         let o = if desc { o.reverse() } else { o };
@@ -212,7 +223,12 @@ pub(super) fn draw_processes(frame: &mut Frame<'_>, area: Rect, st: &mut State) 
     let block = boxed_subject("processes", None, &right);
     let inner = block.inner(area);
     frame.render_widget(block, area);
-    let cols = proc_cols(st.proc_user_col, st.proc_disk_col, st.proc_conns_col);
+    let cols = proc_cols(
+        st.proc_user_col,
+        st.proc_disk_col,
+        st.proc_conns_col,
+        st.proc_path_col,
+    );
     let game = game_pid(st);
     render_table(
         frame,
@@ -255,6 +271,9 @@ pub(super) fn draw_processes(frame: &mut Frame<'_>, area: Rect, st: &mut State) 
                 rate(p.io_read),
                 rate(p.io_write),
                 conns_cell,
+                p.path
+                    .as_deref()
+                    .map_or_else(|| dim("-".into()), |s| dim(printable(s))),
             ]
         },
     );

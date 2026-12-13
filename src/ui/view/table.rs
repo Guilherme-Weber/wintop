@@ -227,6 +227,8 @@ pub(super) struct Col {
     pub right: bool,
     pub drop: u8,
     pub flex: bool,
+    /// Takes whatever width is left at the right edge (a long text column such as a path).
+    pub fill: bool,
 }
 
 pub(super) const fn col(title: &'static str, w: u16, right: bool, drop: u8) -> Col {
@@ -236,6 +238,7 @@ pub(super) const fn col(title: &'static str, w: u16, right: bool, drop: u8) -> C
         right,
         drop,
         flex: false,
+        fill: false,
     }
 }
 
@@ -246,11 +249,27 @@ pub(super) const fn flex(title: &'static str, min: u16) -> Col {
         right: false,
         drop: 0,
         flex: true,
+        fill: false,
+    }
+}
+
+/// Left-aligned text column at the end of the table that takes the width left over after the
+/// other columns (dropped first, by `drop`, when the table is narrow).
+pub(super) const fn fill(title: &'static str, min: u16, drop: u8) -> Col {
+    Col {
+        title,
+        w: min,
+        right: false,
+        drop,
+        flex: false,
+        fill: true,
     }
 }
 
 /// Largura máxima da coluna de nomes.
 const FLEX_MAX: u16 = 60;
+/// Name width cap when a fill column (such as `Path`) takes the spare width instead.
+const FLEX_MAX_WITH_FILL: u16 = 32;
 
 /// Larguras das colunas que cabem em `avail` (`None` = coluna fora). Uma coluna de folga
 /// entre cada par.
@@ -281,11 +300,19 @@ pub(super) fn fit(cols: &[Col], avail: u16) -> Vec<Option<u16>> {
     // A sobra vai para a coluna flexível até `FLEX_MAX`; o resto é dividido entre as outras
     // (em tela larga o número não fica longe do nome).
     let spare = avail.saturating_sub(need(&on));
+    // A visible fill column keeps the other columns at their natural width and takes all the
+    // spare width itself (the name column stops at a shorter cap).
+    let has_fill = cols.iter().zip(&on).any(|(c, o)| c.fill && *o);
+    let flex_cap = if has_fill {
+        FLEX_MAX_WITH_FILL
+    } else {
+        FLEX_MAX
+    };
     let flex_extra = cols
         .iter()
         .zip(&on)
         .find(|(c, o)| c.flex && **o)
-        .map_or(0, |(c, _)| spare.min(FLEX_MAX.saturating_sub(c.w)));
+        .map_or(0, |(c, _)| spare.min(flex_cap.saturating_sub(c.w)));
     let rest = spare - flex_extra;
     // A 1ª coluna (PID) não cresce (encostada na borda); as outras ganham no máximo
     // `EXTRA_MAX` cada (sem vãos largos entre os números); o que sobrar fica à direita.
@@ -296,7 +323,11 @@ pub(super) fn fit(cols: &[Col], avail: u16) -> Vec<Option<u16>> {
         .enumerate()
         .filter(|(i, (c, o))| *i > 0 && !c.flex && **o)
         .count() as u16;
-    let each = rest.checked_div(others).unwrap_or(0).min(EXTRA_MAX);
+    let each = if has_fill {
+        0
+    } else {
+        rest.checked_div(others).unwrap_or(0).min(EXTRA_MAX)
+    };
     cols.iter()
         .zip(&on)
         .enumerate()
@@ -304,6 +335,8 @@ pub(super) fn fit(cols: &[Col], avail: u16) -> Vec<Option<u16>> {
             o.then(|| {
                 if c.flex {
                     c.w + flex_extra
+                } else if c.fill {
+                    c.w + rest
                 } else if i == 0 {
                     c.w
                 } else {

@@ -98,6 +98,18 @@ pub(super) struct Raw {
     pub ctx_switches: Option<u64>,
     pub user_sid: Option<Vec<u8>>,
     pub package: Option<String>,
+    /// Full NT image path (`\Device\HarddiskVolume3\...\app.exe`): class 148 puts the whole
+    /// path in `ImageName`, class 5 only the file name (`None`).
+    pub image: Option<String>,
+}
+
+/// Splits an `ImageName` into the file name and, when it is a path (class 148), the full path:
+/// the name is what every identity and critical-process check compares.
+fn split_image(name: String) -> (String, Option<String>) {
+    match name.rsplit_once('\\') {
+        Some((_, file)) if !file.is_empty() => (file.to_string(), Some(name)),
+        _ => (name, None),
+    }
 }
 
 fn u32_at(b: &[u8], o: usize) -> Option<u32> {
@@ -251,6 +263,7 @@ pub(super) fn parse_with_ext(b: &[u8], base: usize, full: bool) -> Result<Vec<Ra
             .map(|r| r.unwrap_or(char::REPLACEMENT_CHARACTER))
             .collect()
         };
+        let (name, image) = split_image(name);
         let threads = u32_at(e, THREADS).ok_or_else(oob)?;
         let user_time = u64_at(e, USER_TIME).ok_or_else(oob)?;
         let kernel_time = u64_at(e, KERNEL_TIME).ok_or_else(oob)?;
@@ -308,6 +321,7 @@ pub(super) fn parse_with_ext(b: &[u8], base: usize, full: bool) -> Result<Vec<Ra
             ctx_switches,
             user_sid,
             package,
+            image,
         });
         if next == 0 {
             return Ok(out);
@@ -495,7 +509,13 @@ pub(super) struct ProcCollector {
     sid_cache: HashMap<Vec<u8>, Arc<str>>,
     /// Failure of the last socket count (`None`: counted fine, or not asked for).
     conns_err: Option<Missing>,
+    /// Drive letter of each volume device, for the `Path` column, and when it was read.
+    devices: Vec<(char, String)>,
+    devices_at: Option<Instant>,
 }
+
+/// How long the drive letter map is reused (a drive mounted later shows within this time).
+const DEVICES_TTL: std::time::Duration = std::time::Duration::from_secs(30);
 
 impl ProcCollector {
     pub(super) fn new() -> Self {
@@ -507,6 +527,8 @@ impl ProcCollector {
             use_full: true,
             sid_cache: HashMap::new(),
             conns_err: None,
+            devices: Vec::new(),
+            devices_at: None,
         }
     }
 
@@ -573,6 +595,12 @@ impl ProcCollector {
     pub(super) fn read(&mut self, conns: bool) -> Metric<Vec<Proc>> {
         let raw = self.query_full().or_else(fail)?;
         let sys = system_time().or_else(fail)?;
+        if raw.iter().any(|r| r.image.is_some())
+            && self.devices_at.is_none_or(|t| t.elapsed() >= DEVICES_TTL)
+        {
+            self.devices = super::proc_path::dos_devices();
+            self.devices_at = Some(Instant::now());
+        }
         let counts = if conns {
             match super::proc_net::connection_counts() {
                 Ok(c) => {
@@ -671,6 +699,10 @@ impl ProcCollector {
                 user,
                 package: r.package,
                 connections: counts.as_ref().map(|c| c.get(&r.pid).copied().unwrap_or(0)),
+                // DOS path when a drive letter maps the volume; else the NT path as it is.
+                path: r
+                    .image
+                    .map(|nt| super::proc_path::dos_path(&nt, &self.devices).unwrap_or(nt)),
             });
         }
         self.prev = next;
@@ -887,6 +919,22 @@ mod tests {
         assert_eq!(p.package.as_deref(), Some("Contoso.App_1.0_x64"));
         let sid = p.user_sid.as_deref().expect("SID");
         assert_eq!(format_sid(sid).as_deref(), Some("S-1-5-18"));
+        assert_eq!(p.image, None);
+    }
+
+    /// Class 148 puts the whole NT path in `ImageName`: the name keeps only the file (what the
+    /// identity and critical-process checks compare) and the path goes to `image`.
+    #[test]
+    fn class148_image_path_splits_into_name_and_path() {
+        let base = 0x2000_0000;
+        let nt = r"\Device\HarddiskVolume5\Windows\System32\csrss.exe";
+        let buf = full_entry(1132, nt, "", base, 0);
+        let p = &parse_with_ext(&buf, base, true).expect("class 148 parse")[0];
+        assert_eq!(p.name, "csrss.exe");
+        assert_eq!(p.image.as_deref(), Some(nt));
+        assert!(is_critical(p.pid, &p.name));
+        assert_eq!(split_image("System".into()), ("System".into(), None));
+        assert_eq!(split_image(r"C:\dir\".into()), (r"C:\dir\".into(), None));
     }
 
     #[test]
@@ -985,6 +1033,25 @@ mod tests {
             .find(|p| p.pid == me)
             .expect("o próprio processo");
         assert!(p.name.to_ascii_lowercase().contains("wintop"), "{}", p.name);
+        // The name is the file name only, as in the identity check (class 5), so actions on a
+        // process (end, affinity, priority) match it; the path, when class 148 gives one, is
+        // this test binary.
+        assert!(!p.name.contains('\\'), "{}", p.name);
+        let (id_name, _) = identity_of(me).expect("identity").expect("own process");
+        assert_eq!(p.name, id_name);
+        if let Some(path) = &p.path {
+            let exe = std::env::current_exe().expect("current exe");
+            assert!(
+                path.eq_ignore_ascii_case(&exe.to_string_lossy()),
+                "{path} vs {}",
+                exe.display()
+            );
+        }
+        assert!(
+            list.iter()
+                .any(|p| p.name.eq_ignore_ascii_case("csrss.exe") && is_critical(p.pid, &p.name)),
+            "csrss.exe listed by its file name"
+        );
         assert!(p.threads >= 1 && p.mem > 0, "{p:?}");
         assert!(list.iter().any(|p| p.pid == 4), "System");
         assert!(list.iter().all(|p| p.pid != 0), "sem o Idle");
