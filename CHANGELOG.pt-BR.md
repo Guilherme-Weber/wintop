@@ -8,6 +8,20 @@ Todas as mudanças relevantes do projeto. Formato baseado em
 
 ## [Não lançado]
 
+### Alterado
+
+- **Atualização do instalador e ferramentas de build:**
+  - Inno Setup fixado atualizado para `6.7.4` (verificado por SHA-256 e Authenticode `CN=Pyrsys B.V.`)
+    e `scripts/ensure-inno.ps1` ajustado para atualizar versões pré-instaladas mais antigas no runner
+    (como a `6.7.1`), trazendo a correção do `RedirectionGuard` em processos filhos
+    `postinstall`/`runasoriginaluser`.
+  - `cargo-llvm-cov` na CI atualizado para `0.9.4` (SHA-256 fixo) e dependências transitivas
+    elegíveis do `Cargo.lock` fora do cooldown de 7 dias atualizadas (`cc`, `console`,
+    `find-msvc-tools`, `memchr`, `signal-hook-registry`).
+- **Script de auditoria pré-release (`scripts/check-deps.ps1`):** checagem somente leitura de
+  `cargo audit`, atualizações elegíveis do lockfile, toolchain Rust, Windows Terminal / PawnIO /
+  Inno Setup fixados, ferramentas da CI e GitHub Actions por SHA respeitando o cooldown de 7 dias.
+
 ## [1.9.0] - 2026-12-13
 
 ### Adicionado
