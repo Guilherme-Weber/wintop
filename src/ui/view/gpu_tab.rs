@@ -11,8 +11,8 @@ use ratatui::widgets::Paragraph;
 
 use super::gpu_detail;
 use super::table::{
-    Col, SortCol, cmp_name_ascii, col, col_center, dim, fill, filter_header, flex, game_pid,
-    matches_filter, note, pct_cell, plain, render_table,
+    Col, SortCol, cmp_name_ascii, col, col_center, dim, draw_scrollbar, fill, filter_header, flex,
+    game_pid, matches_filter, note, pct_cell, plain, render_table,
 };
 use super::{
     RuntimeStatus, State, bar_sep, boxed_subject, empty_box_block, label, metric, missing, put,
@@ -415,6 +415,19 @@ pub(super) fn draw_gpu_tab(frame: &mut Frame<'_>, area: Rect, st: &mut State) {
             ]
         },
     );
+    if let Some(h) = &st.hits.list
+        && top_area.width >= 2
+    {
+        draw_scrollbar(
+            frame,
+            top_area.right() - 1,
+            h.body.y,
+            h.body.height,
+            h.offset,
+            usize::from(h.body.height),
+            h.len,
+        );
+    }
     if detail_h > 0 {
         let detail_y = inner.y + inner.height - detail_h;
         for (k, l) in detail.into_iter().take(usize::from(detail_h)).enumerate() {
