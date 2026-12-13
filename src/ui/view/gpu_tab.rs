@@ -11,8 +11,8 @@ use ratatui::widgets::Paragraph;
 
 use super::gpu_detail;
 use super::table::{
-    Col, SortCol, cmp_name_ascii, col_center, dim, filter_header, flex, game_pid, matches_filter,
-    note, pct_cell, plain, render_table,
+    Col, SortCol, cmp_name_ascii, col, col_center, dim, fill, filter_header, flex, game_pid,
+    matches_filter, note, pct_cell, plain, render_table,
 };
 use super::{
     RuntimeStatus, State, bar_sep, boxed_subject, empty_box_block, label, metric, missing, put,
@@ -40,37 +40,36 @@ fn gpu_pct(p: &GpuProc) -> Option<f64> {
     engine(p, |_| true)
 }
 
-const GPU_COLS: [Col; 12] = [
-    col_center("PID", 7, 0),
-    flex("Name", 16),
-    col_center("GPU%", 5, 0),
-    col_center("3D", 5, 0),
-    col_center("Copy", 5, 6),
-    col_center("Enc", 5, 4),
-    col_center("Dec", 5, 5),
-    col_center("Comp", 5, 7),
-    col_center("VRAM", 10, 0),
-    col_center("Shared", 10, 3),
-    col_center("Paged", 10, 8),
-    col_center("CPU% · RAM", 18, 2),
-];
-
-/// Colunas para GPUs com vídeo unificado (ex.: AMD VCN): `Enc` vira `Codec` e `Dec` fica oculta
-/// (`w = 0`), preservando os índices de ordenação de todas as demais colunas.
-const GPU_COLS_UNIFIED: [Col; 12] = [
-    col_center("PID", 7, 0),
-    flex("Name", 16),
-    col_center("GPU%", 5, 0),
-    col_center("3D", 5, 0),
-    col_center("Copy", 5, 6),
-    col_center("Codec", 6, 4),
-    col_center("", 0, 0),
-    col_center("Comp", 5, 7),
-    col_center("VRAM", 10, 0),
-    col_center("Shared", 10, 3),
-    col_center("Paged", 10, 8),
-    col_center("CPU% · RAM", 18, 2),
-];
+fn gpu_cols(unified_video: bool, show_path: bool) -> [Col; 14] {
+    [
+        col("PID", 7, true, 0),
+        flex("Name", 16),
+        col_center("GPU%", 5, 0),
+        col_center("3D", 5, 0),
+        col_center("Copy", 5, 6),
+        if unified_video {
+            col_center("Codec", 6, 4)
+        } else {
+            col_center("Enc", 5, 4)
+        },
+        if unified_video {
+            col_center("", 0, 0)
+        } else {
+            col_center("Dec", 5, 5)
+        },
+        col_center("Comp", 5, 7),
+        col_center("VRAM", 10, 0),
+        col_center("Shared", 10, 3),
+        col_center("Paged", 10, 8),
+        col_center("CPU%", 6, 2),
+        col_center("RAM", 10, 2),
+        if show_path {
+            fill("Path", 20, 9)
+        } else {
+            col("", 0, false, 0)
+        },
+    ]
+}
 
 /// Coluna da ordem da aba GPU (←→ percorre na ordem da tabela; `CPU% · RAM` vem da lista de
 /// processos e não ordena).
@@ -170,7 +169,7 @@ pub(in crate::ui) fn sorted_gpu_with<'a>(
 pub(super) fn draw_gpu_tab(frame: &mut Frame<'_>, area: Rect, st: &mut State) {
     let (top_area, detail_area) = match &st.gpu_detail {
         Some(_) if area.height >= 12 => {
-            let dh = gpu_detail::drawer_height(area.height);
+            let dh = gpu_detail::drawer_height(area.width, area.height);
             let [top, bot] =
                 Layout::vertical([Constraint::Min(6), Constraint::Length(dh)]).areas(area);
             (top, Some(bot))
@@ -367,17 +366,13 @@ pub(super) fn draw_gpu_tab(frame: &mut Frame<'_>, area: Rect, st: &mut State) {
             plain(bytes(v))
         }
     };
-    let cols = if unified_video {
-        &GPU_COLS_UNIFIED
-    } else {
-        &GPU_COLS
-    };
+    let cols = gpu_cols(unified_video, st.proc_path_col);
     render_table(
         frame,
         Rect::new(inner.x, table_y, inner.width, table_h),
         &mut st.gpu_table,
         &mut st.hits.list,
-        cols,
+        &cols,
         &rows,
         |p| p.pid,
         |p| {
@@ -386,10 +381,12 @@ pub(super) fn draw_gpu_tab(frame: &mut Frame<'_>, area: Rect, st: &mut State) {
             } else {
                 Style::new().fg(th().text)
             };
-            let cpu_ram = procs.get(&p.pid).map_or_else(
-                || dim("-".into()),
-                |r| plain(format!("{}% · {}", num(r.cpu, 1), bytes(r.mem))),
-            );
+            let proc_row = procs.get(&p.pid).copied();
+            let cpu_cell = proc_row.map_or_else(|| dim("-".into()), |r| pct_cell(r.cpu));
+            let ram_cell = proc_row.map_or_else(|| dim("-".into()), |r| plain(bytes(r.mem)));
+            let path_cell = proc_row
+                .and_then(|r| r.path.as_deref())
+                .map_or_else(|| dim("-".into()), |s| dim(printable(s)));
             let (enc_cell, dec_cell) = if unified_video {
                 (
                     e(engine(p, |k| is_encode(k) || is_decode(k))),
@@ -412,7 +409,9 @@ pub(super) fn draw_gpu_tab(frame: &mut Frame<'_>, area: Rect, st: &mut State) {
                 b(p.local),
                 b(p.non_local),
                 b(p.paged()),
-                cpu_ram,
+                cpu_cell,
+                ram_cell,
+                path_cell,
             ]
         },
     );

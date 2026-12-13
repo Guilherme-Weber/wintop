@@ -21,7 +21,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Paragraph};
 
 use super::state::ProcDetailHit;
-use super::{label, label_raw, line, text};
+use super::{label, label_raw, line, text, v_divider};
 use crate::collect::proc_ctl::ProcTarget;
 use crate::collect::proc_net::ProcConn;
 use crate::fmt::{bytes, num};
@@ -209,18 +209,86 @@ fn row_label(name: &str, width: usize) -> Span<'static> {
     Span::styled(format!(" {t}{:pad$} ", ""), Style::new().fg(th().label))
 }
 
+/// Minimum inner width to split the docked detail drawer into text (left) + tall live graphs (right).
+pub(super) const SIDE_BY_SIDE_MIN_W: u16 = 100;
+
+/// Splits a drawer's inner content region (above the footer row) into `(left_info, right_graphs)`
+/// when wide enough, drawing the vertical divider between them.
+pub(super) fn split_drawer_panes(
+    frame: &mut Frame<'_>,
+    inner: Rect,
+    content_h: u16,
+) -> (Rect, Option<Rect>) {
+    if inner.width >= SIDE_BY_SIDE_MIN_W && content_h >= 6 {
+        let left_w = (inner.width * 65 / 100)
+            .clamp(81, 104)
+            .min(inner.width.saturating_sub(24));
+        let div_x = inner.x + left_w;
+        v_divider(frame, div_x, inner.y, content_h, inner);
+        let left = Rect::new(inner.x, inner.y, left_w, content_h);
+        let right = Rect::new(
+            div_x + 1,
+            inner.y,
+            inner.width.saturating_sub(left_w + 1),
+            content_h,
+        );
+        (left, Some(right))
+    } else {
+        (Rect::new(inner.x, inner.y, inner.width, content_h), None)
+    }
+}
+
+/// Draws a single right-pane live graph section: one header line (`title` + live value) followed
+/// by a Sixel/Braille `Graph` filling the remaining vertical rows.
+pub(super) fn draw_right_graph(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    title: &str,
+    live_value: &str,
+    data: &[f64],
+    max_v: f64,
+    color: GraphColor,
+) {
+    if area.width < 8 || area.height < 2 {
+        return;
+    }
+    let head = vec![
+        Span::raw(" "),
+        Span::styled(title.to_string(), Style::new().fg(th().label)),
+        Span::raw("  "),
+        Span::styled(
+            live_value.to_string(),
+            Style::new().fg(th().text).add_modifier(Modifier::BOLD),
+        ),
+    ];
+    line(frame, head, area.x, area.y, area.width, area);
+    let g_rect = Rect::new(
+        area.x + 1,
+        area.y + 1,
+        area.width.saturating_sub(2),
+        area.height - 1,
+    );
+    if g_rect.width >= 4 && g_rect.height >= 1 {
+        let cap = max_v.max(1.0);
+        let norm: Vec<f64> = data.iter().map(|&v| (v / cap).clamp(0.0, 1.0)).collect();
+        frame.render_widget(Graph::new(&norm, color), g_rect);
+    }
+}
+
 /// Desired outer height (including top/bottom borders) of the docked bottom Process Detail drawer,
 /// leaving at least 6 lines for the process list box above (4 on very short terminals).
-pub(super) fn drawer_height(ui: &ProcDetailUi, avail_h: u16) -> u16 {
+pub(super) fn drawer_height(ui: &ProcDetailUi, avail_w: u16, avail_h: u16) -> u16 {
     let has_pkg = u16::from(ui.snap.package.is_some());
     let max_conns: usize = if avail_h >= 34 { 3 } else { 2 };
     let conn_detail_rows: u16 = match &ui.conns {
         DetailConns::Ready(Ok(list)) if !list.is_empty() => list.len().min(max_conns) as u16,
         _ => 0,
     };
-    // Inner rows: Path, Command, User/Session/Parent, Started/Priority/Threads/Handles, [Package],
-    // CPU, Memory, Disk, Network summary + up to 2–3 endpoints, mini-graphs (2 rows), footer.
-    let desired_inner = 11 + has_pkg + conn_detail_rows;
+    let side_by_side = avail_w.saturating_sub(2) >= SIDE_BY_SIDE_MIN_W;
+    // Inner rows: Path, Command, User, Started, [Package], CPU, Memory, Disk, Network + endpoints,
+    // plus 2 graph rows ONLY when stacked vertically, plus footer row.
+    let graph_rows: u16 = if side_by_side { 0 } else { 2 };
+    let desired_inner = 9 + has_pkg + conn_detail_rows + graph_rows;
     let min_table = if avail_h >= 16 { 6 } else { 4 };
     let max_drawer = avail_h.saturating_sub(min_table).max(6);
     (desired_inner + 2).min(max_drawer).min(avail_h)
@@ -308,6 +376,11 @@ pub(super) fn draw_proc_detail_drawer(
         });
     }
 
+    let footer_y = inner.bottom().saturating_sub(1);
+    let content_h = footer_y.saturating_sub(inner.y);
+    let (left, right_graphs) = split_drawer_panes(frame, inner, content_h);
+    let stacked_graphs = right_graphs.is_none();
+
     let lbl_w = [
         "Path", "Command", "User", "Started", "Package", "CPU", "Memory", "Disk", "Network",
     ]
@@ -317,14 +390,14 @@ pub(super) fn draw_proc_detail_drawer(
     .unwrap_or(8)
         + 1;
     let prefix_w = lbl_w + 2;
-    let val_max = usize::from(inner.width).saturating_sub(prefix_w + 1);
+    let val_max = usize::from(left.width).saturating_sub(prefix_w + 1);
 
-    let mut y = inner.y;
+    let mut y = left.y;
     let mut open_btn = None;
     let mut cmd_btn = None;
 
     // 1. Path + [o] open
-    if y < inner.bottom() {
+    if y < left.bottom() {
         let btn_txt = format!("[o] {}", tr("open"));
         let btn_w = Span::raw(btn_txt.as_str()).width();
         let avail = val_max.saturating_sub(btn_w + 2);
@@ -346,29 +419,29 @@ pub(super) fn draw_proc_detail_drawer(
             }
         };
         let mut spans = vec![row_label("Path", lbl_w), path_span];
-        if inner.width as usize > prefix_w + path_w + btn_w + 2 {
-            let gap = usize::from(inner.width).saturating_sub(prefix_w + path_w + btn_w + 1);
+        if left.width as usize > prefix_w + path_w + btn_w + 2 {
+            let gap = usize::from(left.width).saturating_sub(prefix_w + path_w + btn_w + 1);
             spans.push(Span::raw(" ".repeat(gap)));
-            let bx = inner.x + (prefix_w + path_w + gap) as u16;
-            open_btn = Some(Rect::new(bx, y, btn_w as u16, 1).intersection(inner));
+            let bx = left.x + (prefix_w + path_w + gap) as u16;
+            open_btn = Some(Rect::new(bx, y, btn_w as u16, 1).intersection(left));
             spans.push(Span::styled(
                 btn_txt,
                 Style::new().fg(th().accent).add_modifier(Modifier::BOLD),
             ));
         }
-        line(frame, spans, inner.x, y, inner.width, inner);
+        line(frame, spans, left.x, y, left.width, left);
         y += 1;
     }
 
     // 2. Command (on demand)
-    if y < inner.bottom() {
+    if y < left.bottom() {
         let mut spans = vec![row_label("Command", lbl_w)];
         match &ui.command {
             DetailCmd::Idle => {
                 let btn_txt = format!("[c] {}", tr("read command line"));
                 let btn_w = Span::raw(btn_txt.as_str()).width() as u16;
-                let bx = inner.x + prefix_w as u16;
-                cmd_btn = Some(Rect::new(bx, y, btn_w, 1).intersection(inner));
+                let bx = left.x + prefix_w as u16;
+                cmd_btn = Some(Rect::new(bx, y, btn_w, 1).intersection(left));
                 spans.push(Span::styled(
                     btn_txt,
                     Style::new().fg(th().accent).add_modifier(Modifier::BOLD),
@@ -397,12 +470,12 @@ pub(super) fn draw_proc_detail_drawer(
                 ));
             }
         }
-        line(frame, spans, inner.x, y, inner.width, inner);
+        line(frame, spans, left.x, y, left.width, left);
         y += 1;
     }
 
     // 3. User · Session · Parent
-    if y < inner.bottom() {
+    if y < left.bottom() {
         let user_str = ui
             .snap
             .user
@@ -416,21 +489,21 @@ pub(super) fn draw_proc_detail_drawer(
         let spans = vec![
             row_label("User", lbl_w),
             text(user_str),
-            Span::raw("   "),
+            Span::raw("  "),
             label("Session"),
             Span::raw(" "),
             text(ui.snap.session_id.to_string()),
-            Span::raw("   "),
+            Span::raw("  "),
             label("Parent"),
             Span::raw(" "),
             text(parent_str),
         ];
-        line(frame, spans, inner.x, y, inner.width, inner);
+        line(frame, spans, left.x, y, left.width, left);
         y += 1;
     }
 
     // 4. Started · Priority · Threads · Handles
-    if y < inner.bottom() {
+    if y < left.bottom() {
         let started = match (&ui.started_at, ui.elapsed_secs) {
             (Some(s), Some(e)) => format!("{s} ({})", fmt_duration(e)),
             (Some(s), None) => s.clone(),
@@ -441,37 +514,37 @@ pub(super) fn draw_proc_detail_drawer(
         let spans = vec![
             row_label("Started", lbl_w),
             text(started),
-            Span::raw("   "),
+            Span::raw("  "),
             label("Priority"),
             Span::raw(" "),
             text(prio),
-            Span::raw("   "),
+            Span::raw("  "),
             label("Threads"),
             Span::raw(" "),
             text(ui.snap.threads.to_string()),
-            Span::raw("   "),
+            Span::raw("  "),
             label("Handles"),
             Span::raw(" "),
             text(ui.snap.handles.to_string()),
         ];
-        line(frame, spans, inner.x, y, inner.width, inner);
+        line(frame, spans, left.x, y, left.width, left);
         y += 1;
     }
 
     // Optional Package line for Store/MSIX apps.
     if let Some(pkg) = &ui.snap.package
-        && y < inner.bottom()
+        && y < left.bottom()
     {
         let spans = vec![
             row_label("Package", lbl_w),
             text(truncate_cells(&printable(pkg), val_max)),
         ];
-        line(frame, spans, inner.x, y, inner.width, inner);
+        line(frame, spans, left.x, y, left.width, left);
         y += 1;
     }
 
     // 5. CPU · user · kernel · ctx switches
-    if y < inner.bottom() {
+    if y < left.bottom() {
         let user_s = fmt_duration(ui.snap.user_time / 10_000_000);
         let kern_s = fmt_duration(ui.snap.kernel_time / 10_000_000);
         let mut spans = vec![
@@ -480,51 +553,51 @@ pub(super) fn draw_proc_detail_drawer(
                 format!("{}%", num(ui.snap.cpu, 1)),
                 Style::new().fg(th().accent).add_modifier(Modifier::BOLD),
             ),
-            Span::raw("   "),
+            Span::raw("  "),
             label("user"),
             Span::raw(" "),
             text(user_s),
-            Span::raw("   "),
+            Span::raw("  "),
             label("kernel"),
             Span::raw(" "),
             text(kern_s),
         ];
         if let Some(ctx) = ui.snap.ctx_switches {
-            spans.push(Span::raw("   "));
+            spans.push(Span::raw("  "));
             spans.push(label("ctx switches"));
             spans.push(Span::raw(" "));
             spans.push(text(fmt_count(ctx)));
         }
-        line(frame, spans, inner.x, y, inner.width, inner);
+        line(frame, spans, left.x, y, left.width, left);
         y += 1;
     }
 
     // 6. Memory · peak WS · virtual · hard faults
-    if y < inner.bottom() {
+    if y < left.bottom() {
         let spans = vec![
             row_label("Memory", lbl_w),
             text(bytes(ui.snap.mem)),
             Span::raw(" "),
             label("private"),
-            Span::raw("   "),
+            Span::raw("  "),
             label("peak WS"),
             Span::raw(" "),
             text(bytes(ui.snap.peak_ws)),
-            Span::raw("   "),
+            Span::raw("  "),
             label("virtual"),
             Span::raw(" "),
             text(bytes(ui.snap.virtual_size)),
-            Span::raw("   "),
+            Span::raw("  "),
             label("hard faults"),
             Span::raw(" "),
             text(fmt_count(u64::from(ui.snap.hard_faults))),
         ];
-        line(frame, spans, inner.x, y, inner.width, inner);
+        line(frame, spans, left.x, y, left.width, left);
         y += 1;
     }
 
     // 7. Disk (real disk vs I/O total)
-    if y < inner.bottom() {
+    if y < left.bottom() {
         let io_total = ui.snap.io_read_total.saturating_add(ui.snap.io_write_total);
         let mut spans = vec![row_label("Disk", lbl_w)];
         if let (Some(dr), Some(dw)) = (ui.snap.disk_read_total, ui.snap.disk_write_total) {
@@ -532,13 +605,13 @@ pub(super) fn draw_proc_detail_drawer(
                 label("read"),
                 Span::raw(" "),
                 text(bytes(dr)),
-                Span::raw("   "),
+                Span::raw("  "),
                 label("write"),
                 Span::raw(" "),
                 text(bytes(dw)),
-                Span::raw("  ("),
+                Span::raw(" ("),
                 label("real disk, not cache"),
-                Span::raw(")   "),
+                Span::raw(")  "),
                 label("I/O total"),
                 Span::raw(" "),
                 text(bytes(io_total)),
@@ -548,7 +621,7 @@ pub(super) fn draw_proc_detail_drawer(
                 label("I/O total"),
                 Span::raw(" "),
                 text(bytes(io_total)),
-                Span::raw("   ("),
+                Span::raw("  ("),
                 label("read"),
                 Span::raw(" "),
                 text(bytes(ui.snap.io_read_total)),
@@ -559,13 +632,12 @@ pub(super) fn draw_proc_detail_drawer(
                 Span::raw(")"),
             ]);
         }
-        line(frame, spans, inner.x, y, inner.width, inner);
+        line(frame, spans, left.x, y, left.width, left);
         y += 1;
     }
 
     // 8. Network connections (TCP/UDP via GetExtendedTcpTable/UdpTable, zero handles)
-    let footer_y = inner.bottom().saturating_sub(1);
-    if y < footer_y {
+    if y < left.bottom() {
         let mut spans = vec![row_label("Network", lbl_w)];
         match &ui.conns {
             DetailConns::Loading => {
@@ -615,16 +687,17 @@ pub(super) fn draw_proc_detail_drawer(
                 spans.push(text(truncate_cells(&parts.join(" · "), val_max)));
             }
         }
-        line(frame, spans, inner.x, y, inner.width, inner);
+        line(frame, spans, left.x, y, left.width, left);
         y += 1;
 
         if let DetailConns::Ready(Ok(list)) = &ui.conns
             && !list.is_empty()
         {
-            // Leave at least 2 rows for mini-graphs when terminal height allows.
-            let max_rows = footer_y
+            let reserve = if stacked_graphs { 2 } else { 0 };
+            let max_rows = left
+                .bottom()
                 .saturating_sub(y)
-                .saturating_sub(2)
+                .saturating_sub(reserve)
                 .min(conn_detail_rows) as usize;
             let show = if list.len() > max_rows && max_rows > 1 {
                 max_rows - 1
@@ -633,7 +706,7 @@ pub(super) fn draw_proc_detail_drawer(
             };
             let indent = " ".repeat(prefix_w);
             for conn in list.iter().take(show) {
-                if y >= footer_y {
+                if y >= left.bottom() {
                     break;
                 }
                 let local = ProcConn::fmt_addr(conn.local_addr, conn.local_port);
@@ -652,10 +725,10 @@ pub(super) fn draw_proc_detail_drawer(
                     Span::raw(indent.clone()),
                     label_raw(truncate_cells(&desc, val_max)),
                 ];
-                line(frame, spans, inner.x, y, inner.width, inner);
+                line(frame, spans, left.x, y, left.width, left);
                 y += 1;
             }
-            if list.len() > show && max_rows > 0 && y < footer_y {
+            if list.len() > show && max_rows > 0 && y < left.bottom() {
                 let rem = list.len() - show;
                 let spans = vec![
                     Span::raw(indent),
@@ -664,16 +737,48 @@ pub(super) fn draw_proc_detail_drawer(
                         Style::new().fg(th().neutral),
                     ),
                 ];
-                line(frame, spans, inner.x, y, inner.width, inner);
+                line(frame, spans, left.x, y, left.width, left);
                 y += 1;
             }
         }
     }
 
-    // 9. Mini-graphs (CPU % and RAM)
-    if y + 1 < footer_y {
+    // 9. Live graphs: side-by-side right column (tall!) when wide enough, else stacked bottom row.
+    let cpu_slice = ui.cpu_hist.as_slices().0;
+    let cpu_max = cpu_slice
+        .iter()
+        .copied()
+        .fold(10.0_f64, f64::max)
+        .min(100.0);
+    let mem_slice = ui.mem_hist.as_slices().0;
+    let mem_max = mem_slice.iter().copied().fold(1.0_f64, f64::max) * 1.15;
+
+    if let Some(right) = right_graphs {
+        let top_h = right.height / 2;
+        let bot_h = right.height.saturating_sub(top_h);
+        let cpu_area = Rect::new(right.x, right.y, right.width, top_h);
+        let ram_area = Rect::new(right.x, right.y + top_h, right.width, bot_h);
+        draw_right_graph(
+            frame,
+            cpu_area,
+            "CPU %",
+            &format!("{}%", num(ui.snap.cpu, 1)),
+            cpu_slice,
+            cpu_max,
+            GraphColor::Value,
+        );
+        draw_right_graph(
+            frame,
+            ram_area,
+            "RAM",
+            &bytes(ui.snap.mem),
+            mem_slice,
+            mem_max,
+            GraphColor::Fixed(th().ram_in_use),
+        );
+    } else if y + 1 < footer_y {
         let graph_h = (footer_y.saturating_sub(y)).min(2);
-        let graph_area = Rect::new(inner.x + 1, y, inner.width.saturating_sub(2), graph_h);
+        let graph_area = Rect::new(left.x + 1, y, left.width.saturating_sub(2), graph_h);
         let [cpu_col, _, ram_col] = Layout::horizontal([
             Constraint::Percentage(48),
             Constraint::Length(2),
@@ -706,12 +811,6 @@ pub(super) fn draw_proc_detail_drawer(
             frame.render_widget(Graph::new(&norm, color), g_rect);
         };
 
-        let cpu_slice = ui.cpu_hist.as_slices().0;
-        let cpu_max = cpu_slice
-            .iter()
-            .copied()
-            .fold(10.0_f64, f64::max)
-            .min(100.0);
         draw_mini(
             frame,
             cpu_col,
@@ -720,9 +819,6 @@ pub(super) fn draw_proc_detail_drawer(
             cpu_max,
             GraphColor::Value,
         );
-
-        let mem_slice = ui.mem_hist.as_slices().0;
-        let mem_max = mem_slice.iter().copied().fold(1.0_f64, f64::max) * 1.15;
         draw_mini(
             frame,
             ram_col,

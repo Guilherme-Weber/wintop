@@ -3,6 +3,8 @@
 //! Renders both time-series graphs (`Graph`) and precision bars (`Meter`, `VerticalBar`,
 //! `Segmented`) as a synchronized frame overlay on top of `ratatui`:
 //! - Continuous 32-stop gradients (zero visible color banding);
+//! - Analytic sub-pixel and slope anti-aliasing (3 alpha-blended coverage levels toward the active
+//!   background) for smooth, alias-free curves without a harsh bright outline;
 //! - `under` series (CPU kernel time, real FPS under frame generation) colored as a darker shade
 //!   of the exact graph color at that height/column;
 //! - Band height floored to `floor(rect.height * cell.height / 6)` so pixels never spill onto
@@ -30,15 +32,19 @@ const MAX_H_PX: usize = 2048;
 const GRAD_STOPS: usize = 32;
 
 /// Register banks for gradient mode (`Height` / `Value`):
-/// - `1..=32`: softened fill gradient;
-/// - `33..=64`: matching `darker(...)` gradient for `under` (CPU kernel time);
-/// - `65..=96`: bright 2px top-edge contour gradient;
-/// - `97`: 1px baseline / empty track.
+/// - `1..=32`: full gradient fill (100% coverage);
+/// - `33..=64`: matching `darker(...)` gradient for `under` (CPU kernel time / real FPS);
+/// - `65..=96`: 25% coverage anti-aliasing blended toward active background;
+/// - `97..=128`: 50% coverage anti-aliasing blended toward active background;
+/// - `129..=160`: 75% coverage anti-aliasing blended toward active background;
+/// - `161`: 1px baseline / empty track.
 const FILL_BASE: usize = 1;
 const DARK_BASE: usize = FILL_BASE + GRAD_STOPS; // 33
-const EDGE_BASE: usize = DARK_BASE + GRAD_STOPS; // 65
-const EXTRA_REG: usize = EDGE_BASE + GRAD_STOPS; // 97
-const NUM_REGS: usize = EXTRA_REG + 1; // 98 (indices 1..=97)
+const AA25_BASE: usize = DARK_BASE + GRAD_STOPS; // 65
+const AA50_BASE: usize = AA25_BASE + GRAD_STOPS; // 97
+const AA75_BASE: usize = AA50_BASE + GRAD_STOPS; // 129
+const EXTRA_REG: usize = AA75_BASE + GRAD_STOPS; // 161
+const NUM_REGS: usize = EXTRA_REG + 1; // 162 (indices 1..=161)
 
 /// Captured descriptor of one `Graph` widget.
 #[derive(Clone, Debug)]
@@ -227,12 +233,12 @@ fn rgb_u8(c: Color) -> (u8, u8, u8) {
     }
 }
 
-/// Blends `c` slightly toward the active theme background (22%) so area fills look translucent
-/// while the bright 2px top contour stands out crisply on both dark and light themes.
-fn fill_shade(c: Color, bg: (u8, u8, u8)) -> (u8, u8, u8) {
-    let (r, g, b) = rgb_u8(c);
-    let mix = |fg: u8, bgc: u8| ((u16::from(fg) * 78 + u16::from(bgc) * 22) / 100) as u8;
-    (mix(r, bg.0), mix(g, bg.1), mix(b, bg.2))
+/// Linearly blends foreground `fg` with active theme background `bg` (`fg_pct` in 0..=100) for
+/// smooth sub-pixel and slope anti-aliasing on both dark and light themes.
+fn blend_bg(fg: (u8, u8, u8), bg: (u8, u8, u8), fg_pct: u16) -> (u8, u8, u8) {
+    let bg_pct = 100 - fg_pct;
+    let mix = |a: u8, b: u8| ((u16::from(a) * fg_pct + u16::from(b) * bg_pct + 50) / 100) as u8;
+    (mix(fg.0, bg.0), mix(fg.1, bg.1), mix(fg.2, bg.2))
 }
 
 fn active_bg_rgb() -> (u8, u8, u8) {
@@ -243,10 +249,12 @@ fn active_bg_rgb() -> (u8, u8, u8) {
 pub struct Encoder {
     out: Vec<u8>,
     band_buf: Vec<u8>,
-    y_top: Vec<i32>,
+    y_a: Vec<f64>,
+    y_b: Vec<f64>,
     y_under: Vec<i32>,
     col_val: Vec<f64>,
     col_active: Vec<bool>,
+    col_zero: Vec<bool>,
     masks: Vec<Vec<u8>>,
 }
 
@@ -255,10 +263,12 @@ impl Default for Encoder {
         Self {
             out: Vec::new(),
             band_buf: Vec::new(),
-            y_top: Vec::new(),
+            y_a: Vec::new(),
+            y_b: Vec::new(),
             y_under: Vec::new(),
             col_val: Vec::new(),
             col_active: Vec::new(),
+            col_zero: Vec::new(),
             masks: vec![Vec::new(); NUM_REGS],
         }
     }
@@ -354,36 +364,45 @@ impl Encoder {
         let slots = usize::from(plot.rect.width) * 2;
         let n = plot.samples.len().min(slots);
 
-        self.y_top.clear();
-        self.y_top.resize(w_px, -1);
+        self.y_a.clear();
+        self.y_a.resize(w_px, 0.0);
+        self.y_b.clear();
+        self.y_b.resize(w_px, 0.0);
         self.y_under.clear();
         self.y_under.resize(w_px, -1);
         self.col_val.clear();
         self.col_val.resize(w_px, 0.0);
         self.col_active.clear();
         self.col_active.resize(w_px, false);
+        self.col_zero.clear();
+        self.col_zero.resize(w_px, true);
 
         if n > 0 && slots > 0 {
             let start_slot = slots - n;
             let x_start = (start_slot * w_px) / slots;
             let active_w = w_px.saturating_sub(x_start);
+            let h_f = h_px as f64;
             let h_max = (h_px.saturating_sub(1)) as f64;
+            let tail = &plot.samples[plot.samples.len() - n..];
             let under_slice = plot.under.as_deref();
 
             for dx in 0..active_w {
                 let x = x_start + dx;
-                let v = sample_at(&plot.samples[plot.samples.len() - n..], dx, active_w);
+                let (v_l, v_r) = sample_col_edges(tail, dx, active_w);
+                let v = 0.5 * (v_l + v_r);
                 self.col_active[x] = true;
                 self.col_val[x] = v;
-                let clamped = v.clamp(0.0, 1.0);
-                if clamped > 0.0 {
-                    let h = (clamped * h_max).round() as i32;
-                    let h = h.clamp(1, h_px as i32 - 1);
-                    self.y_top[x] = if plot.invert {
-                        h
+                let cl_l = v_l.clamp(0.0, 1.0);
+                let cl_r = v_r.clamp(0.0, 1.0);
+                if cl_l > 0.0 || cl_r > 0.0 {
+                    self.col_zero[x] = false;
+                    let (y_l, y_r) = if plot.invert {
+                        (cl_l * h_f, cl_r * h_f)
                     } else {
-                        (h_px as i32 - 1) - h
+                        ((1.0 - cl_l) * h_f, (1.0 - cl_r) * h_f)
                     };
+                    self.y_a[x] = y_l.min(y_r);
+                    self.y_b[x] = y_l.max(y_r);
                 }
                 if let Some(u_all) = under_slice {
                     let u_n = u_all.len().min(n);
@@ -392,7 +411,7 @@ impl Encoder {
                         let u_start_dx = ((n - u_n) * active_w) / n;
                         if dx >= u_start_dx {
                             let u = sample_at(u_tail, dx - u_start_dx, active_w - u_start_dx)
-                                .clamp(0.0, clamped);
+                                .clamp(0.0, v.clamp(0.0, 1.0));
                             if u > 0.0 {
                                 let uh = (u * h_max).round() as i32;
                                 let uh = uh.clamp(1, h_px as i32 - 1);
@@ -419,44 +438,51 @@ impl Encoder {
                 for k in 0..GRAD_STOPS {
                     let t = k as f64 / (GRAD_STOPS - 1) as f64;
                     let c = gradient(t);
-                    palette[FILL_BASE + k] = fill_shade(c, bg);
+                    let rgb = rgb_u8(c);
+                    palette[FILL_BASE + k] = rgb;
                     palette[DARK_BASE + k] = rgb_u8(darker(c));
-                    palette[EDGE_BASE + k] = rgb_u8(c);
+                    palette[AA25_BASE + k] = blend_bg(rgb, bg, 25);
+                    palette[AA50_BASE + k] = blend_bg(rgb, bg, 50);
+                    palette[AA75_BASE + k] = blend_bg(rgb, bg, 75);
                 }
                 baseline_reg = EXTRA_REG;
                 max_reg = EXTRA_REG;
             }
             GraphColor::Fixed(c) => {
-                palette[1] = fill_shade(c, bg);
+                let rgb = rgb_u8(c);
+                palette[1] = rgb;
                 palette[4] = rgb_u8(darker(c));
-                palette[7] = rgb_u8(c);
-                baseline_reg = 10;
-                max_reg = 10;
+                palette[7] = blend_bg(rgb, bg, 25);
+                palette[10] = blend_bg(rgb, bg, 50);
+                palette[13] = blend_bg(rgb, bg, 75);
+                baseline_reg = 16;
+                max_reg = 16;
             }
             GraphColor::Threshold { base, alert, .. } => {
-                palette[1] = fill_shade(base, bg);
-                palette[2] = fill_shade(alert, bg);
-                palette[4] = rgb_u8(darker(base));
-                palette[5] = rgb_u8(darker(alert));
-                palette[7] = rgb_u8(base);
-                palette[8] = rgb_u8(alert);
-                baseline_reg = 10;
-                max_reg = 10;
+                for (slot, c) in [(0usize, base), (1, alert)] {
+                    let rgb = rgb_u8(c);
+                    palette[1 + slot] = rgb;
+                    palette[4 + slot] = rgb_u8(darker(c));
+                    palette[7 + slot] = blend_bg(rgb, bg, 25);
+                    palette[10 + slot] = blend_bg(rgb, bg, 50);
+                    palette[13 + slot] = blend_bg(rgb, bg, 75);
+                }
+                baseline_reg = 16;
+                max_reg = 16;
             }
             GraphColor::Bands {
                 base, over, low, ..
             } => {
-                palette[1] = fill_shade(base, bg);
-                palette[2] = fill_shade(over, bg);
-                palette[3] = fill_shade(low, bg);
-                palette[4] = rgb_u8(darker(base));
-                palette[5] = rgb_u8(darker(over));
-                palette[6] = rgb_u8(darker(low));
-                palette[7] = rgb_u8(base);
-                palette[8] = rgb_u8(over);
-                palette[9] = rgb_u8(low);
-                baseline_reg = 10;
-                max_reg = 10;
+                for (slot, c) in [(0usize, base), (1, over), (2, low)] {
+                    let rgb = rgb_u8(c);
+                    palette[1 + slot] = rgb;
+                    palette[4 + slot] = rgb_u8(darker(c));
+                    palette[7 + slot] = blend_bg(rgb, bg, 25);
+                    palette[10 + slot] = blend_bg(rgb, bg, 50);
+                    palette[13 + slot] = blend_bg(rgb, bg, 75);
+                }
+                baseline_reg = 16;
+                max_reg = 16;
             }
         }
         if let Some(bc) = plot.baseline {
@@ -479,7 +505,9 @@ impl Encoder {
                 if !self.col_active[x] {
                     continue;
                 }
-                let yt = self.y_top[x];
+                let is_zero = self.col_zero[x];
+                let ya = self.y_a[x];
+                let yb = self.y_b[x];
                 let yu = self.y_under[x];
                 let val = self.col_val[x];
 
@@ -491,7 +519,7 @@ impl Encoder {
                     let yi = y as i32;
                     let bit = 1u8 << dy;
 
-                    if yt < 0 {
+                    if is_zero {
                         if has_baseline && yi == base_y {
                             self.masks[baseline_reg][x] |= bit;
                             any[baseline_reg] = true;
@@ -499,19 +527,28 @@ impl Encoder {
                         continue;
                     }
 
-                    let filled = if plot.invert { yi <= yt } else { yi >= yt };
-                    if !filled {
+                    let cov = pixel_coverage(yi, ya, yb, plot.invert);
+                    if cov < 0.125 {
+                        if has_baseline && yi == base_y {
+                            self.masks[baseline_reg][x] |= bit;
+                            any[baseline_reg] = true;
+                        }
                         continue;
                     }
 
-                    let is_edge = (yi - yt).abs() <= 1;
-                    let is_under = yu >= 0 && if plot.invert { yi <= yu } else { yi >= yu };
-                    let reg = if is_edge {
-                        edge_register(plot.color, val, yi, h_px, plot.invert)
-                    } else if is_under {
-                        under_register(plot.color, val, yi, h_px, plot.invert)
+                    let reg = if cov >= 0.875 {
+                        let is_under = yu >= 0 && if plot.invert { yi <= yu } else { yi >= yu };
+                        if is_under {
+                            under_register(plot.color, val, yi, h_px, plot.invert)
+                        } else {
+                            fill_register(plot.color, val, yi, h_px, plot.invert)
+                        }
+                    } else if cov >= 0.625 {
+                        aa_register(plot.color, val, yi, h_px, plot.invert, 2)
+                    } else if cov >= 0.375 {
+                        aa_register(plot.color, val, yi, h_px, plot.invert, 1)
                     } else {
-                        fill_register(plot.color, val, yi, h_px, plot.invert)
+                        aa_register(plot.color, val, yi, h_px, plot.invert, 0)
                     };
                     self.masks[reg][x] |= bit;
                     any[reg] = true;
@@ -796,6 +833,66 @@ fn span_band_mask(y0: usize, h_px: usize, y_min: usize, y_max: usize) -> u8 {
     bits
 }
 
+/// Evaluates the curve at the left and right horizontal boundaries of pixel column `dx`
+/// (`dx`..`dx + 1` out of `active_w`) for analytic slope anti-aliasing.
+fn sample_col_edges(samples: &[f64], dx: usize, active_w: usize) -> (f64, f64) {
+    let n = samples.len();
+    if n == 0 {
+        return (0.0, 0.0);
+    }
+    if n == 1 || active_w <= 1 {
+        let v = samples[n - 1];
+        return (v, v);
+    }
+    if n <= active_w {
+        let eval = |edge: usize| -> f64 {
+            let pos = (edge as f64) * ((n - 1) as f64) / (active_w as f64);
+            let i0 = (pos.floor() as usize).min(n - 1);
+            let i1 = (i0 + 1).min(n - 1);
+            let f = pos - (i0 as f64);
+            samples[i0] * (1.0 - f) + samples[i1] * f
+        };
+        (eval(dx), eval(dx + 1))
+    } else {
+        let vc = sample_at(samples, dx, active_w);
+        let vl = if dx > 0 {
+            0.5 * (sample_at(samples, dx - 1, active_w) + vc)
+        } else {
+            vc
+        };
+        let vr = if dx + 1 < active_w {
+            0.5 * (vc + sample_at(samples, dx + 1, active_w))
+        } else {
+            vc
+        };
+        (vl, vr)
+    }
+}
+
+/// Exact fraction of pixel row `[yi, yi + 1]` covered by the area graph across a 1px column where
+/// the curve transitions linearly between `y_a` (smaller y / higher on screen) and `y_b`.
+fn pixel_coverage(yi: i32, y_a: f64, y_b: f64, invert: bool) -> f64 {
+    let top = yi as f64;
+    let bot = top + 1.0;
+    // Area strictly below the line (y >= line(t)) inside [0, 1] x [top, bot].
+    let below = if bot <= y_a {
+        0.0
+    } else if top >= y_b {
+        1.0
+    } else {
+        let dy = y_b - y_a;
+        if dy < 1e-6 {
+            (bot - y_a).clamp(0.0, 1.0)
+        } else {
+            let t0 = ((top - y_a) / dy).clamp(0.0, 1.0);
+            let t1 = ((bot - y_a) / dy).clamp(0.0, 1.0);
+            let y_mid = y_a + 0.5 * dy * (t0 + t1);
+            (t0 + (bot - y_mid) * (t1 - t0)).clamp(0.0, 1.0)
+        }
+    };
+    if invert { 1.0 - below } else { below }
+}
+
 fn sample_at(samples: &[f64], dx: usize, active_w: usize) -> f64 {
     let n = samples.len();
     if n == 0 {
@@ -881,25 +978,37 @@ fn under_register(color: GraphColor, val: f64, yi: i32, h_px: usize, invert: boo
     }
 }
 
-fn edge_register(color: GraphColor, val: f64, yi: i32, h_px: usize, invert: bool) -> usize {
+/// Anti-aliasing register for coverage level `level` (`0` = 25%, `1` = 50%, `2` = 75%).
+fn aa_register(
+    color: GraphColor,
+    val: f64,
+    yi: i32,
+    h_px: usize,
+    invert: bool,
+    level: usize,
+) -> usize {
+    let grad_base = match level {
+        0 => AA25_BASE,
+        1 => AA50_BASE,
+        _ => AA75_BASE,
+    };
+    let fixed_base = match level {
+        0 => 7,
+        1 => 10,
+        _ => 13,
+    };
     match color {
-        GraphColor::Height => EDGE_BASE + grad_stop(height_frac(yi, h_px, invert)),
-        GraphColor::Value => EDGE_BASE + grad_stop(val),
-        GraphColor::Fixed(_) => 7,
-        GraphColor::Threshold { at, .. } => {
-            if val >= at {
-                8
-            } else {
-                7
-            }
-        }
+        GraphColor::Height => grad_base + grad_stop(height_frac(yi, h_px, invert)),
+        GraphColor::Value => grad_base + grad_stop(val),
+        GraphColor::Fixed(_) => fixed_base,
+        GraphColor::Threshold { at, .. } => fixed_base + usize::from(val >= at),
         GraphColor::Bands { low_at, .. } => {
             if val > 1.0 {
-                8
+                fixed_base + 1
             } else if val < low_at {
-                9
+                fixed_base + 2
             } else {
-                7
+                fixed_base
             }
         }
     }
@@ -958,8 +1067,8 @@ mod tests {
     fn smooth_gradient_uses_multiple_stops_and_matching_darker_under() {
         let plot = SixelPlot {
             rect: Rect::new(2, 2, 20, 4),
-            samples: vec![0.0, 0.25, 0.5, 0.85, 0.95, 1.0],
-            under: Some(vec![0.0, 0.1, 0.3, 0.6, 0.8, 0.9]),
+            samples: vec![0.0, 0.0, 0.25, 0.5, 0.85, 0.95, 1.0],
+            under: Some(vec![0.0, 0.0, 0.1, 0.3, 0.6, 0.8, 0.9]),
             color: GraphColor::Height,
             invert: false,
             baseline: Some(Color::Rgb(42, 44, 54)),
@@ -970,18 +1079,41 @@ mod tests {
         assert!(text.starts_with("\x1bP0;1;0q\"1;1;200;78"));
         assert!(text.ends_with("\x1b\\"));
         // Multiple distinct darker stops (33..=64) emitted as under climbs from 0.1 to 0.9.
-        let dark_defs = (DARK_BASE..EDGE_BASE)
+        let dark_defs = (DARK_BASE..AA25_BASE)
             .filter(|r| text.contains(&format!("#{r};2;")))
             .count();
         assert!(
             dark_defs >= 8,
             "expected smooth darker gradient, got {dark_defs}"
         );
+        // Sloped curve uses anti-aliased transition registers (65..=160) with no bright halo.
+        let aa_defs = (AA25_BASE..EXTRA_REG)
+            .filter(|r| text.contains(&format!("#{r};2;")))
+            .count();
+        assert!(
+            aa_defs >= 4,
+            "expected anti-aliased edge stops, got {aa_defs}"
+        );
         assert!(
             text.contains(&format!("#{EXTRA_REG};2;")),
             "baseline emitted"
         );
         assert_eq!(text.matches('-').count(), 12);
+    }
+
+    #[test]
+    fn pixel_coverage_is_exact_for_flat_sloped_and_inverted_edges() {
+        // Flat edge halfway through row 10: 50% covered below, 50% covered inverted.
+        assert!((pixel_coverage(10, 10.5, 10.5, false) - 0.5).abs() < 1e-6);
+        assert!((pixel_coverage(10, 10.5, 10.5, true) - 0.5).abs() < 1e-6);
+        // Linear slope across 2 pixel rows [10.0, 12.0]: row 10 gets 0.25, row 11 gets 0.75.
+        assert!((pixel_coverage(10, 10.0, 12.0, false) - 0.25).abs() < 1e-6);
+        assert!((pixel_coverage(11, 10.0, 12.0, false) - 0.75).abs() < 1e-6);
+        assert_eq!(pixel_coverage(9, 10.0, 12.0, false), 0.0);
+        assert_eq!(pixel_coverage(12, 10.0, 12.0, false), 1.0);
+        // Inverted complements non-inverted coverage identically.
+        assert!((pixel_coverage(10, 10.0, 12.0, true) - 0.75).abs() < 1e-6);
+        assert!((pixel_coverage(11, 10.0, 12.0, true) - 0.25).abs() < 1e-6);
     }
 
     #[test]

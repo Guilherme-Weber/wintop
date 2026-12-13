@@ -62,10 +62,10 @@ impl SortCol for ProcSort {
 
 fn proc_cols(show_user: bool, show_disk: bool, show_conns: bool, show_path: bool) -> [Col; 13] {
     [
-        col_center("PID", 7, 0),
+        col("PID", 7, true, 0),
         flex("Name", 16),
         if show_user {
-            col_center("User", 12, 5)
+            col_center("User", 16, 5)
         } else {
             col("", 0, false, 0)
         },
@@ -199,7 +199,7 @@ pub(in crate::ui) fn tree(list: &[Proc], sort: ProcSort, reverse: bool) -> Vec<(
 pub(super) fn draw_processes(frame: &mut Frame<'_>, area: Rect, st: &mut State) {
     let (table_area, detail_area) = match &st.proc_detail {
         Some(ui) if area.height >= 10 => {
-            let dh = proc_detail::drawer_height(ui, area.height);
+            let dh = proc_detail::drawer_height(ui, area.width, area.height);
             let [top, bot] =
                 Layout::vertical([Constraint::Min(4), Constraint::Length(dh)]).areas(area);
             (top, Some(bot))
