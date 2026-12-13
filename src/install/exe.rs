@@ -175,6 +175,33 @@ fn remove_stale_old_installed() {
             let _ = std::fs::remove_file(&p);
         }
     }
+    remove_stale_old_dir(&dir.join(crate::terminal::TERMINAL_DIR));
+}
+
+/// Removes best-effort `*.old` leftover files inside a non-link directory tree.
+fn remove_stale_old_dir(dir: &Path) {
+    if is_link(dir) {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for e in entries.flatten() {
+        let p = e.path();
+        if is_link(&p) {
+            continue;
+        }
+        if p.is_dir() {
+            remove_stale_old_dir(&p);
+        } else if e
+            .file_name()
+            .to_string_lossy()
+            .to_ascii_lowercase()
+            .ends_with(".old")
+        {
+            let _ = std::fs::remove_file(&p);
+        }
+    }
 }
 
 /// De onde esta cópia roda.
@@ -254,6 +281,7 @@ pub(super) fn apply_portable(
     dir: &Path,
     exe_bytes: &[u8],
     modules: &[(String, Vec<u8>)],
+    terminal: &[(String, Vec<u8>)],
 ) -> Result<PendingRestart, String> {
     let d = crate::userfile::UserDir::open_exe_dir(dir)?;
     if !modules.is_empty() {
@@ -263,6 +291,9 @@ pub(super) fn apply_portable(
         for (f, data) in modules {
             m.write_bytes(f, data)?;
         }
+    }
+    if !terminal.is_empty() {
+        write_portable_terminal(&d, &dir.join("wintop.exe"), terminal)?;
     }
     d.write_bytes("wintop.exe.new", exe_bytes)?;
     swap_exe(
@@ -287,19 +318,20 @@ pub(super) fn apply_portable(
     })
 }
 
-/// Aplica `exe_bytes` e `modules` na cópia em uso (instalada ou portátil).
+/// Aplica `exe_bytes`, `modules` e `terminal` na cópia em uso (instalada ou portátil).
 pub fn apply_update(
     mode: &Mode,
     exe_bytes: &[u8],
     modules: &[(String, Vec<u8>)],
+    terminal: &[(String, Vec<u8>)],
 ) -> Result<PendingRestart, String> {
     match mode {
         Mode::Installed => {
-            update_installed(exe_bytes, modules)?;
+            update_installed(exe_bytes, modules, terminal)?;
             let exe = install_dir()?.join("wintop.exe");
             Ok(PendingRestart { exe, _held: None })
         }
-        Mode::Portable(d) | Mode::Undecided(d) => apply_portable(d, exe_bytes, modules),
+        Mode::Portable(d) | Mode::Undecided(d) => apply_portable(d, exe_bytes, modules, terminal),
     }
 }
 
@@ -316,14 +348,39 @@ pub fn remove_stale_old(mode: &Mode) {
                 .map(|e| e.file_name().to_string_lossy().to_string())
                 .filter(|n| is_old_exe(n))
                 .collect();
-            if old.is_empty() {
-                return;
-            }
-            if let Ok(dir) = crate::userfile::UserDir::open_exe_dir(d) {
+            if !old.is_empty()
+                && let Ok(dir) = crate::userfile::UserDir::open_exe_dir(d)
+            {
                 for n in old {
                     let _ = dir.remove(&n);
                 }
             }
+            if let Ok(dir) = crate::userfile::UserDir::open_exe_dir(d)
+                && let Ok(Some(tdir)) = dir.sub(crate::terminal::TERMINAL_DIR, false)
+            {
+                remove_stale_old_user_dir(&tdir, &d.join(crate::terminal::TERMINAL_DIR));
+            }
+        }
+    }
+}
+
+/// Removes best-effort `*.old` leftover files inside a portable `terminal\` `UserDir`.
+fn remove_stale_old_user_dir(u: &crate::userfile::UserDir, path: &Path) {
+    let Ok(entries) = std::fs::read_dir(path) else {
+        return;
+    };
+    for e in entries.flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        let child = e.path();
+        if is_link(&child) {
+            continue;
+        }
+        if child.is_dir() {
+            if let Ok(Some(sub)) = u.sub(&name, false) {
+                remove_stale_old_user_dir(&sub, &child);
+            }
+        } else if name.to_ascii_lowercase().ends_with(".old") {
+            let _ = u.remove(&name);
         }
     }
 }
@@ -388,21 +445,40 @@ pub(super) fn write_protected_modules(
     Ok(())
 }
 
-/// Atualização automática da cópia instalada (o processo elevado roda dela): o exe e os módulos
-/// novos (já conferidos pela assinatura) são gravados protegidos na própria pasta e trocados no
-/// lugar; a tarefa e o atalho não mudam. A ACL da pasta é conferida antes e depois.
-fn update_installed(exe_bytes: &[u8], modules: &[(String, Vec<u8>)]) -> Result<(), String> {
+/// Atualização automática da cópia instalada (o processo elevado roda dela): o exe, os módulos e
+/// o terminal portátil novos (já conferidos pela assinatura) são gravados protegidos na própria
+/// pasta e trocados no lugar. Quando `terminal\` entra ou muda, a tarefa agendada também é
+/// atualizada (migração automática de instalações pré-1.8.0). A ACL da pasta é conferida antes e
+/// depois.
+fn update_installed(
+    exe_bytes: &[u8],
+    modules: &[(String, Vec<u8>)],
+    terminal: &[(String, Vec<u8>)],
+) -> Result<(), String> {
     let dir = install_dir()?;
     check_tree(&dir)?;
     let exe = dir.join("wintop.exe");
     let new = exe.with_extension("exe.new");
-    // Módulos antes do exe: um módulo novo com o exe antigo é inofensivo (mesmo formato), o
+    // Módulos e terminal antes do exe: um módulo/terminal novo com o exe antigo é inofensivo, o
     // contrário pode não ser.
     write_protected_modules(&dir.join("modules"), modules)?;
+    let tdir = dir.join(crate::terminal::TERMINAL_DIR);
+    if !terminal.is_empty() {
+        write_protected_terminal(&tdir, &exe, terminal)?;
+    }
     stage_protected_new(&new, exe_bytes)?;
     let _ = swap_in(&new, &exe)?;
     secure_owner_tree(&dir)?;
-    check_tree(&dir)
+    check_tree(&dir)?;
+    let term_exe = tdir.join(crate::terminal::TERMINAL_EXE);
+    if !terminal.is_empty()
+        && term_exe.is_file()
+        && let Some(user) = crate::win::user_sid()
+    {
+        let args = crate::terminal::task_arguments(&exe);
+        let _ = super::task::register_task(&term_exe, Some(&args), &user);
+    }
+    Ok(())
 }
 
 /// Há um wintop aberto a partir de `exe` (pelo `.old` ainda travado depois da troca).
@@ -463,4 +539,292 @@ pub(super) fn read_modules(from: &Path) -> Result<Vec<(String, Vec<u8>)>, String
         )
     })?;
     Ok(out)
+}
+
+/// Size ceiling per file read from `terminal\` (`resources.pri` is ~11.9 MB).
+pub(super) const MAX_TERMINAL_FILE_BYTES: u64 = 24 << 20;
+
+/// Checks that every allowlisted Windows Terminal file is present and executables start with `MZ`.
+pub fn validate_required_terminal(
+    files: &[(String, Vec<u8>)],
+    missing_msg: impl Fn(&str) -> String,
+) -> Result<(), String> {
+    for &rel in crate::terminal::WT_ZIP_ALLOWLIST {
+        let Some((_, data)) = files.iter().find(|(n, _)| n == rel) else {
+            return Err(missing_msg(rel));
+        };
+        if rel.ends_with(".exe") && !data.starts_with(b"MZ") {
+            return Err(format!("terminal/{rel} is not a valid executable"));
+        }
+    }
+    Ok(())
+}
+
+/// Resolves a forward-slash relative path inside `base` (`UserDir`), returning `(parent_dir, file_name)`.
+fn user_rel_parent(
+    base: &crate::userfile::UserDir,
+    rel: &str,
+    create: bool,
+) -> Result<Option<(crate::userfile::UserDir, String)>, String> {
+    let parts: Vec<&str> = rel.split('/').collect();
+    let Some((&file, dirs)) = parts.split_last() else {
+        return Err(format!("invalid relative path: {rel}"));
+    };
+    if dirs.is_empty() {
+        // Re-open via parent path only when nested; for top-level files callers use `base` directly.
+        return Ok(None);
+    }
+    let Some(mut cur) = base.sub(dirs[0], create)? else {
+        return Ok(None);
+    };
+    for &seg in &dirs[1..] {
+        let Some(next) = cur.sub(seg, create)? else {
+            return Ok(None);
+        };
+        cur = next;
+    }
+    Ok(Some((cur, file.to_string())))
+}
+
+/// Reads the allowlisted portable Windows Terminal files from `from` into memory via `UserDir`
+/// (no links/hardlinks, anchored against TOCTOU).
+pub(super) fn read_terminal(from: &Path) -> Result<Vec<(String, Vec<u8>)>, String> {
+    let src = crate::userfile::UserDir::open_exe_dir(from).map_err(|e| {
+        if from.exists() {
+            e
+        } else {
+            format!(
+                "{} not found: extract the whole zip next to wintop.exe",
+                from.join(crate::terminal::TERMINAL_EXE).display()
+            )
+        }
+    })?;
+    let mut out = Vec::new();
+    for &rel in crate::terminal::WT_ZIP_ALLOWLIST {
+        let bytes = if rel.contains('/') {
+            match user_rel_parent(&src, rel, false)? {
+                Some((sub, file)) => sub.read_bytes(&file, MAX_TERMINAL_FILE_BYTES)?,
+                None => None,
+            }
+        } else {
+            src.read_bytes(rel, MAX_TERMINAL_FILE_BYTES)?
+        };
+        if let Some(data) = bytes {
+            out.push((rel.to_string(), data));
+        }
+    }
+    if let Some(ver) = src.read_bytes(crate::terminal::VERSION_FILE, 128)? {
+        out.push((crate::terminal::VERSION_FILE.to_string(), ver));
+    }
+    validate_required_terminal(&out, |f| {
+        format!(
+            "{} not found: extract the whole zip next to wintop.exe",
+            from.join(f.replace('/', "\\")).display()
+        )
+    })?;
+    Ok(out)
+}
+
+/// Target Windows Terminal version carried by `files` (falling back to the compiled-in constant).
+fn terminal_payload_version(files: &[(String, Vec<u8>)]) -> String {
+    files
+        .iter()
+        .find(|(n, _)| n == crate::terminal::VERSION_FILE)
+        .and_then(|(_, b)| std::str::from_utf8(b).ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(crate::terminal::WT_VERSION)
+        .to_string()
+}
+
+/// Returns whether `tdir` already holds `want_ver` and every file of `WT_ZIP_ALLOWLIST`.
+fn terminal_up_to_date(tdir: &Path, want_ver: &str) -> bool {
+    let ver_path = tdir.join(crate::terminal::VERSION_FILE);
+    if is_link(&ver_path) {
+        return false;
+    }
+    let Ok(cur) = std::fs::read_to_string(&ver_path) else {
+        return false;
+    };
+    if cur.trim() != want_ver {
+        return false;
+    }
+    crate::terminal::WT_ZIP_ALLOWLIST.iter().all(|rel| {
+        let p = tdir.join(rel.replace('/', "\\"));
+        !is_link(&p) && p.is_file()
+    })
+}
+
+/// Writes `data` into `dst` with Administrators-only ACL, swapping safely even if `dst` is locked
+/// by a running `WindowsTerminal.exe` (rename `.old` -> move `.new` into place -> delete `.old`).
+fn write_protected_file_swapping(dst: &Path, data: &[u8]) -> Result<(), String> {
+    if is_link(dst) {
+        return Err(format!("{} is a link (refused)", dst.display()));
+    }
+    let name = dst
+        .file_name()
+        .ok_or_else(|| format!("{}: no file name", dst.display()))?
+        .to_string_lossy();
+    let parent = dst
+        .parent()
+        .ok_or_else(|| format!("{}: no parent folder", dst.display()))?;
+    let tmp = parent.join(format!("{name}.new"));
+    let old = parent.join(format!("{name}.old"));
+    stage_protected_new(&tmp, data)?;
+    if !dst.exists() {
+        let r = std::fs::rename(&tmp, dst).map_err(|e| format!("{}: {e}", dst.display()));
+        if r.is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+        return r;
+    }
+    let unique_old = || parent.join(format!("{name}.{}.{}.old", std::process::id(), stamp()));
+    swap_exe(
+        || {
+            if is_link(&old) {
+                return Err(format!("{} is a link (refused)", old.display()));
+            }
+            if !old.exists() || std::fs::remove_file(&old).is_ok() {
+                return Ok(());
+            }
+            let u = unique_old();
+            std::fs::rename(&old, &u).map_err(|e| format!("{}: {e}", old.display()))
+        },
+        || std::fs::rename(dst, &old).map_err(|e| format!("{}: {e}", dst.display())),
+        || std::fs::rename(&tmp, dst).map_err(|e| format!("{}: {e}", dst.display())),
+        || {
+            let _ = std::fs::rename(&old, dst);
+        },
+        || {
+            let _ = std::fs::remove_file(&tmp);
+        },
+        || {
+            let _ = std::fs::remove_file(&old);
+        },
+    )
+}
+
+/// Ensures non-link directory chain under `root` for a forward-slash relative file path.
+fn ensure_nonlink_parent(root: &Path, rel: &str) -> Result<PathBuf, String> {
+    let mut cur = root.to_path_buf();
+    let parts: Vec<&str> = rel.split('/').collect();
+    let Some((&file, dirs)) = parts.split_last() else {
+        return Err(format!("invalid path: {rel}"));
+    };
+    for &seg in dirs {
+        cur.push(seg);
+        if is_link(&cur) {
+            return Err(format!("{} is a link (refused)", cur.display()));
+        }
+        std::fs::create_dir_all(&cur).map_err(|e| format!("{}: {e}", cur.display()))?;
+    }
+    let dst = cur.join(file);
+    if is_link(&dst) {
+        return Err(format!("{} is a link (refused)", dst.display()));
+    }
+    Ok(dst)
+}
+
+/// Installs or updates the hardened portable Windows Terminal inside `<Program Files>\wintop\terminal`.
+///
+/// Always regenerates `settings\settings.json` from `crate::terminal::settings_json(exe)` (never
+/// copies untrusted settings from the user folder). Skips replacing binary DLLs when `VERSION`
+/// and all allowlisted files already match so in-place updates never collide with an open window.
+pub(super) fn write_protected_terminal(
+    tdir: &Path,
+    exe: &Path,
+    files: &[(String, Vec<u8>)],
+) -> Result<(), String> {
+    if is_link(tdir) {
+        return Err(format!("{} is a link (refused)", tdir.display()));
+    }
+    std::fs::create_dir_all(tdir).map_err(|e| format!("{}: {e}", tdir.display()))?;
+    let want_ver = terminal_payload_version(files);
+    if !files.is_empty() && !terminal_up_to_date(tdir, &want_ver) {
+        for (rel, data) in files {
+            if !crate::terminal::WT_ZIP_ALLOWLIST.contains(&rel.as_str()) {
+                continue;
+            }
+            let dst = ensure_nonlink_parent(tdir, rel)?;
+            write_protected_file_swapping(&dst, data)?;
+        }
+        write_protected_file_swapping(&tdir.join(crate::terminal::PORTABLE_MARKER), b"")?;
+        write_protected_file_swapping(
+            &tdir.join(crate::terminal::VERSION_FILE),
+            format!("{want_ver}\n").as_bytes(),
+        )?;
+    } else if !tdir.join(crate::terminal::PORTABLE_MARKER).exists() {
+        write_protected_file_swapping(&tdir.join(crate::terminal::PORTABLE_MARKER), b"")?;
+    }
+    let settings_dst = ensure_nonlink_parent(tdir, "settings/settings.json")?;
+    let settings = crate::terminal::settings_json(exe);
+    write_protected_file_swapping(&settings_dst, settings.as_bytes())
+}
+
+/// Writes or updates `terminal\` inside a portable `UserDir` (user folder, anti-symlink boundary).
+fn write_portable_terminal(
+    root: &crate::userfile::UserDir,
+    exe: &Path,
+    files: &[(String, Vec<u8>)],
+) -> Result<(), String> {
+    let tdir = root
+        .sub(crate::terminal::TERMINAL_DIR, true)?
+        .ok_or("terminal folder not created")?;
+    let want_ver = terminal_payload_version(files);
+    let tpath = root.file(crate::terminal::TERMINAL_DIR);
+    if !terminal_up_to_date(&tpath, &want_ver) {
+        for (rel, data) in files {
+            if !crate::terminal::WT_ZIP_ALLOWLIST.contains(&rel.as_str()) {
+                continue;
+            }
+            if rel.contains('/') {
+                let (sub, file) = user_rel_parent(&tdir, rel, true)?
+                    .ok_or_else(|| format!("terminal/{rel}: folder not created"))?;
+                write_user_file_swapping(&sub, &file, data)?;
+            } else {
+                write_user_file_swapping(&tdir, rel, data)?;
+            }
+        }
+        tdir.write_bytes(crate::terminal::PORTABLE_MARKER, b"")?;
+        tdir.write(crate::terminal::VERSION_FILE, &format!("{want_ver}\n"))?;
+    }
+    let settings_dir = tdir
+        .sub("settings", true)?
+        .ok_or("terminal/settings folder not created")?;
+    settings_dir.write("settings.json", &crate::terminal::settings_json(exe))
+}
+
+/// Writes `name` inside a `UserDir`, falling back to `.new` / `.old` swap if the file is locked
+/// by a running process (e.g. portable `WindowsTerminal.exe` upgrading itself).
+fn write_user_file_swapping(
+    dir: &crate::userfile::UserDir,
+    name: &str,
+    data: &[u8],
+) -> Result<(), String> {
+    if dir.write_bytes(name, data).is_ok() {
+        return Ok(());
+    }
+    let new = format!("{name}.new");
+    let old = format!("{name}.old");
+    dir.write_bytes(&new, data)?;
+    swap_exe(
+        || {
+            if dir.remove(&old).is_ok() {
+                return Ok(());
+            }
+            let u = format!("{name}.{}.{}.old", std::process::id(), stamp());
+            dir.rename(&old, &u).map(|_| ())
+        },
+        || dir.rename(name, &old).map(|_| ()),
+        || dir.rename(&new, name).map(|_| ()),
+        || {
+            let _ = dir.rename(&old, name);
+        },
+        || {
+            let _ = dir.remove(&new);
+        },
+        || {
+            let _ = dir.remove(&old);
+        },
+    )
 }

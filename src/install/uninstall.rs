@@ -9,20 +9,33 @@ use super::*;
 pub(super) const UNINSTALL_KEY: &str =
     r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\wintop";
 
+/// Total size of regular files in `dir` (recursively, skipping links).
+fn tree_bytes(dir: &Path) -> u64 {
+    let mut sum = 0u64;
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    for e in entries.flatten() {
+        let p = e.path();
+        if is_link(&p) {
+            continue;
+        }
+        if let Ok(m) = e.metadata() {
+            if m.is_file() {
+                sum = sum.saturating_add(m.len());
+            } else if m.is_dir() {
+                sum = sum.saturating_add(tree_bytes(&p));
+            }
+        }
+    }
+    sum
+}
+
 /// Registra o wintop em "Aplicativos instalados": desinstalar ali roda o `--uninstall` do exe
 /// instalado (o manifesto pede a elevação), com confirmação no console.
 pub(super) fn register_uninstall(dir: &Path, exe: &Path) -> Result<(), String> {
     let quoted = format!("\"{}\"", exe.display());
-    let size_kb = std::fs::read_dir(dir.join("modules"))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .chain(std::fs::read_dir(dir).into_iter().flatten().flatten())
-        .filter_map(|e| e.metadata().ok())
-        .filter(std::fs::Metadata::is_file)
-        .map(|m| m.len())
-        .sum::<u64>()
-        / 1024;
+    let size_kb = tree_bytes(dir) / 1024;
     let key = crate::win::RegKey::create_hklm(UNINSTALL_KEY)?;
     key.set_sz("DisplayName", "wintop")?;
     key.set_sz("DisplayVersion", env!("CARGO_PKG_VERSION"))?;
@@ -199,7 +212,18 @@ pub(super) fn remove_others(dir: &Path, me: &Path) -> Result<(), String> {
         } else {
             std::fs::remove_file(&p)
         };
-        r.map_err(|e| format!("{}: {e}", p.display()))?;
+        if let Err(e) = r {
+            // If `--uninstall` is running inside the installed portable Windows Terminal itself,
+            // its files stay locked until the window closes; `schedule_dir_removal` deletes them
+            // right after exit.
+            let is_term = p
+                .file_name()
+                .is_some_and(|n| n.eq_ignore_ascii_case(crate::terminal::TERMINAL_DIR));
+            if is_term && crate::terminal::portable_host().is_some() {
+                continue;
+            }
+            return Err(format!("{}: {e}", p.display()));
+        }
     }
     Ok(())
 }
