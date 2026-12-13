@@ -14,6 +14,13 @@ Todas as mudanças relevantes do projeto. Formato baseado em
   caminho DOS), ordenável, no fim da tabela, onde ocupa a largura que sobra; ligada por padrão
   (`proc_path_col`, também em `F2` Opções -> Processos) e a primeira a sair em tela estreita.
 
+### Alterado
+
+- Caixa de rede da **Visão geral**: o rótulo `scale` (escala) do gráfico saiu da linha própria
+  acima do gráfico e foi para o fim da linha de velocidade (`↑ ... max ...  ↓ ... max ...`); o
+  gráfico ganha essa linha e upload e download continuam com a mesma altura. Ele só volta a ter
+  linha própria quando não cabe na linha de velocidade.
+
 ### Corrigido
 
 - Aba **Processos** (elevado): a coluna `Nome` mostrava o caminho NT completo
