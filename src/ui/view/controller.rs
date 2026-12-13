@@ -204,30 +204,37 @@ impl State {
         effects
     }
 
-    /// Coletas novas do motor para o estado; devolve se a tela precisa de redesenho.
-    pub(in crate::ui) fn ingest(&mut self, engine: &Engine, seen: &mut Seen) -> bool {
+    /// Coletas novas do motor para o estado; devolve `(redesenhar, graficos_mudaram)`.
+    /// Atualizações só de texto de FPS (250 ms) pedem redesenho leve sem reenviar gráficos Sixel.
+    pub(in crate::ui) fn ingest(&mut self, engine: &Engine, seen: &mut Seen) -> (bool, bool) {
         let u = engine.updates(seen);
         // Pausada, a tela fica como está: as coletas continuam, mas não entram no estado.
         if self.paused {
-            return false;
+            return (false, false);
         }
         let overview = self.tab == Tab::Overview;
         let mut dirty = false;
+        let mut graphs_dirty = false;
         if let Some(f) = u.fast {
             self.push_fast(f);
             dirty = true;
+            graphs_dirty = true;
         }
         if let Some(s) = u.slow {
             self.push_slow(s);
             // Na aba Geral (temperaturas, PCIe) espera o tick; nas outras é o dado da aba.
-            dirty |= !overview;
+            if !overview {
+                dirty = true;
+                graphs_dirty = true;
+            }
         }
         if let Some(s) = u.fps {
             self.push_fps(s);
-            // O número de FPS muda a cada 250 ms, mas só aparece na aba Geral (se visível).
+            // O número de FPS muda a cada 250 ms, mas só aparece na aba Geral (se visível);
+            // os gráficos só avançam no tick rápido (`push_fast`), então `graphs_dirty` fica falso.
             dirty |= overview && !self.hide_game();
         }
-        dirty
+        (dirty, graphs_dirty)
     }
 
     fn derive_effects(

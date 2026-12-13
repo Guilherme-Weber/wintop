@@ -2,15 +2,18 @@
 //!
 //! Renders both time-series graphs (`Graph`) and precision bars (`Meter`, `VerticalBar`,
 //! `Segmented`) as a synchronized frame overlay on top of `ratatui`:
-//! - Continuous 32-stop gradients (zero visible color banding);
+//! - 48-stop smooth gradients combined with deterministic 4×4 Bayer ordered dithering (768
+//!   perceptual levels, eliminating visible color banding without frame-to-frame shimmer);
 //! - Analytic sub-pixel and slope anti-aliasing (3 alpha-blended coverage levels toward the active
 //!   background) for smooth, alias-free curves without a harsh bright outline;
+//! - Opaque background fill via register `#0` (`active_bg_rgb()`), replacing previous Sixel pixels
+//!   atomically in place with zero flash-to-black space erasing;
 //! - `under` series (CPU kernel time, real FPS under frame generation) colored as a darker shade
 //!   of the exact graph color at that height/column;
 //! - Band height floored to `floor(rect.height * cell.height / 6)` so pixels never spill onto
 //!   adjacent text rows;
 //! - Emits only palette registers actually used in each widget, inside `BeginSynchronizedUpdate` /
-//!   `EndSynchronizedUpdate`, with transparent background (`P2 = 1`) over space-erased cells.
+//!   `EndSynchronizedUpdate`.
 //!
 //! Zero external crates, 100% safe Rust, zero allocations on non-Sixel paths.
 
@@ -29,22 +32,28 @@ const MAX_W_PX: usize = 4096;
 const MAX_H_PX: usize = 2048;
 
 /// Number of smooth gradient stops for `Height`/`Value` graphs and gradient bars.
-const GRAD_STOPS: usize = 32;
+/// Combined with 4×4 ordered Bayer dithering this yields 48 × 16 = 768 perceptual levels while
+/// staying within the classic 256-register Sixel limit (`NUM_REGS = 242`).
+const GRAD_STOPS: usize = 48;
+
+/// Deterministic 4×4 Bayer ordered-dither threshold matrix (`0..16`, divided by 16).
+const BAYER4: [[u8; 4]; 4] = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]];
 
 /// Register banks for gradient mode (`Height` / `Value`):
-/// - `1..=32`: full gradient fill (100% coverage);
-/// - `33..=64`: matching `darker(...)` gradient for `under` (CPU kernel time / real FPS);
-/// - `65..=96`: 25% coverage anti-aliasing blended toward active background;
-/// - `97..=128`: 50% coverage anti-aliasing blended toward active background;
-/// - `129..=160`: 75% coverage anti-aliasing blended toward active background;
-/// - `161`: 1px baseline / empty track.
+/// - `0`: active theme background (explicit opaque fill so redraws never flash black);
+/// - `1..=48`: full gradient fill (100% coverage);
+/// - `49..=96`: matching `darker(...)` gradient for `under` (CPU kernel time / real FPS);
+/// - `97..=144`: 25% coverage anti-aliasing blended toward active background;
+/// - `145..=192`: 50% coverage anti-aliasing blended toward active background;
+/// - `193..=240`: 75% coverage anti-aliasing blended toward active background;
+/// - `241`: 1px baseline / empty track.
 const FILL_BASE: usize = 1;
-const DARK_BASE: usize = FILL_BASE + GRAD_STOPS; // 33
-const AA25_BASE: usize = DARK_BASE + GRAD_STOPS; // 65
-const AA50_BASE: usize = AA25_BASE + GRAD_STOPS; // 97
-const AA75_BASE: usize = AA50_BASE + GRAD_STOPS; // 129
-const EXTRA_REG: usize = AA75_BASE + GRAD_STOPS; // 161
-const NUM_REGS: usize = EXTRA_REG + 1; // 162 (indices 1..=161)
+const DARK_BASE: usize = FILL_BASE + GRAD_STOPS; // 49
+const AA25_BASE: usize = DARK_BASE + GRAD_STOPS; // 97
+const AA50_BASE: usize = AA25_BASE + GRAD_STOPS; // 145
+const AA75_BASE: usize = AA50_BASE + GRAD_STOPS; // 193
+const EXTRA_REG: usize = AA75_BASE + GRAD_STOPS; // 241
+const NUM_REGS: usize = EXTRA_REG + 1; // 242 (indices 0..=241)
 
 /// Captured descriptor of one `Graph` widget.
 #[derive(Clone, Debug)]
@@ -255,6 +264,7 @@ pub struct Encoder {
     col_val: Vec<f64>,
     col_active: Vec<bool>,
     col_zero: Vec<bool>,
+    painted: Vec<u8>,
     masks: Vec<Vec<u8>>,
 }
 
@@ -269,19 +279,34 @@ impl Default for Encoder {
             col_val: Vec::new(),
             col_active: Vec::new(),
             col_zero: Vec::new(),
+            painted: Vec::new(),
             masks: vec![Vec::new(); NUM_REGS],
         }
     }
 }
 
 impl Encoder {
-    /// Emits erase-spaces + Sixel graphics for all `items` into a single buffer and flushes
-    /// stdout. Layout transitions (resize, zoom, tab/modal switches) are cleared via
-    /// `terminal.clear()` before `terminal.draw`, so this never writes outside current item rects.
-    pub fn flush_frame(&mut self, items: &[SixelItem], cell: CellPx, term_height: u16) {
+    /// Emits Sixel graphics for all `items` into a single buffer and flushes stdout.
+    ///
+    /// Every widget paints its own opaque `#0` theme background pixel-for-pixel so updating an
+    /// existing graph never flashes black. Only tiny vacated strips (e.g. a 1-row bar shrinking
+    /// by 1–2 columns when a number gains a digit) are space-erased via `erase_strips`.
+    pub fn flush_frame(
+        &mut self,
+        items: &[SixelItem],
+        erase_strips: &[Rect],
+        cell: CellPx,
+        term_height: u16,
+    ) {
         self.out.clear();
-        // Reset SGR once before clearing cells with spaces so the terminal's true background shows.
-        self.out.extend_from_slice(b"\x1b[0m");
+        if !erase_strips.is_empty() {
+            self.out.extend_from_slice(b"\x1b[0m");
+            for &r in erase_strips {
+                if r.bottom() < term_height {
+                    emit_erase_rect(&mut self.out, r);
+                }
+            }
+        }
 
         for item in items {
             let rect = item.rect();
@@ -289,7 +314,6 @@ impl Encoder {
             if rect.bottom() >= term_height || rect.width == 0 || rect.height == 0 {
                 continue;
             }
-            emit_erase_rect(&mut self.out, rect);
             let _ = write!(self.out, "\x1b[{};{}H", rect.y + 1, rect.x + 1);
             match item {
                 SixelItem::Graph(plot) => self.encode_graph_into(plot, cell),
@@ -328,10 +352,12 @@ impl Encoder {
     }
 
     fn prepare_masks(&mut self, max_reg: usize, w_px: usize) {
-        for m in &mut self.masks[1..=max_reg] {
+        for m in &mut self.masks[0..=max_reg] {
             m.clear();
             m.resize(w_px, 0);
         }
+        self.painted.clear();
+        self.painted.resize(w_px, 0);
     }
 
     fn finish_sixel(
@@ -342,7 +368,7 @@ impl Encoder {
         used_global: &[bool],
     ) {
         let _ = write!(self.out, "\x1bP0;1;0q\"1;1;{w_px};{h_px}");
-        for (reg, (&used, &rgb)) in used_global.iter().zip(palette.iter()).enumerate().skip(1) {
+        for (reg, (&used, &rgb)) in used_global.iter().zip(palette.iter()).enumerate() {
             if used {
                 emit_palette_reg(&mut self.out, reg, rgb);
             }
@@ -430,6 +456,7 @@ impl Encoder {
         let bg = active_bg_rgb();
         let has_baseline = plot.baseline.is_some();
         let mut palette = [(0u8, 0u8, 0u8); NUM_REGS];
+        palette[0] = bg;
         let max_reg: usize;
         let baseline_reg: usize;
 
@@ -497,9 +524,10 @@ impl Encoder {
         for b in 0..bands {
             let y0 = b * 6;
             let mut any = [false; NUM_REGS];
-            for m in &mut self.masks[1..=max_reg] {
+            for m in &mut self.masks[0..=max_reg] {
                 m.fill(0);
             }
+            self.painted.fill(0);
 
             for x in 0..w_px {
                 if !self.col_active[x] {
@@ -522,6 +550,7 @@ impl Encoder {
                     if is_zero {
                         if has_baseline && yi == base_y {
                             self.masks[baseline_reg][x] |= bit;
+                            self.painted[x] |= bit;
                             any[baseline_reg] = true;
                         }
                         continue;
@@ -531,6 +560,7 @@ impl Encoder {
                     if cov < 0.125 {
                         if has_baseline && yi == base_y {
                             self.masks[baseline_reg][x] |= bit;
+                            self.painted[x] |= bit;
                             any[baseline_reg] = true;
                         }
                         continue;
@@ -539,24 +569,35 @@ impl Encoder {
                     let reg = if cov >= 0.875 {
                         let is_under = yu >= 0 && if plot.invert { yi <= yu } else { yi >= yu };
                         if is_under {
-                            under_register(plot.color, val, yi, h_px, plot.invert)
+                            under_register(plot.color, val, x, y, h_px, plot.invert)
                         } else {
-                            fill_register(plot.color, val, yi, h_px, plot.invert)
+                            fill_register(plot.color, val, x, y, h_px, plot.invert)
                         }
                     } else if cov >= 0.625 {
-                        aa_register(plot.color, val, yi, h_px, plot.invert, 2)
+                        aa_register(plot.color, val, x, y, h_px, plot.invert, 2)
                     } else if cov >= 0.375 {
-                        aa_register(plot.color, val, yi, h_px, plot.invert, 1)
+                        aa_register(plot.color, val, x, y, h_px, plot.invert, 1)
                     } else {
-                        aa_register(plot.color, val, yi, h_px, plot.invert, 0)
+                        aa_register(plot.color, val, x, y, h_px, plot.invert, 0)
                     };
                     self.masks[reg][x] |= bit;
+                    self.painted[x] |= bit;
                     any[reg] = true;
                 }
             }
 
+            // Fill every unpainted pixel in the 6px band with opaque background register `#0`
+            // so overwriting an existing graph replaces stale pixels without flashing black.
+            for (x, &p) in self.painted.iter().enumerate() {
+                let bg_bits = 0x3f & !p;
+                if bg_bits != 0 {
+                    self.masks[0][x] = bg_bits;
+                    any[0] = true;
+                }
+            }
+
             let mut first = true;
-            for reg in 1..=max_reg {
+            for reg in 0..=max_reg {
                 if !any[reg] {
                     continue;
                 }
@@ -592,6 +633,7 @@ impl Encoder {
 
         let dim_reg = GRAD_STOPS + 1;
         let mut palette = [(0u8, 0u8, 0u8); GRAD_STOPS + 2];
+        palette[0] = active_bg_rgb();
         for k in 0..GRAD_STOPS {
             let t = k as f64 / (GRAD_STOPS - 1) as f64;
             palette[1 + k] = rgb_u8(gradient(t));
@@ -606,37 +648,49 @@ impl Encoder {
         for b in 0..bands {
             let y0 = b * 6;
             let row_bits = span_band_mask(y0, h_px, y_min, y_max);
+            let bg_bits = 0x3f & !row_bits;
+            let mut any = [false; GRAD_STOPS + 2];
+            for m in &mut self.masks[0..=dim_reg] {
+                m.fill(0);
+            }
+            if bg_bits != 0 {
+                self.masks[0].fill(bg_bits);
+                any[0] = true;
+            }
             if row_bits != 0 {
-                let mut any = [false; GRAD_STOPS + 2];
-                for m in &mut self.masks[1..=dim_reg] {
-                    m.fill(0);
-                }
                 let denom = w_px.saturating_sub(1).max(1) as f64;
-                for x in 0..fill_px {
-                    let stop = ((x as f64 / denom) * (GRAD_STOPS - 1) as f64).round() as usize;
-                    let reg = 1 + stop.min(GRAD_STOPS - 1);
-                    if let Some(slot) = self.masks[reg].get_mut(x) {
-                        *slot = row_bits;
+                for dy in 0..6 {
+                    let bit = 1u8 << dy;
+                    if row_bits & bit == 0 {
+                        continue;
                     }
-                    any[reg] = true;
+                    let y = y0 + dy;
+                    for x in 0..fill_px {
+                        let stop = grad_stop_dithered(x as f64 / denom, x, y);
+                        let reg = 1 + stop;
+                        if let Some(slot) = self.masks[reg].get_mut(x) {
+                            *slot |= bit;
+                        }
+                        any[reg] = true;
+                    }
                 }
                 if fill_px < w_px {
                     self.masks[dim_reg][fill_px..w_px].fill(row_bits);
                     any[dim_reg] = true;
                 }
-                let mut first = true;
-                for reg in 1..=dim_reg {
-                    if !any[reg] {
-                        continue;
-                    }
-                    used_global[reg] = true;
-                    if !first {
-                        self.band_buf.push(b'$');
-                    }
-                    first = false;
-                    let _ = write!(self.band_buf, "#{reg}");
-                    emit_rle_row(&mut self.band_buf, &self.masks[reg]);
+            }
+            let mut first = true;
+            for reg in 0..=dim_reg {
+                if !any[reg] {
+                    continue;
                 }
+                used_global[reg] = true;
+                if !first {
+                    self.band_buf.push(b'$');
+                }
+                first = false;
+                let _ = write!(self.band_buf, "#{reg}");
+                emit_rle_row(&mut self.band_buf, &self.masks[reg]);
             }
             if b + 1 < bands {
                 self.band_buf.push(b'-');
@@ -668,6 +722,7 @@ impl Encoder {
 
         let dim_reg = GRAD_STOPS + 1;
         let mut palette = [(0u8, 0u8, 0u8); GRAD_STOPS + 2];
+        palette[0] = active_bg_rgb();
         for k in 0..GRAD_STOPS {
             let t = k as f64 / (GRAD_STOPS - 1) as f64;
             palette[1 + k] = rgb_u8(gradient(t));
@@ -681,8 +736,16 @@ impl Encoder {
         for b in 0..bands {
             let y0 = b * 6;
             let mut any = [false; GRAD_STOPS + 2];
-            for m in &mut self.masks[1..=dim_reg] {
+            for m in &mut self.masks[0..=dim_reg] {
                 m.fill(0);
+            }
+            if x0 > 0 {
+                self.masks[0][..x0].fill(0x3f);
+                any[0] = true;
+            }
+            if x1 < w_px {
+                self.masks[0][x1..w_px].fill(0x3f);
+                any[0] = true;
             }
             for dy in 0..6 {
                 let y = y0 + dy;
@@ -690,19 +753,24 @@ impl Encoder {
                     break;
                 }
                 let bit = 1u8 << dy;
-                let reg = if y >= fill_top_y {
+                if y >= fill_top_y {
                     let t = height_frac(y as i32, h_px, false);
-                    1 + ((t * (GRAD_STOPS - 1) as f64).round() as usize).min(GRAD_STOPS - 1)
+                    for x in x0..x1 {
+                        let reg = 1 + grad_stop_dithered(t, x, y);
+                        if let Some(slot) = self.masks[reg].get_mut(x) {
+                            *slot |= bit;
+                        }
+                        any[reg] = true;
+                    }
                 } else {
-                    dim_reg
-                };
-                for slot in &mut self.masks[reg][x0..x1] {
-                    *slot |= bit;
+                    for slot in &mut self.masks[dim_reg][x0..x1] {
+                        *slot |= bit;
+                    }
+                    any[dim_reg] = true;
                 }
-                any[reg] = true;
             }
             let mut first = true;
-            for reg in 1..=dim_reg {
+            for reg in 0..=dim_reg {
                 if !any[reg] {
                     continue;
                 }
@@ -744,6 +812,7 @@ impl Encoder {
         let n_parts = parts.len().min(16);
         let dim_reg = n_parts + 1;
         let mut palette = [(0u8, 0u8, 0u8); 18];
+        palette[0] = active_bg_rgb();
         for (idx, &(_, color)) in parts.iter().take(n_parts).enumerate() {
             palette[1 + idx] = rgb_u8(color);
         }
@@ -774,28 +843,33 @@ impl Encoder {
         for b in 0..bands {
             let y0 = b * 6;
             let row_bits = span_band_mask(y0, h_px, y_min, y_max);
+            let bg_bits = 0x3f & !row_bits;
+            let mut any = [false; 18];
+            for m in &mut self.masks[0..=dim_reg] {
+                m.fill(0);
+            }
+            if bg_bits != 0 {
+                self.masks[0].fill(bg_bits);
+                any[0] = true;
+            }
             if row_bits != 0 {
-                let mut any = [false; 18];
-                for m in &mut self.masks[1..=dim_reg] {
-                    m.fill(0);
-                }
                 for (x, &reg) in col_reg.iter().enumerate() {
                     self.masks[reg][x] = row_bits;
                     any[reg] = true;
                 }
-                let mut first = true;
-                for reg in 1..=dim_reg {
-                    if !any[reg] {
-                        continue;
-                    }
-                    used_global[reg] = true;
-                    if !first {
-                        self.band_buf.push(b'$');
-                    }
-                    first = false;
-                    let _ = write!(self.band_buf, "#{reg}");
-                    emit_rle_row(&mut self.band_buf, &self.masks[reg]);
+            }
+            let mut first = true;
+            for reg in 0..=dim_reg {
+                if !any[reg] {
+                    continue;
                 }
+                used_global[reg] = true;
+                if !first {
+                    self.band_buf.push(b'$');
+                }
+                first = false;
+                let _ = write!(self.band_buf, "#{reg}");
+                emit_rle_row(&mut self.band_buf, &self.masks[reg]);
             }
             if b + 1 < bands {
                 self.band_buf.push(b'-');
@@ -926,14 +1000,33 @@ fn height_frac(yi: i32, h_px: usize, invert: bool) -> f64 {
     (from_base / ((h_px - 1) as f64)).clamp(0.0, 1.0)
 }
 
-fn grad_stop(t: f64) -> usize {
-    ((t.clamp(0.0, 1.0) * (GRAD_STOPS - 1) as f64).round() as usize).min(GRAD_STOPS - 1)
+/// Maps `t` in `0.0..=1.0` to a gradient stop index (`0..GRAD_STOPS`) using deterministic 4×4
+/// Bayer ordered dithering so adjacent stops blend seamlessly without horizontal banding.
+fn grad_stop_dithered(t: f64, x: usize, y: usize) -> usize {
+    let scaled = t.clamp(0.0, 1.0) * (GRAD_STOPS - 1) as f64;
+    let lo = (scaled.floor() as usize).min(GRAD_STOPS - 1);
+    let frac = scaled - lo as f64;
+    let thresh = (f64::from(BAYER4[y & 3][x & 3]) + 0.5) / 16.0;
+    if frac > thresh && lo + 1 < GRAD_STOPS {
+        lo + 1
+    } else {
+        lo
+    }
 }
 
-fn fill_register(color: GraphColor, val: f64, yi: i32, h_px: usize, invert: bool) -> usize {
+fn fill_register(
+    color: GraphColor,
+    val: f64,
+    x: usize,
+    y: usize,
+    h_px: usize,
+    invert: bool,
+) -> usize {
     match color {
-        GraphColor::Height => FILL_BASE + grad_stop(height_frac(yi, h_px, invert)),
-        GraphColor::Value => FILL_BASE + grad_stop(val),
+        GraphColor::Height => {
+            FILL_BASE + grad_stop_dithered(height_frac(y as i32, h_px, invert), x, y)
+        }
+        GraphColor::Value => FILL_BASE + grad_stop_dithered(val, x, y),
         GraphColor::Fixed(_) => 1,
         GraphColor::Threshold { at, .. } => {
             if val >= at {
@@ -954,10 +1047,19 @@ fn fill_register(color: GraphColor, val: f64, yi: i32, h_px: usize, invert: bool
     }
 }
 
-fn under_register(color: GraphColor, val: f64, yi: i32, h_px: usize, invert: bool) -> usize {
+fn under_register(
+    color: GraphColor,
+    val: f64,
+    x: usize,
+    y: usize,
+    h_px: usize,
+    invert: bool,
+) -> usize {
     match color {
-        GraphColor::Height => DARK_BASE + grad_stop(height_frac(yi, h_px, invert)),
-        GraphColor::Value => DARK_BASE + grad_stop(val),
+        GraphColor::Height => {
+            DARK_BASE + grad_stop_dithered(height_frac(y as i32, h_px, invert), x, y)
+        }
+        GraphColor::Value => DARK_BASE + grad_stop_dithered(val, x, y),
         GraphColor::Fixed(_) => 4,
         GraphColor::Threshold { at, .. } => {
             if val >= at {
@@ -982,7 +1084,8 @@ fn under_register(color: GraphColor, val: f64, yi: i32, h_px: usize, invert: boo
 fn aa_register(
     color: GraphColor,
     val: f64,
-    yi: i32,
+    x: usize,
+    y: usize,
     h_px: usize,
     invert: bool,
     level: usize,
@@ -998,8 +1101,10 @@ fn aa_register(
         _ => 13,
     };
     match color {
-        GraphColor::Height => grad_base + grad_stop(height_frac(yi, h_px, invert)),
-        GraphColor::Value => grad_base + grad_stop(val),
+        GraphColor::Height => {
+            grad_base + grad_stop_dithered(height_frac(y as i32, h_px, invert), x, y)
+        }
+        GraphColor::Value => grad_base + grad_stop_dithered(val, x, y),
         GraphColor::Fixed(_) => fixed_base,
         GraphColor::Threshold { at, .. } => fixed_base + usize::from(val >= at),
         GraphColor::Bands { low_at, .. } => {
@@ -1015,9 +1120,9 @@ fn aa_register(
 }
 
 fn emit_palette_reg(out: &mut Vec<u8>, reg: usize, (r, g, b): (u8, u8, u8)) {
-    let sr = (u16::from(r) * 100) / 255;
-    let sg = (u16::from(g) * 100) / 255;
-    let sb = (u16::from(b) * 100) / 255;
+    let sr = (u16::from(r) * 100 + 127) / 255;
+    let sg = (u16::from(g) * 100 + 127) / 255;
+    let sb = (u16::from(b) * 100 + 127) / 255;
     let _ = write!(out, "#{reg};2;{sr};{sg};{sb}");
 }
 
@@ -1095,10 +1200,34 @@ mod tests {
             "expected anti-aliased edge stops, got {aa_defs}"
         );
         assert!(
+            text.contains("#0;2;"),
+            "opaque theme background register #0 emitted"
+        );
+        assert!(
             text.contains(&format!("#{EXTRA_REG};2;")),
             "baseline emitted"
         );
         assert_eq!(text.matches('-').count(), 12);
+    }
+
+    #[test]
+    fn bayer_dither_blends_between_adjacent_stops_deterministically() {
+        let mut lo_hits = 0usize;
+        let mut hi_hits = 0usize;
+        // Midpoint between stop 10 and stop 11: 4x4 Bayer splits 8 low / 8 high.
+        let t = 10.5 / (GRAD_STOPS - 1) as f64;
+        for y in 0..4 {
+            for x in 0..4 {
+                let s = grad_stop_dithered(t, x, y);
+                if s == 10 {
+                    lo_hits += 1;
+                } else if s == 11 {
+                    hi_hits += 1;
+                }
+            }
+        }
+        assert_eq!(lo_hits, 8);
+        assert_eq!(hi_hits, 8);
     }
 
     #[test]
