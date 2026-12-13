@@ -482,15 +482,19 @@ fn bordas_intactas(st: &mut State, w: u16, h: u16) {
         for x in 0..w {
             let s = at(x, y);
             assert!(!s.chars().any(char::is_control), "({x},{y}) {s:?}");
-            // Laterais intactas: abaixo de cada canto de cima, só `│` (ou `┃` na barra de
-            // rolagem da borda direita) até o canto de baixo do mesmo lado.
-            let (bottom, allow_thumb) = match s.as_str() {
-                "╭" => ("╰", false),
-                "╮" => ("╯", true),
+            // Laterais intactas: abaixo de cada canto de cima, só `│`, junções `├`/`┤` de
+            // divisores internos, ou `┃` (barra de rolagem na borda direita) até o canto de baixo.
+            let (bottom, allow_junction, allow_thumb) = match s.as_str() {
+                "╭" => ("╰", "├", false),
+                "╮" => ("╯", "┤", true),
                 _ => continue,
             };
             let mut yy = y + 1;
-            while yy < h && (at(x, yy) == "│" || (allow_thumb && at(x, yy) == "┃")) {
+            while yy < h
+                && (at(x, yy) == "│"
+                    || at(x, yy) == allow_junction
+                    || (allow_thumb && at(x, yy) == "┃"))
+            {
                 yy += 1;
             }
             assert!(
@@ -522,7 +526,11 @@ fn larguras_estreitas_sem_vazamento() {
         .find(|&y| buf[(cpu_right, y)].symbol() == "╯")
         .expect("canto inferior da caixa da CPU");
     for y in top + 1..bottom {
-        assert_eq!(buf[(cpu_right, y)].symbol(), "│", "linha {y}");
+        assert!(
+            matches!(buf[(cpu_right, y)].symbol(), "│" | "┤"),
+            "linha {y}: {:?}",
+            buf[(cpu_right, y)].symbol()
+        );
     }
     bordas_intactas(&mut st, 80, 24);
 }
@@ -1761,9 +1769,9 @@ fn arvore_de_processos() {
         rows,
         [
             "explorer.exe",
-            "└─ wt.exe",
+            "╰─ wt.exe",
             "   ├─ cargo.exe",
-            "   └─ pwsh.exe",
+            "   ╰─ pwsh.exe",
             "orphan.exe",
             "newer.exe",
         ]
@@ -2869,8 +2877,8 @@ fn membros_do_pool_ficam_logo_abaixo_do_disco_virtual_antes_dos_pendrives() {
             .unwrap_or_else(|| panic!("{needle} ausente:\n{out}"))
     };
     let f_pos = pos("F: Storage Space");
-    let d1_pos = pos("└ d1 Pool HDD 1");
-    let d2_pos = pos("└ d2 Pool HDD 2");
+    let d1_pos = pos("├─ d1 Pool HDD 1");
+    let d2_pos = pos("╰─ d2 Pool HDD 2");
     let g_pos = pos("G: SMI USB");
     let d10_pos = pos("d10 Kingston USB");
     let d11_pos = pos("d11 SanDisk USB");

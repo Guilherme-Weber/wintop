@@ -335,8 +335,17 @@ pub(super) fn draw_disks(
             (true, false, true) => " P",
             _ => "",
         };
+        let branch = if *member {
+            if order.get(i + 1).is_some_and(|(_, m)| *m) {
+                "  ├─ "
+            } else {
+                "  ╰─ "
+            }
+        } else {
+            ""
+        };
         let mut name = if *member {
-            format!("  └ {letters} {model}")
+            format!("{branch}{letters} {model}")
         } else {
             format!("{letters}{tag} {model}")
         };
@@ -373,8 +382,14 @@ pub(super) fn draw_disks(
             if d.system { "S " } else { "" },
             if d.pagefile { "P" } else { "" }
         );
-        let mut left_spans = Vec::with_capacity(4);
-        if !member && let Some(rest) = name_cell.strip_prefix(&letters) {
+        let mut left_spans = Vec::with_capacity(5);
+        if *member && let Some(rest) = name_cell.strip_prefix(branch) {
+            left_spans.push(Span::styled(branch, Style::new().fg(th().border)));
+            left_spans.push(Span::styled(
+                format!("{rest} "),
+                Style::new().fg(th().label),
+            ));
+        } else if !member && let Some(rest) = name_cell.strip_prefix(&letters) {
             left_spans.push(Span::styled(
                 letters,
                 Style::new().fg(th().title).add_modifier(Modifier::BOLD),

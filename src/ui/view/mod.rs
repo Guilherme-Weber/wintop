@@ -172,7 +172,8 @@ fn bar_pct_color(pct: f64) -> Color {
     }
 }
 
-/// Linha divisória vertical sutil (`│`) entre gráficos adjacentes dentro de uma mesma caixa.
+/// Linha divisória vertical sutil (`┆`) entre sub-painéis e gráficos adjacentes dentro de uma
+/// mesma caixa (mais leve que a borda externa sólida `│`, com desenho vetorial no Windows Terminal).
 pub(super) fn v_divider(frame: &mut Frame<'_>, x: u16, y: u16, h: u16, bound: Rect) {
     if h == 0 || x < bound.x || x >= bound.right() {
         return;
@@ -183,7 +184,7 @@ pub(super) fn v_divider(frame: &mut Frame<'_>, x: u16, y: u16, h: u16, bound: Re
     let buf = frame.buffer_mut();
     for row in y0..y1 {
         if let Some(cell) = buf.cell_mut((x, row)) {
-            cell.set_symbol("│").set_fg(fg);
+            cell.set_symbol("┆").set_fg(fg);
         }
     }
 }
@@ -267,6 +268,24 @@ fn section_divider_right(
         spans.push(Span::styled("─".repeat(fill), Style::new().fg(th().border)));
     }
     put(frame, Paragraph::new(Line::from(spans)), divider, whole);
+    // Fuse the section divider cleanly into the enclosing box's left/right border walls (`├`/`┤`).
+    let border_fg = th().border;
+    let buf = frame.buffer_mut();
+    if divider.height > 0 && divider.x > 0 {
+        let lx = divider.x - 1;
+        if let Some(cell) = buf.cell_mut((lx, divider.y))
+            && cell.symbol() == "│"
+        {
+            cell.set_symbol("├").set_fg(border_fg);
+        }
+        let rx = divider.right();
+        if rx < buf.area.right()
+            && let Some(cell) = buf.cell_mut((rx, divider.y))
+            && cell.symbol() == "│"
+        {
+            cell.set_symbol("┤").set_fg(border_fg);
+        }
+    }
 }
 
 fn missing(e: &Missing) -> Span<'static> {

@@ -732,7 +732,7 @@ fn draw_temp_graphs(
                 }
                 for dx in 0..cw {
                     if let Some(cell) = buf.cell_mut((sep_x + dx, cur_y)) {
-                        cell.set_symbol("─").set_fg(fg);
+                        cell.set_symbol("┄").set_fg(fg);
                     }
                 }
                 sep_x = sep_x.saturating_add(cw);

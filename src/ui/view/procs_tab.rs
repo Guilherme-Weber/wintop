@@ -179,7 +179,7 @@ pub(in crate::ui) fn tree(list: &[Proc], sort: ProcSort, reverse: bool) -> Vec<(
         let prefix = if root {
             String::new()
         } else {
-            format!("{indent}{}", if last { "└─ " } else { "├─ " })
+            format!("{indent}{}", if last { "╰─ " } else { "├─ " })
         };
         out.push((p, prefix));
         if let Some(kids) = children.get(&p.pid) {
