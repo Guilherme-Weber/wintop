@@ -160,6 +160,7 @@ impl State {
             mouse: c.mouse,
             start_maximized: c.start_maximized,
             graph_symbols: c.graph_symbols,
+            color_usage_pct: c.color_usage_pct,
             language: c.language,
             check_updates: c.check_updates,
             debug: c.debug,

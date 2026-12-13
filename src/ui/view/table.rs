@@ -483,17 +483,20 @@ pub(super) fn dim(s: String) -> (String, Style) {
     (s, Style::new().fg(th().label))
 }
 
-/// Porcentagem com a cor pela intensidade (cinza no zero).
+/// Porcentagem com a cor pela intensidade (cinza no zero) quando `color_usage_pct` está ligado,
+/// ou texto padrão quando desligado.
 pub(super) fn pct_cell(v: f64) -> (String, Style) {
     if v < 0.05 {
         return dim(num(0.0, 1));
     }
-    // Texto a partir de 40% do gradiente: a base (índigo escuro no tema padrão) sumiria no
-    // fundo e na linha selecionada.
-    (
-        num(v, 1),
-        Style::new().fg(gradient(0.4 + 0.6 * (v / 100.0).clamp(0.0, 1.0))),
-    )
+    let style = if super::color_usage_pct() {
+        // Texto a partir de 40% do gradiente: a base (índigo escuro no tema padrão) sumiria no
+        // fundo e na linha selecionada.
+        Style::new().fg(gradient(0.4 + 0.6 * (v / 100.0).clamp(0.0, 1.0)))
+    } else {
+        Style::new().fg(th().text)
+    };
+    (num(v, 1), style)
 }
 
 pub(super) fn rate(v: f64) -> (String, Style) {

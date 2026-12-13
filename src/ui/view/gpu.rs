@@ -3,7 +3,7 @@
 
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
@@ -11,7 +11,7 @@ use super::state::{MinMax, Series, Session, State};
 use super::{
     TEMP_BAR_W, aligned_bar_text_w, bar_line, bar_sep, boxed, boxed_subject, brief, col_label,
     col_w, draw_bar_row, draw_temp_bar, empty_box, faded, failed_span, label, line, metric,
-    metric_styled, minmax, missing, put, section_divider, sep, temp_color, text, usage_color,
+    metric_styled, minmax, missing, put, section_divider, sep, temp_color, text, usage_pct_style,
     v_divider, with_failure, with_window_label, wrap,
 };
 use crate::fmt::{bytes, num};
@@ -386,9 +386,7 @@ pub(super) fn draw_gpu(
         vec![
             Span::styled(
                 format!("{engine_v}%"),
-                Style::new()
-                    .fg(usage_color(f64::from(engine_v)))
-                    .add_modifier(Modifier::BOLD),
+                usage_pct_style(f64::from(engine_v), true),
             ),
             Span::raw(" "),
             Span::styled(engine.to_string(), Style::new().fg(engine_color(engine))),
@@ -674,7 +672,10 @@ fn draw_engine_cells(
                 let pad = w.saturating_sub(name.chars().count() + s.len()).max(1);
                 vec![
                     name_span(c, format!("{name}{:pad$}", "")),
-                    faded(text(s), *x == 0),
+                    faded(
+                        Span::styled(s, usage_pct_style(f64::from(*x), false)),
+                        *x == 0,
+                    ),
                 ]
             }
             // A causa inteira de uma falha está nas linhas de baixo da caixa.

@@ -35,6 +35,7 @@ pub struct Prefs {
     pub mouse: bool,
     pub start_maximized: bool,
     pub graph_symbols: Symbols,
+    pub color_usage_pct: bool,
     pub language: Lang,
     pub check_updates: bool,
     pub debug: bool,
@@ -759,6 +760,7 @@ pub struct State {
     pub mouse: bool,
     pub start_maximized: bool,
     pub graph_symbols: Symbols,
+    pub color_usage_pct: bool,
     pub language: Lang,
     pub check_updates: bool,
     pub debug: bool,
@@ -795,6 +797,7 @@ impl State {
             frametime_alert_ms: crate::config::DEFAULT_FRAMETIME_ALERT_MS,
             mouse: true,
             start_maximized: true,
+            color_usage_pct: true,
             check_updates: true,
             proc_user_col: true,
             proc_disk_col: true,
@@ -909,6 +912,7 @@ impl State {
             mouse: self.mouse,
             start_maximized: self.start_maximized,
             graph_symbols: self.graph_symbols,
+            color_usage_pct: self.color_usage_pct,
             language: self.language,
             check_updates: self.check_updates,
             debug: self.debug,
@@ -934,6 +938,7 @@ impl State {
         self.mouse = p.mouse;
         self.start_maximized = p.start_maximized;
         self.graph_symbols = p.graph_symbols;
+        self.color_usage_pct = p.color_usage_pct;
         self.language = p.language;
         self.check_updates = p.check_updates;
         self.debug = p.debug;

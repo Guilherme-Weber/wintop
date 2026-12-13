@@ -97,6 +97,7 @@ impl OptionsSection {
                 OptionItem::Theme,
                 OptionItem::Language,
                 OptionItem::GraphSymbols,
+                OptionItem::UsagePctColor,
                 OptionItem::NetworkUnit,
                 OptionItem::Mouse,
                 OptionItem::StartMaximized,
@@ -152,6 +153,7 @@ pub enum OptionItem {
     Theme,
     Language,
     GraphSymbols,
+    UsagePctColor,
     NetworkUnit,
     Mouse,
     StartMaximized,
@@ -179,6 +181,7 @@ impl OptionItem {
             Self::Theme => "Theme",
             Self::Language => "Language",
             Self::GraphSymbols => "Graph symbols",
+            Self::UsagePctColor => "Usage % color",
             Self::NetworkUnit => "Network unit",
             Self::Mouse => "Mouse",
             Self::StartMaximized => "Start maximized",
@@ -317,6 +320,9 @@ pub(super) fn apply_item(st: &mut State, item: OptionItem, dir: i8) -> bool {
                 (Symbols::Block, false) | (Symbols::Sixel, true) => Symbols::Auto,
             };
         }
+        OptionItem::UsagePctColor => {
+            st.color_usage_pct = !st.color_usage_pct;
+        }
         OptionItem::NetworkUnit => {
             st.net_bytes = !st.net_bytes;
         }
@@ -419,6 +425,10 @@ fn control_value(st: &State, item: OptionItem) -> ControlValue {
         OptionItem::GraphSymbols => ControlValue::Cycle {
             val: tr(st.graph_symbols.name()).into_owned(),
             note: (st.graph_symbols == Symbols::Auto).then(|| "(braille)".into()),
+        },
+        OptionItem::UsagePctColor => ControlValue::Toggle {
+            on: st.color_usage_pct,
+            note: Some(format!("({})", tr("graph gradient"))),
         },
         OptionItem::NetworkUnit => ControlValue::Cycle {
             val: tr(if st.net_bytes { "bytes" } else { "bits" }).into_owned(),

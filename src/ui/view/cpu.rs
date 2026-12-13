@@ -11,7 +11,7 @@ use super::state::{Series, State};
 use super::{
     TEMP_BAR_W, aligned_bar_text_w, bar_line, bar_sep, boxed, boxed_subject, brief, col_w,
     draw_bar_row, draw_temp_bar, empty_box, faded, label, line, metric, metric_styled, minmax,
-    missing, put, section_divider_right, sep, temp_colored, text, usage_color, v_divider,
+    missing, put, section_divider_right, sep, temp_colored, text, usage_pct_style, v_divider,
     with_failure, with_window_label, wrap,
 };
 use crate::fmt::{bytes, num};
@@ -237,12 +237,7 @@ pub(super) fn draw_cpu(frame: &mut Frame<'_>, area: Rect, st: &State) -> Option<
     // Gráfico total: valor colorido pela carga + kernel + min/max na mesma linha quando couber
     // (libera +1 linha inteira para o gráfico).
     let usage_span = match &c.usage {
-        Ok(v) => Span::styled(
-            format!("{}%", num(*v, 0)),
-            Style::new()
-                .fg(usage_color(*v))
-                .add_modifier(Modifier::BOLD),
-        ),
+        Ok(v) => Span::styled(format!("{}%", num(*v, 0)), usage_pct_style(*v, true)),
         _ => brief(&c.usage, |v| format!("{}%", num(*v, 0))).add_modifier(Modifier::BOLD),
     };
     let mut head = vec![
@@ -390,7 +385,10 @@ fn draw_core_grid(
         let cw_us = usize::from(cell.width);
         let id = format!("C{i}");
         let pct_str = format!("{}%", num(*v, 0));
-        let pct_span = faded(text(pct_str.clone()), *v < 0.5);
+        let pct_span = faded(
+            Span::styled(pct_str.clone(), usage_pct_style(*v, false)),
+            *v < 0.5,
+        );
         // Clock sempre com unidade completa (`GHz`): na mesma linha do uso com 17+ colunas
         // ("C12 100% 4.05 GHz"); abaixo disso, na 2ª linha da célula (quando houver altura).
         // O formato vem da célula mais estreita: a grade inteira fica igual.
@@ -573,7 +571,6 @@ fn mem_text(st: &State, width: u16) -> Option<MemText> {
     let inner = width.saturating_sub(2);
     let legend = match ram_parts(m, game_ram_bytes(st), apu_gpu_ram(st)) {
         Some(p) => {
-            let mut spans = Vec::with_capacity(24);
             let push_item =
                 |spans: &mut Vec<Span<'static>>, name: &str, v: u64, c: ratatui::style::Color| {
                     spans.extend([
@@ -582,26 +579,30 @@ fn mem_text(st: &State, width: u16) -> Option<MemText> {
                         text(bytes(v)),
                     ]);
                 };
+            // Always keep active memory (`game`, `GPU`, `in use`, `compressed`) on line 1 and
+            // cached/free memory (`modified`, `standby`, `free`) on line 2 so `free` never bounces
+            // between 1 and 2 lines when a game opens or numbers change width.
+            let mut active_spans = Vec::with_capacity(16);
             if p.game > 0 {
-                push_item(&mut spans, "game", p.game, th().game);
+                push_item(&mut active_spans, "game", p.game, th().game);
             }
             if p.gpu > 0 || p.gpu_fixed > 0 {
-                spans.extend([
+                active_spans.extend([
                     Span::styled("  ■ ", Style::new().fg(th().vram_browser)),
                     label("GPU "),
                     text(bytes(p.gpu)),
                 ]);
                 if p.gpu_fixed > 0 {
-                    spans.push(Span::styled(
+                    active_spans.push(Span::styled(
                         format!(" (+{} {})", bytes(p.gpu_fixed), tr("reserved")),
                         Style::new().fg(th().label),
                     ));
                 }
             }
-            push_item(&mut spans, "in use", p.in_use, th().ram_in_use);
+            push_item(&mut active_spans, "in use", p.in_use, th().ram_in_use);
             if p.compressed > 0 {
                 if p.uncompressed > p.compressed {
-                    spans.extend([
+                    active_spans.extend([
                         Span::styled("  ■ ", Style::new().fg(th().ram_compressed)),
                         label("compressed "),
                         text(format!("{} ", bytes(p.compressed))),
@@ -611,13 +612,21 @@ fn mem_text(st: &State, width: u16) -> Option<MemText> {
                         ),
                     ]);
                 } else {
-                    push_item(&mut spans, "compressed", p.compressed, th().ram_compressed);
+                    push_item(
+                        &mut active_spans,
+                        "compressed",
+                        p.compressed,
+                        th().ram_compressed,
+                    );
                 }
             }
-            push_item(&mut spans, "modified", p.modified, th().ram_modified);
-            push_item(&mut spans, "standby", p.standby, th().ram_standby);
-            push_item(&mut spans, "free", p.free, th().neutral);
-            wrap(spans, inner, ram_label_w(), ram_label_w())
+            let mut pool_spans = Vec::with_capacity(12);
+            push_item(&mut pool_spans, "modified", p.modified, th().ram_modified);
+            push_item(&mut pool_spans, "standby", p.standby, th().ram_standby);
+            push_item(&mut pool_spans, "free", p.free, th().neutral);
+            let mut lines = wrap(active_spans, inner, ram_label_w(), ram_label_w());
+            lines.extend(wrap(pool_spans, inner, ram_label_w(), ram_label_w()));
+            lines
         }
         None => match m.standby.as_ref().err().or(m.modified.as_ref().err()) {
             Some(e) => wrap(
