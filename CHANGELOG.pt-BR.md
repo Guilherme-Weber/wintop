@@ -10,6 +10,36 @@ Todas as mudanças relevantes do projeto. Formato baseado em
 
 ## [1.8.0] - 2026-12-13
 
+### Adicionado
+
+- **Gráficos e barras de alta resolução em Sixel nativo (padrão via `graph_symbols = "auto"`):**
+  - Renderiza séries temporais, medidores horizontais, termômetros verticais e barras segmentadas
+    de RAM/VRAM em resolução de pixel no Windows Terminal 1.25 (com fallback automático para braille
+    em modais ou terminais sem Sixel).
+  - Gradientes suaves de 48 paradas com difusão de erro 1D vertical (preservando RLE horizontal
+    para < 4 KB por gráfico e ~0,16% de CPU total mesmo sob 100% de CPU), anti-aliasing analítico
+    de borda/inclinação, série `under` escurecida combinando com o gradiente (tempo de kernel da CPU
+    e FPS real no frame gen), fundo opaco `#0`, diff por widget e apagamento cirúrgico apenas de
+    células vazias desocupadas.
+- **Recursos de protocolo e acabamento vetorial do Windows Terminal 1.25:**
+  - Sondagem de capacidades na abertura (`DECRQM ?2026`, teclado Kitty `CSI ? u`, `OSC 11`,
+    `CSI 16 t`, `DA1`), `theme = "auto"` (sincroniza com o fundo claro/escuro via `OSC 11` /
+    `OSC 10`), progresso do auto-update na barra de tarefas (`OSC 9;4`), fallback de clipboard via
+    `OSC 52`, suporte a teclado Kitty e conectores vetoriais (`├─`/`╰─` nas árvores, junções
+    `├`/`┤` nos divisores de seção e divisores internos tracejados `┆`/`┄`).
+- **Painéis inferiores acoplados de detalhe (`Enter` em `2 Processos` e `3 GPU`):**
+  - Layout em duas colunas (métricas à esquerda + divisor vertical + gráficos altos à direita) com
+    foco fixo no processo até fechar (`Enter`, `Esc`, `[× fechar]` ou trocar de aba).
+  - Novo painel de detalhe de processo na aba `3 GPU` abrindo com zero handles de processo
+    (ADR 0004) e leitura sob demanda de runtimes (`[r]`, nunca em jogos/apps com hook RTSS); tabela
+    `3 GPU` separa `CPU%` e `RAM` em colunas próprias e adiciona `Caminho`.
+- **Opção `Cor nos % de uso` (`color_usage_pct` no `config.toml` e `F2 Opções -> Interface`):**
+  - Alterna de forma consistente a cor de gradiente em todos os percentuais de uso (CPU total,
+    núcleos `C0..C15`, GPU principal, engines da GPU, `atv%` dos discos, tabelas de Processos/GPU,
+    painéis de detalhe e `(xx%)` das barras).
+- **Barras de rolagem proporcionais na borda direita (`┃`)** nas abas `2 Processos`, `3 GPU` e
+  `4 Sensores`.
+
 ### Alterado
 
 - **Windows Terminal portátil substitui o `conhost` (ADR 0009):** o `wintop` passa a embarcar uma
@@ -28,9 +58,21 @@ Todas as mudanças relevantes do projeto. Formato baseado em
     `ShowWindowAsync`; o PID do `WindowsTerminal.exe` pai (e `windowsterminal.exe` em
     `[rtss] ignored`) é excluído da detecção de jogos; a troca legada de fonte GDI do `conhost` foi
     removida; o auto-update instala `terminal\` e migra automaticamente tarefas agendadas antigas.
+- **Reorganização lado a lado da aba `4 Sensores`:** todos os sensores em texto agrupados à
+  esquerda e os gráficos altos de temperatura à direita.
+- **Polimento da Visão Geral e das tabelas:** legenda de RAM fixa em 2 linhas balanceadas (ativa vs
+  cache/livre), taxas da caixa `net` em colunas fixas (`↑` sobre `↓` com `scale` inline), padding
+  simétrico com `temp` alinhado à direita em `disks` e refinamento de alinhamento em `2 Processos`
+  e `3 GPU`.
 
 ### Corrigido
 
+- **Estabilidade do layout ao detectar/sair de jogos:** trava `top_h` da Visão Geral e calcula o
+  snap da GPU de forma independente de `game_pid`, eliminando o pulo de 1 linha na caixa `game`
+  quando um jogo inicia, aloca VRAM, sofre throttle ou fecha.
+- **Membros do Storage Space em repouso na abertura:** consulta `IOCTL_DISK_GET_DRIVE_LAYOUT_EX` no
+  handle somente-metadados (`access = 0`) servido do cache em memória do `partmgr.sys` sem acordar
+  HDDs em repouso, mantendo membros adormecidos agrupados no Storage Space desde o primeiro quadro.
 - **Caixa do jogo** sem geração de quadros (Vulkan com Reflex): usa os marcadores `PRESENT_START` /
   `PRESENT_END` do Reflex como fallback de CPU busy / wait quando não chegam eventos DXGI da swap
   chain.

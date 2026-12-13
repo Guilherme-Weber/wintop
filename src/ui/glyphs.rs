@@ -1,8 +1,9 @@
 //! Graph and meter glyph sets (`graph_symbols` in `config.toml`).
 //!
-//! Widgets draw in braille (U+2800) like btop by default — supported natively by the bundled
-//! portable Windows Terminal and its Cascadia Mono font (ADR 0009). Users running in another
-//! terminal can still switch to eighth-blocks (`graph_symbols = "block"`).
+//! By default (`graph_symbols = "auto"`), widgets use pixel-resolution Sixel graphics whenever
+//! the hosting terminal advertises Sixel support and cell pixel dimensions (such as the bundled
+//! portable Windows Terminal 1.25, ADR 0009), falling back seamlessly to braille (U+2800) on
+//! modals or terminals without Sixel. Users can also force `sixel`, `braille`, or `block`.
 
 use std::cell::Cell;
 
@@ -28,7 +29,7 @@ pub enum Glyphs {
 /// User preference in `config.toml` (`graph_symbols`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Symbols {
-    /// Braille (supported natively by Windows Terminal and Cascadia Mono).
+    /// Sixel when the terminal supports it, falling back to braille otherwise.
     #[default]
     Auto,
     /// Pixel-resolution Sixel graphs (falls back to braille on modals or terminals without Sixel).
@@ -38,6 +39,11 @@ pub enum Symbols {
 }
 
 impl Symbols {
+    /// Returns `true` when this preference enables Sixel rendering on Sixel-capable terminals.
+    pub const fn wants_sixel(self) -> bool {
+        matches!(self, Self::Auto | Self::Sixel)
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Self::Auto => "auto",
@@ -83,7 +89,7 @@ pub fn resolve_live(pref: Symbols, auto_default: Glyphs) -> Glyphs {
 /// Resolves startup glyph selection and returns a short note for the debug log.
 pub fn prepare(pref: Symbols) -> (Glyphs, &'static str) {
     match pref {
-        Symbols::Auto => (Glyphs::Braille, "braille (auto)"),
+        Symbols::Auto => (Glyphs::Braille, "sixel (auto, braille fallback)"),
         Symbols::Sixel => (Glyphs::Braille, "sixel (config, braille fallback)"),
         Symbols::Braille => (Glyphs::Braille, "braille (config)"),
         Symbols::Block => (Glyphs::Eighths, "eighths (config)"),
@@ -109,6 +115,10 @@ mod tests {
 
     #[test]
     fn prepare_and_resolve_live_map_preferences() {
+        assert!(Symbols::Auto.wants_sixel());
+        assert!(Symbols::Sixel.wants_sixel());
+        assert!(!Symbols::Braille.wants_sixel());
+        assert!(!Symbols::Block.wants_sixel());
         assert_eq!(prepare(Symbols::Auto).0, Glyphs::Braille);
         assert_eq!(prepare(Symbols::Sixel).0, Glyphs::Braille);
         assert_eq!(prepare(Symbols::Braille).0, Glyphs::Braille);

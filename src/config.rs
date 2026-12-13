@@ -275,7 +275,7 @@ fn template(c: &Config) -> String {
          # console fallback). An unrelated installed Windows Terminal window is not touched.\n\
          start_maximized = {}\n\
          \n\
-         # Graph and bar symbols: \"auto\" (braille), \"sixel\" (pixel graphs in Windows Terminal),\n\
+         # Graph and bar symbols: \"auto\" (sixel when supported, else braille), \"sixel\",\n\
          # \"braille\" (like btop), or \"block\" (eighth-blocks).\n\
          graph_symbols = \"{}\"\n\
          \n\

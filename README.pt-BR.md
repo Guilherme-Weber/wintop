@@ -163,7 +163,8 @@ theme = "default"          # default, nord, gruvbox, dracula, mono (respeita NO_
 language = "pt-BR"         # en-US (padrão) ou pt-BR
 show_game = true           # Caixa de jogo na Overview (tecla: f)
 fold_pool = "auto"         # Membros do Storage Space: auto, fold, expand (F2 Opções)
-graph_symbols = "auto"     # auto, braille, block
+graph_symbols = "auto"     # auto (sixel quando suportado), sixel, braille, block
+color_usage_pct = true     # colore os % de uso com o gradiente dos gráficos
 check_updates = true       # Busca de atualização verificada por Ed25519
 ```
 

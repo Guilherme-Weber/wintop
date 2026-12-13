@@ -13,7 +13,7 @@ expression: en
 "│         ■ ga╭ Options ─────────────────────────────────────────────────────────────────────────────────╮5.0 MB       │"
 "│         ■ co│ ▸ Interface         │ ▸ Theme             ◀ default ▶                                    │             │"
 "│         ■ mo│   Overview          │   Language          ◀ English (US) ▶                               │16.0 GB (19%)│"
-"│commit   ⣿⣿⣿⣿│   Processes         │   Graph symbols     ◀ auto ▶   (braille)                           │0 MB         │"
+"│commit   ⣿⣿⣿⣿│   Processes         │   Graph symbols     ◀ auto ▶   (sixel)                             │0 MB         │"
 "│session RAM m│   Alerts and events │   Usage % color     [x]   (graph gradient)                         │0.0 MB       │"
 "│        commi│   Updates and debug │   Network unit      ◀ bits ▶                                       │B            │"
 "╰─────────────│                     │   Mouse             [x]                                            │─────────────╯"

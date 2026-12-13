@@ -10,6 +10,34 @@ All notable changes to this project. The format is based on
 
 ## [1.8.0] - 2026-12-13
 
+### Added
+
+- **Native Sixel pixel-resolution graphs & precision bars (default via `graph_symbols = "auto"`):**
+  - Renders time-series graphs, horizontal meters, vertical thermometers, and segmented RAM/VRAM bars
+    as pixel-resolution Sixel graphics in Windows Terminal 1.25 (falling back cleanly to braille on
+    modals or terminals without Sixel).
+  - Features 48-stop smooth gradients with 1D vertical error diffusion (preserving horizontal RLE for
+    < 4 KB per graph and ~0.16% total CPU even under 100% CPU load), analytic sub-pixel/slope
+    anti-aliasing, darker matching `under` series (CPU kernel time and real FPS under frame gen),
+    opaque `#0` background redraws, per-item diffing, and surgical vacated-cell erasure.
+- **Windows Terminal 1.25 protocol & visual upgrades:**
+  - Startup VT capability probe (`DECRQM ?2026`, Kitty keyboard `CSI ? u`, `OSC 11`, `CSI 16 t`,
+    `DA1`) with `theme = "auto"` (syncs with light/dark terminal background via `OSC 11` / `OSC 10`),
+    taskbar update progress (`OSC 9;4`), `OSC 52` clipboard fallback, Kitty keyboard support, and
+    vector box-drawing polish (`├─`/`╰─` tree branches, `├`/`┤` section T-junctions, `┆`/`┄` subtle
+    internal dividers).
+- **Docked bottom detail drawers (`Enter` on `2 Processes` & `3 GPU`):**
+  - Two-column layout (metrics left + vertical divider + tall live Sixel/braille graphs right) with
+    pinned focus until closed (`Enter`, `Esc`, `[× close]`, or switching tabs).
+  - New `3 GPU` Process Detail drawer opens with zero process handles (ADR 0004) and supports
+    on-demand `[r]` GPU runtime inspection (skipping active game and RTSS-hooked processes); `3 GPU`
+    table splits `CPU%` and `RAM` into separate columns and adds `Path`.
+- **`Usage % color` setting (`color_usage_pct` in `config.toml` and `F2 Options -> Interface`):**
+  - Consistently toggles graph-gradient coloring across all usage percentage readouts (CPU total,
+    per-core `C0..C15`, GPU main, GPU engines, Disks `act%`, Processes/GPU tables, detail drawers,
+    and bar `(xx%)`).
+- **Proportional right-border scrollbars (`┃`)** on `2 Processes`, `3 GPU`, and `4 Sensors`.
+
 ### Changed
 
 - **Portable Windows Terminal replaces `conhost` (ADR 0009):** `wintop` now bundles a trimmed,
@@ -27,9 +55,20 @@ All notable changes to this project. The format is based on
     window via `ShowWindowAsync`; the parent `WindowsTerminal.exe` PID (and `windowsterminal.exe`
     in `[rtss] ignored`) is excluded from game detection; legacy GDI `conhost` font swapping is
     removed; auto-updates unpack `terminal\` and migrate existing scheduled tasks automatically.
+- **`4 Sensors` side-by-side overhaul:** all text sensors grouped on the left pane and tall
+  temperature history graphs stacked on the right pane.
+- **Overview layout & table alignment polish:** balanced 2-line RAM legend (active vs cached/free),
+  fixed-width `net` speed columns (`↑` stacked over `↓` with inline `scale`), symmetric right-aligned
+  `temp` column padding in `disks`, and refined column alignment on `2 Processes` and `3 GPU`.
 
 ### Fixed
 
+- **Overview game detection layout stability:** latched Overview `top_h` and computed GPU snap
+  overhead independently of `game_pid`, preventing the `game` box from jumping by 1 line when a
+  game starts, allocates VRAM, throttles, or exits.
+- **Sleeping Storage Space disks at startup:** query `IOCTL_DISK_GET_DRIVE_LAYOUT_EX` on the
+  metadata-only (`access = 0`) handle served from `partmgr.sys`'s kernel cache without spinning up
+  sleeping HDDs, keeping sleeping pool members grouped under the Storage Space from the first frame.
 - **Game box** without frame generation (Vulkan with Reflex): fall back to Reflex `PRESENT_START` /
   `PRESENT_END` markers for CPU busy / wait when no DXGI swap-chain events arrive.
 - **Tables** (`fit`): split spare width evenly across multiple `fill` columns instead of letting
