@@ -74,9 +74,22 @@ pub fn run(
     };
     glyphs::set(symbols);
     crate::debug::log("ui", &format!("graph symbols: {why}"));
-    // Antes da tela alternativa: o tamanho novo da janela já vale no primeiro desenho.
+    // Harden our own portable Windows Terminal window (remove title-bar Settings menu item) and
+    // apply `start_maximized` before entering the alternate screen.
+    let wt_host = crate::terminal::portable_host();
+    if let Some(host) = wt_host {
+        let locked = host.harden();
+        crate::debug::log(
+            "ui",
+            &format!("portable WT host pid={} hardened={locked}", host.pid),
+        );
+    }
     if cfg.config().start_maximized {
-        crate::win::maximize_classic_console();
+        if let Some(host) = wt_host {
+            host.maximize();
+        } else {
+            crate::win::maximize_classic_console();
+        }
     }
     let is_tty = std::io::stdout().is_terminal();
     if is_tty {

@@ -75,6 +75,14 @@ fn nt_image_path(pid: u32) -> Result<String, String> {
     Ok(String::from_utf16_lossy(&buf[..units]))
 }
 
+/// DOS image path of `pid` (`C:\Program Files\...`), resolved through kernel
+/// `SystemProcessIdInformation` without opening a process handle.
+pub(crate) fn dos_image_path(pid: u32) -> Option<std::path::PathBuf> {
+    let nt = nt_image_path(pid).ok()?;
+    let devices = dos_devices();
+    dos_path(&nt, &devices).map(std::path::PathBuf::from)
+}
+
 /// Device of each drive letter (`('C', "\Device\HarddiskVolume3")`).
 pub(crate) fn dos_devices() -> Vec<(char, String)> {
     // SAFETY: no preconditions.
