@@ -8,6 +8,8 @@ All notable changes to this project. The format is based on
 
 ## [Unreleased]
 
+## [1.7.1] - 2026-12-13
+
 ### Added
 
 - **Processes** tab: `Path` column with each executable's path (class 148, shown as a DOS path),

@@ -8,6 +8,8 @@ Todas as mudanças relevantes do projeto. Formato baseado em
 
 ## [Não lançado]
 
+## [1.7.1] - 2026-12-13
+
 ### Adicionado
 
 - Aba **Processos**: coluna `Caminho` com o caminho de cada executável (classe 148, mostrado como

@@ -3315,7 +3315,7 @@ fn capturas_da_documentacao() {
     st.clock = "20:15:42".into();
     let mut shots = vec![("overview", st, 160u16, 48u16)];
     for (name, tab, w, h) in [
-        ("processes", view::Tab::Processes, 140, 16),
+        ("processes", view::Tab::Processes, 190, 16),
         ("gpu", view::Tab::Gpu, 160, 20),
         ("sensors", view::Tab::Sensors, 160, 30),
     ] {
