@@ -1560,7 +1560,10 @@ fn ajuda_e_pausa_aparecem() {
 fn discos_com_iops_e_fila_em_tela_larga() {
     let mut st = filled();
     let out = render(&mut st, 320, 80);
-    assert!(out.contains("iops") && out.contains("  q  temp"), "{out}");
+    assert!(
+        out.contains("iops") && out.contains("  q      temp│"),
+        "{out}"
+    );
     // Em 160 colunas, sem IOPS e fila (o resto não encolhe por causa deles).
     let out = render(&mut st, 160, 48);
     assert!(!out.contains("iops"), "{out}");
@@ -2891,7 +2894,7 @@ fn options_menu_renders_and_records_hitboxes() {
     assert!(st.hits.options_btn.is_some(), "tab bar button missing");
     assert!(matches!(
         &st.hits.modal,
-        Some(view::ModalHit::Options { sections, items }) if sections.len() == 5 && items.len() == 6
+        Some(view::ModalHit::Options { sections, items }) if sections.len() == 5 && items.len() == 7
     ));
     insta::assert_snapshot!("options_menu", en);
 
@@ -3679,4 +3682,48 @@ fn overview_game_detect_and_exit_keeps_box_heights_stable() {
         y_exit, y_idle,
         "game box jumped from row {y_idle} to {y_exit} when game exited"
     );
+}
+
+#[test]
+fn usage_pct_color_toggle_applies_consistently_across_panels() {
+    let find_fg = |buf: &ratatui::buffer::Buffer, needle: &str| -> ratatui::style::Color {
+        for y in 0..buf.area.height {
+            let row: String = (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect();
+            if let Some(pos) = row.find(needle) {
+                let col = row[..pos].chars().count() as u16;
+                return buf[(col, y)].fg;
+            }
+        }
+        panic!("needle {needle:?} not found in buffer");
+    };
+    let th = super::theme::th();
+
+    // Enabled: CPU total, per-core C15 (90%), GPU main (73%), GPU encode (73%), and Disk act (21%)
+    // all receive gradient colors instead of plain `th.text`.
+    let mut st_on = filled();
+    st_on.color_usage_pct = true;
+    let mut t_on = Terminal::new(TestBackend::new(210, 52)).expect("term");
+    t_on.draw(|f| view::draw(f, &mut st_on)).expect("draw");
+    let b_on = t_on.backend().buffer();
+    for needle in ["33%", "90%", "73%", "21%"] {
+        assert_ne!(
+            find_fg(b_on, needle),
+            th.text,
+            "expected gradient color on {needle} when color_usage_pct=true"
+        );
+    }
+
+    // Disabled: every one of those usage percentages uses plain `th.text`.
+    let mut st_off = filled();
+    st_off.color_usage_pct = false;
+    let mut t_off = Terminal::new(TestBackend::new(210, 52)).expect("term");
+    t_off.draw(|f| view::draw(f, &mut st_off)).expect("draw");
+    let b_off = t_off.backend().buffer();
+    for needle in ["33%", "90%", "73%", "21%"] {
+        assert_eq!(
+            find_fg(b_off, needle),
+            th.text,
+            "expected plain text color on {needle} when color_usage_pct=false"
+        );
+    }
 }

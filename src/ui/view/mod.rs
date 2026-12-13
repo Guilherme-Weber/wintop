@@ -7,6 +7,8 @@
 //! bordas neutras estilo btop; mínimo/máximo da sessão (tecla `r` zera). Desenho puro a partir
 //! do estado (snapshots do `insta`).
 
+use std::cell::Cell;
+
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -95,6 +97,31 @@ fn temp_color(c: f64, limit: f64) -> Color {
         th().warn
     } else {
         th().text
+    }
+}
+
+thread_local! {
+    /// Active frame setting for coloring usage percentages (`%`) with the graph gradient.
+    static COLOR_USAGE_PCT: Cell<bool> = const { Cell::new(true) };
+}
+
+pub(super) fn color_usage_pct() -> bool {
+    COLOR_USAGE_PCT.with(Cell::get)
+}
+
+/// Text style for a usage percentage (`0..=100`): follows the graph gradient when
+/// `color_usage_pct` is enabled, or uses plain `th().text` when disabled.
+pub(super) fn usage_pct_style(pct: f64, bold: bool) -> Style {
+    let fg = if color_usage_pct() {
+        usage_color(pct)
+    } else {
+        th().text
+    };
+    let s = Style::new().fg(fg);
+    if bold {
+        s.add_modifier(Modifier::BOLD)
+    } else {
+        s
     }
 }
 
@@ -417,6 +444,7 @@ pub fn min_size(tab: Tab) -> (u16, u16) {
 }
 
 pub fn draw(frame: &mut Frame<'_>, st: &mut State) {
+    COLOR_USAGE_PCT.with(|c| c.set(st.color_usage_pct));
     st.hits = Hits::default();
     let a = frame.area();
     let (min_w, min_h) = min_size(st.tab);
@@ -1492,9 +1520,14 @@ fn bar_value(m: &Metric<(u64, u64)>) -> (Line<'static>, u16) {
             let p = *u as f64 / (*t).max(1) as f64 * 100.0;
             let main = format!(" {} / {} ", bytes(*u), bytes(*t));
             let pct_txt = format!("({}%)", num(p, 0));
+            let pct_fg = if color_usage_pct() {
+                bar_pct_color(p)
+            } else {
+                th().text
+            };
             let line = Line::from(vec![
                 text(main),
-                Span::styled(pct_txt, Style::new().fg(bar_pct_color(p))),
+                Span::styled(pct_txt, Style::new().fg(pct_fg)),
             ]);
             let w = line.width() as u16;
             (line, w)

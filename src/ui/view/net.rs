@@ -86,28 +86,57 @@ pub(super) fn draw_net(frame: &mut Frame<'_>, area: Rect, st: &State) {
     let (down, up): (Vec<_>, Vec<_>) = list.iter().partition(|n| {
         matches!(n.link, Err(Missing::Neutral(_))) && !failed(&n.send) && !failed(&n.recv)
     });
-    // Linhas fixas por placa: identificação + taxas (que podem quebrar em duas, estreita).
-    let rate_lines = |n: &Nic| -> Vec<Line<'static>> {
-        let mut spans = Vec::new();
-        for (arrow, m, color, mm) in [
-            ("↑ ", &n.send, th().net_send, st.session.send.get(&n.alias)),
-            (
-                "  ↓ ",
-                &n.recv,
-                th().net_recv,
-                st.session.recv.get(&n.alias),
-            ),
-        ] {
-            spans.push(Span::styled(arrow, Style::new().fg(color)));
-            spans.push(faded(
-                metric_styled(m, color, |v| net_rate(st, *v)),
-                m.as_ref().is_ok_and(|v| *v < 1.0),
-            ));
-            if let Some((_, hi)) = mm.copied().and_then(MinMax::get) {
-                spans.push(label(&format!(" max {}", net_rate(st, hi))));
+    // Linhas fixas por placa: identificação + taxas com largura fixa para os valores não
+    // ficarem andando para a esquerda e para a direita conforme a velocidade muda.
+    const RATE_W: usize = 10;
+    let push_dir = |spans: &mut Vec<Span<'static>>,
+                    prefix: &'static str,
+                    m: &crate::model::Metric<f64>,
+                    color: ratatui::style::Color,
+                    mm: Option<&MinMax>,
+                    padded: bool| {
+        spans.push(Span::styled(prefix, Style::new().fg(color)));
+        spans.push(faded(
+            metric_styled(m, color, |v| {
+                let s = net_rate(st, *v);
+                if padded { format!("{s:>RATE_W$}") } else { s }
+            }),
+            m.as_ref().is_ok_and(|v| *v < 1.0),
+        ));
+        if let Some((_, hi)) = mm.copied().and_then(MinMax::get) {
+            let s = net_rate(st, hi);
+            if padded {
+                spans.push(label(&format!("  max {s:>RATE_W$}")));
+            } else {
+                spans.push(label(&format!(" max {s}")));
             }
         }
-        wrap(spans, inner.width, 0, 2)
+    };
+    let rate_lines = |n: &Nic| -> Vec<Line<'static>> {
+        let both_ok = n.send.is_ok() && n.recv.is_ok();
+        let send_mm = st.session.send.get(&n.alias);
+        let recv_mm = st.session.recv.get(&n.alias);
+        if both_ok && inner.width >= 76 {
+            // Wide / zoomed box: single fixed-column line (`↑` + `↓` + room for inline `scale`).
+            let mut spans = Vec::with_capacity(8);
+            push_dir(&mut spans, "↑ ", &n.send, th().net_send, send_mm, true);
+            push_dir(&mut spans, "   ↓ ", &n.recv, th().net_recv, recv_mm, true);
+            vec![Line::from(spans)]
+        } else if both_ok && inner.width >= 46 {
+            // Standard Overview box: two vertically aligned fixed-width rows (`↑` over `↓`) so
+            // current/max columns never shift horizontally and `scale` always fits inline on row 2.
+            let mut up_spans = Vec::with_capacity(4);
+            let mut dn_spans = Vec::with_capacity(4);
+            push_dir(&mut up_spans, "↑ ", &n.send, th().net_send, send_mm, true);
+            push_dir(&mut dn_spans, "↓ ", &n.recv, th().net_recv, recv_mm, true);
+            vec![Line::from(up_spans), Line::from(dn_spans)]
+        } else {
+            // Very narrow terminal (80x24 / 120x30) or error state: wrap compactly.
+            let mut spans = Vec::with_capacity(8);
+            push_dir(&mut spans, "↑ ", &n.send, th().net_send, send_mm, false);
+            push_dir(&mut spans, "  ↓ ", &n.recv, th().net_recv, recv_mm, false);
+            wrap(spans, inner.width, 0, 2)
+        }
     };
     let fixed: Vec<(Vec<Line<'static>>, Vec<Line<'static>>)> = up
         .iter()

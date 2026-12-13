@@ -164,6 +164,8 @@ pub struct Config {
     pub start_maximized: bool,
     /// Símbolos dos gráficos: braille, blocos ou automático pela fonte do console (na abertura).
     pub graph_symbols: crate::ui::glyphs::Symbols,
+    /// Color usage percentages (`%`) with the graph gradient across all panels (or keep them plain).
+    pub color_usage_pct: bool,
     /// Idioma da interface (en-US padrão; pt-BR).
     pub language: crate::i18n::Lang,
     /// Procurar versão nova no GitHub ao abrir (e oferecer a atualização).
@@ -214,6 +216,7 @@ impl Default for Config {
             mouse: true,
             start_maximized: true,
             graph_symbols: crate::ui::glyphs::Symbols::Auto,
+            color_usage_pct: true,
             language: crate::i18n::Lang::EnUs,
             check_updates: true,
             debug: false,
@@ -276,6 +279,9 @@ fn template(c: &Config) -> String {
          # \"braille\" (like btop), or \"block\" (eighth-blocks).\n\
          graph_symbols = \"{}\"\n\
          \n\
+         # Color usage percentages (%) with the graph gradient across all panels.\n\
+         color_usage_pct = {}\n\
+         \n\
          # Interface language: \"en-US\" (default) or \"pt-BR\" (Brazilian Portuguese).\n\
          language = \"{}\"\n\
          \n\
@@ -321,6 +327,7 @@ fn template(c: &Config) -> String {
         c.mouse,
         c.start_maximized,
         c.graph_symbols.name(),
+        c.color_usage_pct,
         c.language.code(),
         c.check_updates,
         c.debug,
@@ -605,6 +612,12 @@ fn from_doc(doc: &DocumentMut, warn: &mut Vec<String>) -> Config {
             None => warn.push("config: graph_symbols must be auto, sixel, braille or block".into()),
         }
     }
+    if let Some(v) = doc.get("color_usage_pct") {
+        match v.as_bool() {
+            Some(b) => c.color_usage_pct = b,
+            None => warn.push("config: color_usage_pct must be true or false".into()),
+        }
+    }
     if let Some(v) = doc.get("language") {
         match v.as_str().and_then(crate::i18n::Lang::from_code) {
             Some(l) => c.language = l,
@@ -744,6 +757,7 @@ fn update_doc(doc: &mut DocumentMut, c: &Config) {
     doc["mouse"] = value(c.mouse);
     doc["start_maximized"] = value(c.start_maximized);
     doc["graph_symbols"] = value(c.graph_symbols.name());
+    doc["color_usage_pct"] = value(c.color_usage_pct);
     doc["language"] = value(c.language.code());
     doc["check_updates"] = value(c.check_updates);
     doc["debug"] = value(c.debug);

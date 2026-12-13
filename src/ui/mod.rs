@@ -309,6 +309,7 @@ impl LoopRuntime<'_> {
                 c.mouse = p.mouse;
                 c.start_maximized = p.start_maximized;
                 c.graph_symbols = p.graph_symbols;
+                c.color_usage_pct = p.color_usage_pct;
                 c.language = p.language;
                 c.check_updates = p.check_updates;
                 c.debug = p.debug;
@@ -1448,7 +1449,7 @@ mod controller_tests {
         let (dirty, eff) = st.on_mouse(click_btn, &[]);
         assert!(dirty && eff.is_empty() && st.modal == view::Modal::None);
 
-        // Open via F2; navigate Interface: Language -> GraphSymbols -> NetworkUnit -> Mouse.
+        // Open via F2; navigate Interface: Language -> GraphSymbols -> UsagePctColor -> NetworkUnit -> Mouse.
         let _ = st.on_key(key(KeyCode::F(2)), &[], false);
         let _ = st.on_key(key(KeyCode::Down), &[], false);
         let (_, eff) = st.on_key(key(KeyCode::Right), &[], false);
@@ -1460,6 +1461,10 @@ mod controller_tests {
         let (_, eff) = st.on_key(key(KeyCode::Right), &[], false);
         assert_eq!(st.graph_symbols, glyphs::Symbols::Sixel);
         assert!(eff.contains(&Effect::SetGraphSymbols(glyphs::Symbols::Sixel)));
+
+        let _ = st.on_key(key(KeyCode::Down), &[], false);
+        let (_, eff) = st.on_key(key(KeyCode::Enter), &[], false);
+        assert!(!st.color_usage_pct && eff.contains(&Effect::SaveConfig));
 
         let _ = st.on_key(key(KeyCode::Down), &[], false);
         let (_, eff) = st.on_key(key(KeyCode::Right), &[], false);

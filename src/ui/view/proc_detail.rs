@@ -244,7 +244,7 @@ pub(super) fn draw_right_graph(
     frame: &mut Frame<'_>,
     area: Rect,
     title: &str,
-    live_value: &str,
+    live: Span<'static>,
     data: &[f64],
     max_v: f64,
     color: GraphColor,
@@ -256,10 +256,7 @@ pub(super) fn draw_right_graph(
         Span::raw(" "),
         Span::styled(title.to_string(), Style::new().fg(th().label)),
         Span::raw("  "),
-        Span::styled(
-            live_value.to_string(),
-            Style::new().fg(th().text).add_modifier(Modifier::BOLD),
-        ),
+        live,
     ];
     line(frame, head, area.x, area.y, area.width, area);
     let g_rect = Rect::new(
@@ -551,7 +548,7 @@ pub(super) fn draw_proc_detail_drawer(
             row_label("CPU", lbl_w),
             Span::styled(
                 format!("{}%", num(ui.snap.cpu, 1)),
-                Style::new().fg(th().accent).add_modifier(Modifier::BOLD),
+                super::usage_pct_style(ui.snap.cpu, true),
             ),
             Span::raw("  "),
             label("user"),
@@ -762,7 +759,10 @@ pub(super) fn draw_proc_detail_drawer(
             frame,
             cpu_area,
             "CPU %",
-            &format!("{}%", num(ui.snap.cpu, 1)),
+            Span::styled(
+                format!("{}%", num(ui.snap.cpu, 1)),
+                super::usage_pct_style(ui.snap.cpu, true),
+            ),
             cpu_slice,
             cpu_max,
             GraphColor::Value,
@@ -771,7 +771,10 @@ pub(super) fn draw_proc_detail_drawer(
             frame,
             ram_area,
             "RAM",
-            &bytes(ui.snap.mem),
+            Span::styled(
+                bytes(ui.snap.mem),
+                Style::new().fg(th().text).add_modifier(Modifier::BOLD),
+            ),
             mem_slice,
             mem_max,
             GraphColor::Fixed(th().ram_in_use),

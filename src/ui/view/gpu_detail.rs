@@ -407,7 +407,10 @@ pub(super) fn draw_gpu_detail_drawer(
                 Span::raw("  "),
                 label("CPU"),
                 Span::raw(" "),
-                text(format!("{}%", num(p.cpu, 1))),
+                Span::styled(
+                    format!("{}%", num(p.cpu, 1)),
+                    super::usage_pct_style(p.cpu, false),
+                ),
                 Span::raw("  "),
                 label("RAM"),
                 Span::raw(" "),
@@ -479,13 +482,15 @@ pub(super) fn draw_gpu_detail_drawer(
         let bot_h = right.height.saturating_sub(top_h);
         let gpu_area = Rect::new(right.x, right.y, right.width, top_h);
         let vram_area = Rect::new(right.x, right.y + top_h, right.width, bot_h);
-        let gpu_live =
-            busiest_proc_gpu(&ui.snap).map_or_else(|| "-".into(), |v| format!("{}%", num(v, 1)));
+        let gpu_live = match busiest_proc_gpu(&ui.snap) {
+            Some(v) => Span::styled(format!("{}%", num(v, 1)), super::usage_pct_style(v, true)),
+            None => Span::styled("-", Style::new().fg(th().label)),
+        };
         draw_right_graph(
             frame,
             gpu_area,
             "GPU %",
-            &gpu_live,
+            gpu_live,
             gpu_slice,
             100.0,
             GraphColor::Value,
@@ -494,7 +499,10 @@ pub(super) fn draw_gpu_detail_drawer(
             frame,
             vram_area,
             "VRAM",
-            &bytes(ui.snap.local),
+            Span::styled(
+                bytes(ui.snap.local),
+                Style::new().fg(th().text).add_modifier(Modifier::BOLD),
+            ),
             vram_slice,
             vram_cap,
             GraphColor::Fixed(th().vram_app),

@@ -365,6 +365,8 @@ const PT_BR: &[(&str, &str)] = &[
     ("Theme", "Tema"),
     ("Language", "Idioma"),
     ("Graph symbols", "Símbolos dos gráficos"),
+    ("Usage % color", "Cor nos % de uso"),
+    ("graph gradient", "gradiente do gráfico"),
     ("Network unit", "Unidade de rede"),
     ("Start maximized", "Iniciar maximizado"),
     ("Refresh interval", "Intervalo de atualização"),
@@ -913,20 +915,20 @@ const PT_BR: &[(&str, &str)] = &[
     ),
     ("cap    free flg", "cap   livre flg"),
     (
-        "act      read     write  temp",
-        "atv   leitura   escrita  temp",
+        "act      read     write      temp",
+        "atv   leitura   escrita      temp",
     ),
     (
-        "act      read     write temp",
-        "atv   leitura   escrita temp",
+        "act      read     write     temp",
+        "atv   leitura   escrita     temp",
     ),
     (
-        "act    resp      read     write   iops   q  temp",
-        "atv    resp   leitura   escrita   iops   q  temp",
+        "act    resp      read     write   iops   q      temp",
+        "atv    resp   leitura   escrita   iops   q      temp",
     ),
     (
-        "act    resp      read     write  temp",
-        "atv    resp   leitura   escrita  temp",
+        "act    resp      read     write      temp",
+        "atv    resp   leitura   escrita      temp",
     ),
     // Balões de afinidade de CPU e prioridade (aba Processos).
     ("CPU affinity", "afinidade de CPU"),

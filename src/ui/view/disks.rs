@@ -10,8 +10,8 @@ use ratatui::widgets::Paragraph;
 use super::state::State;
 use super::table;
 use super::{
-    boxed_subject, compact_bytes, empty_box, faded, failed_span, label, label_raw, line, metric,
-    metric_styled, put, temp_color, with_window_label, wrap,
+    boxed_subject, compact_bytes, empty_box, faded, label, label_raw, line, metric, put,
+    temp_color, usage_pct_style, with_window_label, wrap,
 };
 use crate::fmt::num;
 use crate::i18n::tr;
@@ -258,16 +258,35 @@ pub(super) fn draw_disks(
     line(
         frame,
         vec![label(&if compact {
-            format!("{:>5}{:>10}{:>10}{temp_gap}temp", "act", "read", "write")
+            format!(
+                "{:>5}{:>10}{:>10}{temp_gap}{:>tw$}",
+                "act",
+                "read",
+                "write",
+                "temp",
+                tw = DISK_TEMP_W
+            )
         } else if wide {
             format!(
-                "{:>5}{:>8}{:>10}{:>10}{:>7}{:>4}  temp",
-                "act", "resp", "read", "write", "iops", "q"
+                "{:>5}{:>8}{:>10}{:>10}{:>7}{:>4}  {:>tw$}",
+                "act",
+                "resp",
+                "read",
+                "write",
+                "iops",
+                "q",
+                "temp",
+                tw = DISK_TEMP_W
             )
         } else {
             format!(
-                "{:>5}{:>8}{:>10}{:>10}  temp",
-                "act", "resp", "read", "write"
+                "{:>5}{:>8}{:>10}{:>10}  {:>tw$}",
+                "act",
+                "resp",
+                "read",
+                "write",
+                "temp",
+                tw = DISK_TEMP_W
             )
         })],
         info_x,
@@ -420,18 +439,28 @@ pub(super) fn draw_disks(
             );
         }
         // A causa não cabe na coluna: vai inteira para as notas embaixo da tabela.
+        // Right-aligned inside `DISK_TEMP_W` so the right border padding matches the left edge.
         let t = match disk_temp(st, d).map(|t| &t.celsius) {
-            Some(Err(Missing::Fail(_))) => failed_span(),
-            Some(Err(m)) if tr(&m.to_string()).chars().count() > DISK_TEMP_W => label("(below)"),
-            Some(c) => metric_styled(
-                c,
-                c.as_ref()
-                    .map_or(th().text, |v| temp_color(f64::from(*v), 70.0)),
-                |c| format!("{c} °C"),
+            Some(Err(Missing::Fail(_))) => Span::styled(
+                format!("{:>w$}", tr("! failed"), w = DISK_TEMP_W),
+                Style::new().fg(th().fail),
+            ),
+            Some(Err(m)) if tr(&m.to_string()).chars().count() > DISK_TEMP_W => {
+                label_raw(format!("{:>w$}", tr("(below)"), w = DISK_TEMP_W))
+            }
+            Some(Ok(v)) => Span::styled(
+                format!("{:>w$}", format!("{v} °C"), w = DISK_TEMP_W),
+                Style::new().fg(temp_color(f64::from(*v), 70.0)),
+            ),
+            Some(Err(Missing::Neutral(s))) => Span::styled(
+                format!("{:>w$}", printable(&tr(s)), w = DISK_TEMP_W),
+                Style::new().fg(th().neutral),
             ),
             // Há leitura deste número, mas de outro modelo (disco trocado): espera a releitura.
-            None if st.reading_of(d).is_some() => label("wait"),
-            None => label(""),
+            None if st.reading_of(d).is_some() => {
+                label_raw(format!("{:>w$}", tr("wait"), w = DISK_TEMP_W))
+            }
+            None => Span::raw(" ".repeat(DISK_TEMP_W)),
         };
         // As quatro vêm do mesmo IOCTL: falhando juntas, "! failed" (causa nas notas) e a
         // temperatura continua no lugar dela.
@@ -459,7 +488,12 @@ pub(super) fn draw_disks(
                 // Valores zerados esmaecidos: os discos com tráfego saltam à vista (falha continua
                 // em vermelho).
                 faded(
-                    metric(&d.active, |v| format!("{:>4}%", num(*v, 0))),
+                    match &d.active {
+                        Ok(v) => {
+                            Span::styled(format!("{:>4}%", num(*v, 0)), usage_pct_style(*v, false))
+                        }
+                        _ => metric(&d.active, |v| format!("{:>4}%", num(*v, 0))),
+                    },
                     d.active.as_ref().is_ok_and(|v| *v < 0.5),
                 ),
                 if compact {
