@@ -409,8 +409,10 @@ const PT_BR: &[(&str, &str)] = &[
         "o leitor de conexões falhou",
     ),
     ("real disk, not cache", "disco real, sem cache"),
-    // Process detail drawer.
+    // Process & GPU detail drawers.
     ("Process", "Processo"),
+    ("GPU Process", "Processo GPU"),
+    ("read runtimes", "ler runtimes"),
     ("exited", "encerrado"),
     ("esc close", "esc fechar"),
     ("close detail", "fechar detalhe"),
@@ -460,8 +462,8 @@ const PT_BR: &[(&str, &str)] = &[
     ),
     ("command line reader panicked", "o leitor de comando falhou"),
     (
-        "Processes: detail panel; GPU: runtimes (on demand)",
-        "Processos: painel de detalhe; GPU: runtimes (sob demanda)",
+        "Processes / GPU: docked detail panel",
+        "Processos / GPU: painel inferior de detalhe",
     ),
     ("Graph window", "Janela dos gráficos"),
     ("w on Overview", "w na Geral"),
@@ -592,8 +594,8 @@ const PT_BR: &[(&str, &str)] = &[
         "nenhum processo corresponde ao filtro",
     ),
     (
-        "press enter to read the loaded modules (never on RTSS-hooked apps)",
-        "tecle enter para ler os módulos carregados (nunca em apps com o hook do RTSS)",
+        "press enter for process details (r reads modules; never on RTSS-hooked apps)",
+        "tecle enter para detalhes do processo (r lê módulos; nunca em apps com o hook do RTSS)",
     ),
     ("reading modules...", "lendo os módulos..."),
     (

@@ -8,6 +8,7 @@ use ratatui::layout::Rect;
 
 use super::events_tab::{AlertThresholds, EventFilter, EventLog};
 use super::gpu::busiest_engine;
+use super::gpu_detail::GpuDetailUi;
 use super::gpu_tab::{self, GpuSort};
 use super::options_modal::{OptionsSection, OptionsUi};
 use super::proc_detail::{DetailCmd, DetailConns, DetailPath, ProcDetailUi};
@@ -741,6 +742,9 @@ pub struct State {
     /// Aba GPU: processos da GPU exibida, cursor, ordem e runtimes pedidos (Enter), por PID.
     pub gpu_procs: Option<Metric<Vec<GpuProc>>>,
     pub gpu_table: TableState<GpuSort>,
+    /// Docked bottom GPU Process Detail drawer (`Enter` on GPU tab); focus stays pinned on this
+    /// process until closed (`Enter`, `Esc`, `[× close]`, or switching tabs).
+    pub gpu_detail: Option<Box<GpuDetailUi>>,
     /// GPU exibida nas abas Geral e GPU (tecla `g`; posição na lista, 1ª se sumir).
     pub gpu_sel: usize,
     /// Tela congelada (tecla `p` ou Espaço): as coletas continuam, mas não entram na tela.
@@ -985,6 +989,8 @@ impl State {
             }
         }
         self.gpu_table.cursor = super::table::Cursor::default();
+        self.gpu_detail = None;
+        self.hits.gpu_detail = None;
         self.runtimes.clear();
     }
 
@@ -1073,8 +1079,10 @@ impl State {
             self.procs = None;
             self.gpu_procs = None;
             self.proc_detail = None;
+            self.gpu_detail = None;
             self.hits.list = None;
             self.hits.proc_detail = None;
+            self.hits.gpu_detail = None;
             if matches!(self.modal, Modal::Filter) {
                 self.modal = Modal::None;
             }
@@ -1133,6 +1141,30 @@ impl State {
                 self.runtimes
                     .retain(|pid, (name, _)| list.iter().any(|p| p.pid == *pid && &p.name == name));
             }
+            if let Some(ui) = &self.gpu_detail {
+                let target_pid = ui.target.pid;
+                let target_name = ui.target.name.clone();
+                let category = self.gpu_proc_category_from(
+                    target_pid,
+                    &target_name,
+                    s.gpus
+                        .as_ref()
+                        .ok()
+                        .and_then(|l| self.slow_gpu(l))
+                        .and_then(|g| g.vram.as_ref().ok()),
+                );
+                let vram_total = self.active_gpu_vram_total();
+                let procs_slice = self
+                    .procs
+                    .as_ref()
+                    .and_then(|m| m.as_ref().ok())
+                    .map(Vec::as_slice);
+                if let Some(Ok(list)) = &self.gpu_procs
+                    && let Some(ui) = &mut self.gpu_detail
+                {
+                    ui.update_from(list, procs_slice, Some(category), vram_total);
+                }
+            }
         }
         let disks = self
             .fast
@@ -1166,10 +1198,8 @@ impl State {
             .is_some_and(|g| g.unified_video)
     }
 
-    /// Enter na aba GPU: pedido de leitura dos runtimes do processo selecionado (aplicando
-    /// antes as teclas de seleção ainda pendentes, sobre a lista exibida). A leitura em si roda
-    /// fora da thread da interface (`RuntimeJob::run`); até lá, "reading modules".
-    pub fn request_runtimes(&mut self) -> Option<RuntimeJob> {
+    /// Selected GPU process on the GPU tab (applying any pending cursor moves).
+    pub(super) fn selected_gpu_proc(&mut self) -> Option<GpuProc> {
         let Some(Ok(list)) = &self.gpu_procs else {
             return None;
         };
@@ -1186,9 +1216,82 @@ impl State {
         let (Some(i), _) = self.gpu_table.cursor.resolve(&pids, page) else {
             return None;
         };
-        let (pid, name) = (rows[i].pid, rows[i].name.clone());
-        // Uma leitura por processo de cada vez (Enter segurado repetiria a tecla ~30 vezes por
-        // segundo, cada uma com uma thread).
+        Some(rows[i].clone())
+    }
+
+    /// VRAM category label (`game`, `browser`, `compositor`, `system`, `kernel`, `app`) for a GPU
+    /// process, matching the legend on Overview and GPU tabs.
+    fn gpu_proc_category_from(
+        &self,
+        pid: u32,
+        name: &str,
+        vram: Option<&crate::model::VramBreakdown>,
+    ) -> &'static str {
+        if super::table::game_pid(self) == Some(pid) {
+            return "game";
+        }
+        if let Some(b) = vram
+            && let Some(vp) = b.processes.iter().find(|p| p.pid == pid)
+        {
+            return vp.kind.label();
+        }
+        if name.eq_ignore_ascii_case("dwm.exe") {
+            "compositor"
+        } else if pid <= 4 {
+            "system"
+        } else {
+            "app"
+        }
+    }
+
+    /// VRAM category label for a GPU process from the currently selected GPU's breakdown.
+    pub(super) fn gpu_proc_category(&self, pid: u32, name: &str) -> &'static str {
+        let vram = self
+            .slow
+            .as_ref()
+            .and_then(|s| s.gpus.as_ref().ok())
+            .and_then(|l| self.slow_gpu(l))
+            .and_then(|g| g.vram.as_ref().ok());
+        self.gpu_proc_category_from(pid, name, vram)
+    }
+
+    /// Total dedicated VRAM (bytes) of the currently selected GPU, when known.
+    pub(super) fn active_gpu_vram_total(&self) -> Option<u64> {
+        let g = self
+            .fast
+            .as_ref()
+            .and_then(|f| f.gpus.as_ref().ok())
+            .and_then(|l| l.get(self.gpu_index(l.len())));
+        if let Some(Ok((_, total))) = g.map(|g| &g.dedicated)
+            && *total > 0
+        {
+            return Some(*total);
+        }
+        self.slow
+            .as_ref()
+            .and_then(|s| s.gpus.as_ref().ok())
+            .and_then(|l| self.slow_gpu(l))
+            .and_then(|g| g.vram.as_ref().ok())
+            .map(|b| b.total)
+            .filter(|&t| t > 0)
+    }
+
+    /// Matching `Proc` entry for a PID from the latest process snapshot (for user, CPU%, RAM).
+    pub(super) fn proc_by_pid(&self, pid: u32) -> Option<Proc> {
+        match &self.procs {
+            Some(Ok(list)) => list.iter().find(|p| p.pid == pid).cloned(),
+            _ => None,
+        }
+    }
+
+    /// Requests an on-demand GPU runtime inspection for a specific process (`r` inside the GPU
+    /// detail drawer), preserving the ADR 0004 anticheat guard.
+    pub fn request_runtimes_for(
+        &mut self,
+        pid: u32,
+        name: String,
+        create: Option<u64>,
+    ) -> Option<RuntimeJob> {
         if self
             .runtimes
             .get(&pid)
@@ -1196,10 +1299,12 @@ impl State {
         {
             return None;
         }
-        let create = match &self.procs {
-            Some(Ok(l)) => l.iter().find(|p| p.pid == pid).map(|p| p.create),
-            _ => None,
-        };
+        let create = create.filter(|&c| c > 0).or_else(|| {
+            self.procs
+                .as_ref()
+                .and_then(|m| m.as_ref().ok())
+                .and_then(|l| l.iter().find(|p| p.pid == pid).map(|p| p.create))
+        });
         let Some(protected) = self.protected_pids() else {
             self.runtimes.insert(
                 pid,
@@ -1222,6 +1327,14 @@ impl State {
         })
     }
 
+    /// Pedido de leitura dos runtimes do processo selecionado na aba GPU (aplicando antes as
+    /// teclas de seleção ainda pendentes, sobre a lista exibida).
+    #[cfg(test)]
+    pub fn request_runtimes(&mut self) -> Option<RuntimeJob> {
+        let p = self.selected_gpu_proc()?;
+        self.request_runtimes_for(p.pid, p.name, None)
+    }
+
     /// Resultado de uma leitura de runtimes (vale se o processo da linha ainda é o mesmo).
     pub fn finish_runtimes(&mut self, pid: u32, name: String, r: Metric<Vec<&'static str>>) {
         if self.runtimes.get(&pid).is_some_and(|(n, _)| *n == name) {
@@ -1229,7 +1342,8 @@ impl State {
         }
     }
 
-    /// Finishes the async kernel path + local start-time lookup for an open Process Detail drawer.
+    /// Finishes the async kernel path + local start-time lookup for an open Process or GPU Detail
+    /// drawer.
     pub fn finish_proc_path(
         &mut self,
         target: &ProcTarget,
@@ -1240,13 +1354,19 @@ impl State {
         if let Some(ui) = &mut self.proc_detail
             && ui.target == *target
         {
-            ui.path = DetailPath::Ready(path);
+            ui.path = DetailPath::Ready(path.clone());
             if started_at.is_some() {
                 ui.started_at = started_at;
             }
             if elapsed_secs.is_some() {
                 ui.elapsed_secs = elapsed_secs;
             }
+        }
+        if let Some(ui) = &mut self.gpu_detail
+            && ui.target.pid == target.pid
+            && ui.target.name == target.name
+        {
+            ui.path = DetailPath::Ready(path);
         }
     }
 
@@ -1696,6 +1816,8 @@ pub struct Hits {
     pub list: Option<ListHit>,
     /// Clickable buttons inside the docked Process Detail drawer (`2 Processes`).
     pub proc_detail: Option<ProcDetailHit>,
+    /// Clickable buttons inside the docked GPU Process Detail drawer (`3 GPU`).
+    pub gpu_detail: Option<GpuDetailHit>,
     /// Áreas clicáveis do balão ativo (afinidade, prioridade ou opções).
     pub modal: Option<ModalHit>,
 }
@@ -1706,6 +1828,14 @@ pub struct ProcDetailHit {
     pub close_btn: Option<Rect>,
     pub open_btn: Option<Rect>,
     pub cmd_btn: Option<Rect>,
+}
+
+/// Clickable regions inside the docked GPU Process Detail bottom drawer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GpuDetailHit {
+    pub close_btn: Option<Rect>,
+    pub open_btn: Option<Rect>,
+    pub runtimes_btn: Option<Rect>,
 }
 
 /// Clickable regions of a single row in the Options modal.

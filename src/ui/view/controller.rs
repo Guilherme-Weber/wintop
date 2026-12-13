@@ -5,6 +5,7 @@ use ratatui::crossterm::event::{
     KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 
+use super::gpu_detail::GpuDetailUi;
 use super::options_modal::{OptionsFocus, OptionsSection, OptionsUi, apply_item};
 use super::proc_detail::ProcDetailUi;
 use super::table::{TableInput, TableOps};
@@ -559,6 +560,66 @@ impl State {
             return (dirty, effects);
         }
 
+        // Docked GPU Process Detail drawer: keeps focus pinned on the opened process until closed
+        // (`Enter`, `Esc`, `[× close]`, or switching tabs).
+        if self.tab == Tab::Gpu
+            && let Some(ui) = &self.gpu_detail
+        {
+            if ctrl_c {
+                effects.push(Effect::Quit);
+                return (true, effects);
+            }
+            let target = ui.target.clone();
+            let copy_choice = || match &ui.path {
+                super::proc_detail::DetailPath::Ready(Ok(path)) if !path.trim().is_empty() => {
+                    (path.clone(), "path")
+                }
+                _ => (ui.target.name.clone(), "name"),
+            };
+            let mut dirty = true;
+            match lower(k.code) {
+                KeyCode::Enter | KeyCode::Esc => self.gpu_detail = None,
+                KeyCode::Char('q') => effects.push(Effect::Quit),
+                KeyCode::Char(c @ '1'..='5') => {
+                    self.set_tab(match c {
+                        '1' => Tab::Overview,
+                        '2' => Tab::Processes,
+                        '3' => Tab::Gpu,
+                        '4' => Tab::Sensors,
+                        _ => Tab::Events,
+                    });
+                }
+                KeyCode::Tab => {
+                    self.set_tab(Tab::Sensors);
+                }
+                KeyCode::BackTab => {
+                    self.set_tab(Tab::Processes);
+                }
+                KeyCode::F(2) => self.modal = Modal::Options(OptionsUi::default()),
+                KeyCode::Char('?') => self.modal = Modal::Help { offset: 0, max: 0 },
+                KeyCode::Char('p' | ' ') => self.paused = !self.paused,
+                KeyCode::Char('+' | '=') => {
+                    self.interval_ms = clamp_interval(self.interval_ms.saturating_add(STEP_MS));
+                }
+                KeyCode::Char('-' | '_') => {
+                    self.interval_ms = clamp_interval(self.interval_ms.saturating_sub(STEP_MS));
+                }
+                KeyCode::Char('o') => effects.push(Effect::OpenLocation(target)),
+                KeyCode::Char('y') => {
+                    let (text, label) = copy_choice();
+                    effects.push(Effect::CopyClipboard { text, label });
+                }
+                KeyCode::Char('r') => {
+                    let create = (target.create > 0).then_some(target.create);
+                    if let Some(job) = self.request_runtimes_for(target.pid, target.name, create) {
+                        effects.push(Effect::RunRuntimes(job));
+                    }
+                }
+                _ => dirty = false,
+            }
+            return (dirty, effects);
+        }
+
         // Atalhos de letra valem com Caps Lock ligado (o filtro, acima, guarda o texto como digitado).
         let mut dirty = true;
         match lower(k.code) {
@@ -803,12 +864,19 @@ impl State {
             KeyCode::Char('/') if matches!(self.tab, Tab::Processes | Tab::Gpu) => {
                 self.modal = Modal::Filter;
             }
-            // Sob demanda: abre o processo selecionado (nunca o jogo nem apps com o hook do RTSS,
-            // recusados antes de abrir).
+            // Docked GPU Process Detail drawer: opens with zero process handles (ADR 0004);
+            // runtime module inspection happens on demand via `r` inside the drawer.
             KeyCode::Enter if self.tab == Tab::Gpu => {
-                if let Some(job) = self.request_runtimes() {
-                    effects.push(Effect::RunRuntimes(job));
-                }
+                let Some(gp) = self.selected_gpu_proc() else {
+                    return false;
+                };
+                let proc_snap = self.proc_by_pid(gp.pid);
+                let category = self.gpu_proc_category(gp.pid, &gp.name);
+                let vram_total = self.active_gpu_vram_total();
+                let ui = GpuDetailUi::new(gp, proc_snap, category, vram_total);
+                let target = ui.target.clone();
+                self.gpu_detail = Some(Box::new(ui));
+                effects.push(Effect::ReadProcPath(target));
             }
             _ => return false,
         }
@@ -987,6 +1055,55 @@ impl State {
                         let mut effects = Vec::new();
                         if let Some((target, hooked)) = self.request_proc_command() {
                             effects.push(Effect::ReadProcCommand { target, hooked });
+                        }
+                        return (true, effects);
+                    }
+                }
+            }
+            return (false, Vec::new());
+        }
+        if self.tab == Tab::Gpu
+            && let Some(ui) = &self.gpu_detail
+        {
+            if matches!(m.kind, MouseEventKind::Down(MouseButton::Left)) {
+                if m.row == 0
+                    && self
+                        .hits
+                        .options_btn
+                        .is_some_and(|(a, b)| (a..b).contains(&m.column))
+                {
+                    self.modal = Modal::Options(OptionsUi::default());
+                    return (true, Vec::new());
+                }
+                if let Some(&(_, _, t)) = self
+                    .hits
+                    .tabs
+                    .iter()
+                    .find(|(a, b, _)| m.row == 0 && (*a..*b).contains(&m.column))
+                {
+                    self.set_tab(t);
+                    return (true, Vec::new());
+                }
+                if let Some(hit) = &self.hits.gpu_detail {
+                    let in_rect = |r: ratatui::layout::Rect| {
+                        (r.x..r.x + r.width).contains(&m.column)
+                            && (r.y..r.y + r.height).contains(&m.row)
+                    };
+                    if hit.close_btn.is_some_and(in_rect) {
+                        self.gpu_detail = None;
+                        return (true, Vec::new());
+                    }
+                    if hit.open_btn.is_some_and(in_rect) {
+                        return (true, vec![Effect::OpenLocation(ui.target.clone())]);
+                    }
+                    if hit.runtimes_btn.is_some_and(in_rect) {
+                        let target = ui.target.clone();
+                        let create = (target.create > 0).then_some(target.create);
+                        let mut effects = Vec::new();
+                        if let Some(job) =
+                            self.request_runtimes_for(target.pid, target.name, create)
+                        {
+                            effects.push(Effect::RunRuntimes(job));
                         }
                         return (true, effects);
                     }

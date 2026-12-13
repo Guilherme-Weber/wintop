@@ -2154,6 +2154,10 @@ fn pt_br_sem_texto_esquecido() {
             st.proc_detail = Some(Box::new(ui));
             out.push(pt_br(st, 120, 30));
         }
+        // Docked GPU Process Detail drawer in pt-BR.
+        {
+            out.push(pt_br(sample_gpu_detail_state(), 120, 30));
+        }
         out
     };
     let missed = crate::i18n::misses::record(|| {
@@ -2269,6 +2273,7 @@ const SAME_IN_PT_BR: &[&str] = &[
     "Driver",
     "ETW, pipe",
     "Enc",
+    "Engines",
     "Enter",
     "FT, lows",
     "Handles",
@@ -2279,6 +2284,7 @@ const SAME_IN_PT_BR: &[&str] = &[
     "PCIe",
     "PCIe RX",
     "PCIe TX",
+    "Runtimes",
     "Sensor",
     "Storage Space",
     "Tctl",
@@ -2995,6 +3001,60 @@ fn proc_detail_modal_renders_and_records_hitboxes() {
     st_conns.proc_conns_col = true;
     let out = render(&mut st_conns, 140, 16);
     assert!(out.contains("Conns"), "missing Conns header:\n{out}");
+}
+
+/// GPU tab with the docked GPU Process Detail drawer open on a fixed process.
+fn sample_gpu_detail_state() -> State {
+    let mut st = tab_state(view::Tab::Gpu);
+    let gp = gpu_list()
+        .into_iter()
+        .find(|p| p.pid == 4242)
+        .expect("deadlock gpu proc");
+    let p = proc(4242, "deadlock.exe", 31.2, 6100);
+    let mut ui = view::GpuDetailUi::new(gp, Some(p), "game", Some(16 * GB));
+    ui.path = view::DetailPath::Ready(Ok(
+        r"D:\SteamLibrary\steamapps\common\Deadlock\game\bin\win64\deadlock.exe".into(),
+    ));
+    ui.gpu_hist = std::collections::VecDeque::from([42.0, 68.0, 88.0, 94.2, 92.5]);
+    ui.vram_hist = std::collections::VecDeque::from([
+        (5800 * MB) as f64,
+        (6500 * MB) as f64,
+        (7168 * MB) as f64,
+    ]);
+    st.gpu_detail = Some(Box::new(ui));
+    st
+}
+
+/// Docked GPU Process Detail drawer snapshot (en-US and pt-BR) and clickable hitboxes.
+#[test]
+fn gpu_detail_drawer_renders_and_records_hitboxes() {
+    let mut st_en = sample_gpu_detail_state();
+    let mut term = Terminal::new(TestBackend::new(120, 30)).expect("test terminal");
+    term.draw(|f| view::draw(f, &mut st_en)).expect("draw");
+    let en = term.backend().to_string();
+    let hit = st_en.hits.gpu_detail.clone().expect("gpu_detail hitbox");
+    assert!(hit.close_btn.is_some() && hit.open_btn.is_some() && hit.runtimes_btn.is_some());
+    let close = hit.close_btn.unwrap();
+    let close_slice: String = (close.x..close.x + close.width)
+        .map(|x| term.backend().buffer()[(x, close.y)].symbol())
+        .collect();
+    assert_eq!(close_slice, "[× close]");
+    let (dirty, _) = st_en.on_mouse(
+        ratatui::crossterm::event::MouseEvent {
+            kind: ratatui::crossterm::event::MouseEventKind::Down(
+                ratatui::crossterm::event::MouseButton::Left,
+            ),
+            column: close.x + 1,
+            row: close.y,
+            modifiers: ratatui::crossterm::event::KeyModifiers::NONE,
+        },
+        &[],
+    );
+    assert!(dirty && st_en.gpu_detail.is_none());
+    insta::assert_snapshot!("gpu_detail", en);
+
+    let st_pt = sample_gpu_detail_state();
+    insta::assert_snapshot!("gpu_detail_pt_br", pt_br(st_pt, 120, 30));
 }
 
 /// The Name column keeps the file name and the `Path` column (on by default, last, taking the

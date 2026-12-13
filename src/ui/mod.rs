@@ -1537,4 +1537,84 @@ mod controller_tests {
         let _ = st.on_key(key(KeyCode::Right), &[], false);
         assert_eq!(st.proc_table.sort, view::ProcSort::Path);
     }
+
+    #[test]
+    fn gpu_detail_drawer_lifecycle_and_anticheat() {
+        let mut st = view::State::new(1000);
+        st.set_tab(view::Tab::Gpu);
+        st.procs = Some(Ok(vec![crate::model::Proc {
+            pid: 4242,
+            parent: 4,
+            name: "deadlock.exe".into(),
+            create: 77,
+            cpu: 31.2,
+            mem: 6 << 30,
+            ..Default::default()
+        }]));
+        st.gpu_procs = Some(Ok(vec![crate::model::GpuProc {
+            pid: 4242,
+            name: "deadlock.exe".into(),
+            local: 5 << 30,
+            non_local: 140 << 20,
+            committed: (5 << 30) + (320 << 20),
+            paged_override: None,
+            engines: Ok(vec![("3D".into(), 94.2), ("Copy".into(), 2.1)]),
+        }]));
+
+        // Enter on GPU tab opens docked GpuDetail drawer with zero process handles (path only, NO RunRuntimes).
+        let (dirty, eff) = st.on_key(key(KeyCode::Enter), &[], false);
+        assert!(dirty && st.gpu_detail.is_some() && st.modal == view::Modal::None);
+        assert!(matches!(
+            eff.as_slice(),
+            [Effect::ReadProcPath(t)] if t.pid == 4242 && t.name == "deadlock.exe" && t.create == 77
+        ));
+
+        // Up/Down stay ignored while GpuDetail is open so focus stays pinned.
+        let (dirty, eff) = st.on_key(key(KeyCode::Down), &[], false);
+        assert!(!dirty && eff.is_empty() && st.gpu_detail.is_some());
+
+        // Pressing `r` without RTSS hooked list refuses safely (ADR 0004) without emitting RunRuntimes.
+        let (dirty, eff) = st.on_key(key(KeyCode::Char('r')), &[], false);
+        assert!(dirty && eff.is_empty());
+        assert!(matches!(
+            st.runtimes.get(&4242),
+            Some((n, view::RuntimeStatus::Ready(Err(crate::model::Missing::Neutral(_))))) if n == "deadlock.exe"
+        ));
+
+        // Pressing `y` copies name before path resolves, then path once resolved.
+        let (_, eff) = st.on_key(key(KeyCode::Char('y')), &[], false);
+        assert!(matches!(
+            eff.as_slice(),
+            [Effect::CopyClipboard { text, label: "name" }] if text == "deadlock.exe"
+        ));
+        let target = crate::collect::proc_ctl::ProcTarget {
+            pid: 4242,
+            name: "deadlock.exe".into(),
+            create: 77,
+        };
+        st.finish_proc_path(&target, Ok(r"D:\Games\deadlock.exe".into()), None, None);
+        let (_, eff) = st.on_key(key(KeyCode::Char('y')), &[], false);
+        assert!(matches!(
+            eff.as_slice(),
+            [Effect::CopyClipboard { text, label: "path" }] if text == r"D:\Games\deadlock.exe"
+        ));
+
+        // Pressing `o` emits OpenLocation without closing the drawer.
+        let (_, eff) = st.on_key(key(KeyCode::Char('o')), &[], false);
+        assert!(matches!(eff.as_slice(), [Effect::OpenLocation(t)] if t.pid == 4242));
+        assert!(st.gpu_detail.is_some());
+
+        // Enter closes the drawer; re-open and Esc closes; re-open and tab switch closes.
+        let (dirty, _) = st.on_key(key(KeyCode::Enter), &[], false);
+        assert!(dirty && st.gpu_detail.is_none());
+        let _ = st.on_key(key(KeyCode::Enter), &[], false);
+        assert!(st.gpu_detail.is_some());
+        let _ = st.on_key(key(KeyCode::Esc), &[], false);
+        assert!(st.gpu_detail.is_none());
+        let _ = st.on_key(key(KeyCode::Enter), &[], false);
+        assert!(st.gpu_detail.is_some());
+        let _ = st.on_key(key(KeyCode::Char('1')), &[], false);
+        assert_eq!(st.tab, view::Tab::Overview);
+        assert!(st.gpu_detail.is_none());
+    }
 }
