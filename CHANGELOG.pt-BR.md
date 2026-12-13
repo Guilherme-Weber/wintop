@@ -8,6 +8,13 @@ Todas as mudanças relevantes do projeto. Formato baseado em
 
 ## [Não lançado]
 
+### Corrigido
+
+- **Caixa do jogo** com geração de quadros: o CPU busy / wait seguia os quadros apresentados,
+  inclusive os gerados (5,3 / 0,3 ms com DLSS frame generation 3x a 60 FPS reais). Agora vem dos
+  marcadores de apresentação do Reflex do próprio jogo, um por frame real, como no PresentMon, e
+  fica oculto num jogo com geração de quadros sem marcadores do Reflex.
+
 ## [1.7.1] - 2026-12-13
 
 ### Adicionado
