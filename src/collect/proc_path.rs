@@ -76,7 +76,7 @@ fn nt_image_path(pid: u32) -> Result<String, String> {
 }
 
 /// Device of each drive letter (`('C', "\Device\HarddiskVolume3")`).
-fn dos_devices() -> Vec<(char, String)> {
+pub(crate) fn dos_devices() -> Vec<(char, String)> {
     // SAFETY: no preconditions.
     let mask = unsafe { GetLogicalDrives() };
     let mut out = Vec::new();

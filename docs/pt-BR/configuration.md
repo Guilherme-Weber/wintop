@@ -34,6 +34,7 @@ O log de depuração (com `debug = true`) é gravado como `wintop-debug.log` na 
 | `proc_user_col` | booleano | `true` | `true`, `false` | Mostra ou esconde a coluna `Usuário` na aba **Processos**. Alterna na hora pelo menu `F2`. |
 | `proc_disk_col` | booleano | `true` | `true`, `false` | Mostra ou esconde a coluna de `Disco` real (separada da `E/S` lógica) na aba **Processos**. Alterna na hora pelo menu `F2`. |
 | `proc_conns_col` | booleano | `false` | `true`, `false` | Mostra ou esconde a coluna opcional `Conex.` (contagem de sockets TCP/UDP por processo via `GetExtendedTcpTable`/`GetExtendedUdpTable`, sem handles de processo) na aba **Processos**. As tabelas de sockets só são lidas enquanto a coluna está na tela; se uma não puder ser lida, a coluna mostra `falha` e a causa aparece no cabeçalho da tabela. Alterna na hora pelo menu `F2`. |
+| `proc_path_col` | booleano | `true` | `true`, `false` | Mostra ou esconde a coluna `Caminho` (caminho do executável pela classe 148, como caminho DOS) no fim da tabela da aba **Processos**; ela ocupa a largura que sobra e é a primeira a sair em tela estreita. Alterna na hora pelo menu `F2`. |
 | `graph_window` | texto | `"auto"` | `"auto"`, `"1m"`, `"5m"`, `"15m"` | Janela de tempo dos gráficos da aba **Geral** (`auto` = 1 amostra por subcoluna; janelas fixas usam max-pooling para preservar picos e um anel de 5 s em intervalos curtos). Alterna na hora com `w` ou no menu `F2`. |
 | `cpu_temp_alert_c` | inteiro | `90` | `0` (desligado) ou `50` a `115` | Limiar de temperatura da CPU (°C) para alertas na aba **Eventos** (com histerese de 2 °C). Muda na hora no menu `F2`. |
 | `gpu_temp_alert_c` | inteiro | `85` | `0` (desligado) ou `50` a `115` | Limiar de temperatura da GPU (°C) para alertas na aba **Eventos** (com histerese de 2 °C). Muda na hora no menu `F2`. |
@@ -59,6 +60,7 @@ debug = false
 proc_user_col = true
 proc_disk_col = true
 proc_conns_col = false
+proc_path_col = true
 graph_window = "auto"
 cpu_temp_alert_c = 90
 gpu_temp_alert_c = 85

@@ -161,6 +161,7 @@ impl State {
             proc_user_col: c.proc_user_col,
             proc_disk_col: c.proc_disk_col,
             proc_conns_col: c.proc_conns_col,
+            proc_path_col: c.proc_path_col,
             graph_window: c.graph_window,
             cpu_temp_alert_c: c.cpu_temp_alert_c,
             gpu_temp_alert_c: c.gpu_temp_alert_c,
@@ -674,19 +675,22 @@ impl State {
                 };
                 self.gpu_table.apply(step);
             }
-            // Skip hidden optional columns (`User`, `Disk`, `Conns`) when cycling sort on Processes tab.
+            // Skip hidden optional columns (`User`, `Disk`, `Conns`, `Path`) when cycling sort on
+            // the Processes tab.
             if self.tab == Tab::Processes {
                 let step = match input {
                     TableInput::PrevSort => TableInput::PrevSort,
                     _ => TableInput::NextSort,
                 };
-                for _ in 0..3 {
+                for _ in 0..4 {
                     let hidden = (self.proc_table.sort == super::procs_tab::ProcSort::User
                         && !self.proc_user_col)
                         || (self.proc_table.sort == super::procs_tab::ProcSort::Disk
                             && !self.proc_disk_col)
                         || (self.proc_table.sort == super::procs_tab::ProcSort::Conns
-                            && !self.proc_conns_col);
+                            && !self.proc_conns_col)
+                        || (self.proc_table.sort == super::procs_tab::ProcSort::Path
+                            && !self.proc_path_col);
                     if hidden {
                         self.proc_table.apply(step);
                     } else {

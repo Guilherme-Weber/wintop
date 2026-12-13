@@ -175,6 +175,8 @@ pub struct Config {
     pub proc_disk_col: bool,
     /// Show the `Conns` (TCP/UDP sockets) column on the Processes tab.
     pub proc_conns_col: bool,
+    /// Show the `Path` (executable path, class 148) column on the Processes tab.
+    pub proc_path_col: bool,
     /// Time window for Overview graphs (`auto`, `1m`, `5m`, `15m`).
     pub graph_window: GraphWindow,
     /// CPU temperature alert threshold in °C for the Events tab (`0` = disabled, else `50..=115`).
@@ -217,6 +219,7 @@ impl Default for Config {
             proc_user_col: true,
             proc_disk_col: true,
             proc_conns_col: false,
+            proc_path_col: true,
             graph_window: GraphWindow::Auto,
             cpu_temp_alert_c: DEFAULT_CPU_TEMP_ALERT_C,
             gpu_temp_alert_c: DEFAULT_GPU_TEMP_ALERT_C,
@@ -290,6 +293,7 @@ fn template(c: &Config) -> String {
          proc_user_col = {}\n\
          proc_disk_col = {}\n\
          proc_conns_col = {}\n\
+         proc_path_col = {}\n\
          \n\
          # Overview graph time window: \"auto\" (panel width), \"1m\", \"5m\", or \"15m\". Key: w.\n\
          graph_window = \"{}\"\n\
@@ -325,6 +329,7 @@ fn template(c: &Config) -> String {
         c.proc_user_col,
         c.proc_disk_col,
         c.proc_conns_col,
+        c.proc_path_col,
         c.graph_window.name(),
         c.cpu_temp_alert_c,
         c.gpu_temp_alert_c,
@@ -644,6 +649,12 @@ fn from_doc(doc: &DocumentMut, warn: &mut Vec<String>) -> Config {
             None => warn.push("config: proc_conns_col must be true or false".into()),
         }
     }
+    if let Some(v) = doc.get("proc_path_col") {
+        match v.as_bool() {
+            Some(b) => c.proc_path_col = b,
+            None => warn.push("config: proc_path_col must be true or false".into()),
+        }
+    }
     if let Some(v) = doc.get("graph_window") {
         match v.as_str().and_then(GraphWindow::parse) {
             Some(w) => c.graph_window = w,
@@ -741,6 +752,7 @@ fn update_doc(doc: &mut DocumentMut, c: &Config) {
     doc["proc_user_col"] = value(c.proc_user_col);
     doc["proc_disk_col"] = value(c.proc_disk_col);
     doc["proc_conns_col"] = value(c.proc_conns_col);
+    doc["proc_path_col"] = value(c.proc_path_col);
     doc["graph_window"] = value(c.graph_window.name());
     doc["cpu_temp_alert_c"] = value(i64::from(c.cpu_temp_alert_c));
     doc["gpu_temp_alert_c"] = value(i64::from(c.gpu_temp_alert_c));
@@ -1112,6 +1124,7 @@ mod tests {
                     back.proc_user_col,
                     back.proc_disk_col,
                     back.proc_conns_col,
+                    back.proc_path_col,
                     back.graph_window,
                     back.cpu_temp_alert_c,
                     back.gpu_temp_alert_c,
@@ -1125,6 +1138,7 @@ mod tests {
                     c.proc_user_col,
                     c.proc_disk_col,
                     c.proc_conns_col,
+                    c.proc_path_col,
                     c.graph_window,
                     c.cpu_temp_alert_c,
                     c.gpu_temp_alert_c,

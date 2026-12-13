@@ -8,12 +8,28 @@ All notable changes to this project. The format is based on
 
 ## [Unreleased]
 
+### Added
+
+- **Processes** tab: `Path` column with each executable's path (class 148, shown as a DOS path),
+  sortable, at the end of the table where it takes the spare width; on by default
+  (`proc_path_col`, also in `F2` Options -> Processes) and the first column dropped on a narrow
+  screen.
+
 ### Changed
 
 - **Overview** net box: the graph `scale` label moved from its own row above the graph to the
   right end of the rate line (`↑ ... max ...  ↓ ... max ...`), so the graph gets that row back and
   upload and download stay the same height. It keeps its own row only when the rate line has no
   room for it.
+
+### Fixed
+
+- **Processes** tab (elevated): the `Name` column showed the full NT path
+  (`\Device\HarddiskVolume5\...\app.exe`), because class 148 puts the whole path in
+  `ImageName`. The name is the file name again, which also fixes what compared it: ending a
+  process, affinity and priority failed with "already exited" (the identity check reads only the
+  file name), the critical-process list no longer matched, and the GPU tab showed paths as
+  process names.
 
 ## [1.7.0] - 2026-12-12
 

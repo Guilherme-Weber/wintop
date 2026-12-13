@@ -27,7 +27,7 @@ Every metric follows one rule: when running elevated, nothing fails silently. A 
 <details>
 <summary><strong>More screenshots: Processes, Process Detail, GPU per-process, Sensors, Events, and Options</strong></summary>
 
-<p><strong>Processes tab:</strong> zero-handle listing via <code>SystemFullProcessInformation</code> (class 148) with <code>User</code> and real <code>Disk</code> columns, process tree (<code>e</code>), live filter (<code>/</code>), process detail modal with live CPU/RAM mini-graphs and on-demand command line (<code>Enter</code>), CPU affinity grid (<code>a</code>) and priority picker (<code>n</code>) for a single process or full subtree, executable's folder in Explorer (<code>o</code>), and termination modal (<code>Del</code>).</p>
+<p><strong>Processes tab:</strong> zero-handle listing via <code>SystemFullProcessInformation</code> (class 148) with <code>User</code>, real <code>Disk</code>, and executable <code>Path</code> columns, process tree (<code>e</code>), live filter (<code>/</code>), process detail modal with live CPU/RAM mini-graphs and on-demand command line (<code>Enter</code>), CPU affinity grid (<code>a</code>) and priority picker (<code>n</code>) for a single process or full subtree, executable's folder in Explorer (<code>o</code>), and termination modal (<code>Del</code>).</p>
 <p><img src="docs/images/processes.png" alt="wintop Processes tab" width="100%" /></p>
 
 <p><strong>Process Detail (<code>Enter</code>):</strong> path, user, session, parent, start time, CPU and memory with live mini-graphs, real disk I/O, and the process's TCP and UDP sockets, all without opening the process; the command line is read only when you press <code>c</code>, and never on the running game or an RTSS-hooked app.</p>

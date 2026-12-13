@@ -34,6 +34,7 @@ Debug logs (when `debug = true`) are written as `wintop-debug.log` in the same d
 | `proc_user_col` | bool | `true` | `true`, `false` | Shows or hides the `User` column on the **Processes** tab. Toggled live in `F2` Options. |
 | `proc_disk_col` | bool | `true` | `true`, `false` | Shows or hides the real `Disk` column (separate from logical `I/O`) on the **Processes** tab. Toggled live in `F2` Options. |
 | `proc_conns_col` | bool | `false` | `true`, `false` | Shows or hides the optional `Conns` column (per-process TCP/UDP socket count via `GetExtendedTcpTable`/`GetExtendedUdpTable`, zero process handles) on the **Processes** tab. The socket tables are read only while the column is on screen; if one cannot be read, the column shows `fail` and the cause appears in the table header. Toggled live in `F2` Options. |
+| `proc_path_col` | bool | `true` | `true`, `false` | Shows or hides the `Path` column (executable path from class 148, as a DOS path) at the end of the **Processes** table; it takes the spare width and is the first column dropped on a narrow screen. Toggled live in `F2` Options. |
 | `graph_window` | string | `"auto"` | `"auto"`, `"1m"`, `"5m"`, `"15m"` | Time window shown by **Overview** graphs (`auto` = 1 sample per sub-column; fixed windows use peak-preserving max-pooling and a 5 s coarse ring for short refresh intervals). Cycled live with `w` or in `F2` Options. |
 | `cpu_temp_alert_c` | integer | `90` | `0` (off) or `50` to `115` | CPU temperature threshold (°C) for **Events** tab alerts (with 2 °C hysteresis). Changed live in `F2` Options. |
 | `gpu_temp_alert_c` | integer | `85` | `0` (off) or `50` to `115` | GPU temperature threshold (°C) for **Events** tab alerts (with 2 °C hysteresis). Changed live in `F2` Options. |
@@ -59,6 +60,7 @@ debug = false
 proc_user_col = true
 proc_disk_col = true
 proc_conns_col = false
+proc_path_col = true
 graph_window = "auto"
 cpu_temp_alert_c = 90
 gpu_temp_alert_c = 85

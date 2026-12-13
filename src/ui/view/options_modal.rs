@@ -112,6 +112,7 @@ impl OptionsSection {
                 OptionItem::UserColumn,
                 OptionItem::DiskColumn,
                 OptionItem::ConnsColumn,
+                OptionItem::PathColumn,
             ],
             Self::Alerts => &[
                 OptionItem::FrametimeAlert,
@@ -162,6 +163,7 @@ pub enum OptionItem {
     UserColumn,
     DiskColumn,
     ConnsColumn,
+    PathColumn,
     FrametimeAlert,
     CpuTempAlert,
     GpuTempAlert,
@@ -188,6 +190,7 @@ impl OptionItem {
             Self::UserColumn => "User column",
             Self::DiskColumn => "Disk column",
             Self::ConnsColumn => "Connections column",
+            Self::PathColumn => "Path column",
             Self::FrametimeAlert => "Frametime alert",
             Self::CpuTempAlert => "CPU temp alert",
             Self::GpuTempAlert => "GPU temp alert",
@@ -361,6 +364,9 @@ pub(super) fn apply_item(st: &mut State, item: OptionItem, dir: i8) -> bool {
         OptionItem::ConnsColumn => {
             st.proc_conns_col = !st.proc_conns_col;
         }
+        OptionItem::PathColumn => {
+            st.proc_path_col = !st.proc_path_col;
+        }
         OptionItem::FrametimeAlert => {
             let step = if dir == 0 { 1 } else { dir };
             st.frametime_alert_ms = step_frametime_alert(st.frametime_alert_ms, step);
@@ -463,6 +469,10 @@ fn control_value(st: &State, item: OptionItem) -> ControlValue {
         OptionItem::ConnsColumn => ControlValue::Toggle {
             on: st.proc_conns_col,
             note: Some(format!("({})", tr("TCP/UDP sockets"))),
+        },
+        OptionItem::PathColumn => ControlValue::Toggle {
+            on: st.proc_path_col,
+            note: Some(format!("({})", tr("executable location"))),
         },
         OptionItem::FrametimeAlert => {
             let fps = (1000.0 / st.frametime_alert_ms.max(1.0)).round() as u32;
