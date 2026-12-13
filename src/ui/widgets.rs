@@ -115,7 +115,7 @@ fn baseline_char(g: Glyphs, invert: bool) -> char {
 }
 
 /// Como colorir o gráfico.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum GraphColor {
     /// Gradiente pela altura da linha (gráficos altos: CPU, GPU).
     Height,

@@ -3571,3 +3571,112 @@ font-variant-ligatures:none}}
     );
     (html, format!("{width},{height}"))
 }
+
+#[test]
+fn vacated_sixel_runs_only_erase_blank_uncovered_cells() {
+    let mut buf = ratatui::buffer::Buffer::empty(ratatui::layout::Rect::new(0, 0, 20, 6));
+    // Row 4 cols 2..8 now holds new wrapped legend text written by ratatui; cols 8..12 are blank.
+    for (i, ch) in "legend".chars().enumerate() {
+        buf[(2 + i as u16, 4)].set_char(ch);
+    }
+    let prev = vec![super::sixel::SixelItem::Meter {
+        rect: ratatui::layout::Rect::new(2, 2, 10, 3),
+        value: 0.5,
+    }];
+    // Rect shrank from height 3 (rows 2..5) to height 2 (rows 2..4).
+    let cur = vec![super::sixel::SixelItem::Meter {
+        rect: ratatui::layout::Rect::new(2, 2, 10, 2),
+        value: 0.5,
+    }];
+    let mut runs = Vec::new();
+    super::collect_vacated_sixel_runs(&prev, &cur, &buf, &mut runs);
+    // Only the blank tail (cols 8..12 on row 4) needs space-erasing; "legend" is untouched.
+    assert_eq!(runs, vec![(8, 4, 4)]);
+}
+
+#[test]
+fn overview_game_detect_and_exit_keeps_box_heights_stable() {
+    let mut st = filled();
+    // Simulate a realistic shared-VRAM breakdown that fits on 1 line without `game` and wraps to
+    // 2 lines once `game` appears as a separate segment (reproducing the reported 1-line jump).
+    let make_slow = |with_game_proc: bool| {
+        let mut s = slow();
+        if let Ok(gpus) = &mut s.gpus {
+            gpus[0].shared = Ok(crate::model::VramBreakdown {
+                total: 16 * GB,
+                used: 300 * MB,
+                segments: vec![
+                    (crate::model::VramKind::App, 150 * MB),
+                    (crate::model::VramKind::Compositor, 10 * MB),
+                    (crate::model::VramKind::Browser, 20 * MB),
+                    (crate::model::VramKind::System, 30 * MB),
+                    (crate::model::VramKind::Free, 15 * GB),
+                ],
+                processes: if with_game_proc {
+                    vec![crate::model::VramProc {
+                        pid: 4242,
+                        name: "game.exe".into(),
+                        local: 42 * MB,
+                        kind: crate::model::VramKind::App,
+                    }]
+                } else {
+                    vec![]
+                },
+            });
+            if with_game_proc && let Ok(v) = &mut gpus[0].vram {
+                v.processes = vec![crate::model::VramProc {
+                    pid: 4242,
+                    name: "game.exe".into(),
+                    local: 2 * GB,
+                    kind: crate::model::VramKind::App,
+                }];
+            }
+        }
+        if with_game_proc {
+            s.game_ram = Some((4242, 660 * MB));
+        }
+        s
+    };
+    let game_box_row = |out: &str| {
+        out.lines()
+            .position(|l| l.contains("╭ game") || l.contains("─ game"))
+            .expect("game box border must be present")
+    };
+
+    // 1. Idle (no game)
+    st.push_slow(make_slow(false));
+    let mut idle_fps = game();
+    idle_fps.game = neutral("no game in focus");
+    st.push_fps(idle_fps.clone());
+    let out_idle = render(&mut st, 210, 52);
+    let y_idle = game_box_row(&out_idle);
+
+    // 2. Game detected + allocates VRAM/shared VRAM + GPU throttles
+    let mut active_fps = game();
+    if let Ok(g) = &mut active_fps.game {
+        g.pid = 4242;
+    }
+    st.push_fps(active_fps);
+    st.push_slow(make_slow(true));
+    let mut f = fast(2);
+    if let Ok(gpus) = &mut f.gpus {
+        gpus[0].throttle = Ok(vec!["power cap", "thermal"]);
+    }
+    st.push_fast(f);
+    let out_game = render(&mut st, 210, 52);
+    let y_game = game_box_row(&out_game);
+    assert_eq!(
+        y_game, y_idle,
+        "game box jumped from row {y_idle} to {y_game} when game was detected"
+    );
+
+    // 3. Game exits
+    st.push_fps(idle_fps);
+    st.push_slow(make_slow(false));
+    let out_exit = render(&mut st, 210, 52);
+    let y_exit = game_box_row(&out_exit);
+    assert_eq!(
+        y_exit, y_idle,
+        "game box jumped from row {y_idle} to {y_exit} when game exited"
+    );
+}
