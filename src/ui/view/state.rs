@@ -778,7 +778,15 @@ pub struct State {
     pub notice: Option<String>,
     /// Por PID, com o nome do processo lido (PID reaproveitado por outro não herda o resultado).
     pub runtimes: HashMap<u32, (String, RuntimeStatus)>,
+    /// Latched Overview `top_h` keyed by geometry/disk/GPU state so transient VRAM/shared legend
+    /// or throttle wraps never jump the top/bottom split or resize the `game` box when a game
+    /// opens or exits.
+    pub(super) overview_top_h: Option<(OverviewTopKey, u16)>,
 }
+
+/// Cache key for the latched Overview `top_h` split:
+/// `(body_w, body_h, hide_game, disk_rows, gpu_sel, has_slow_vram)`.
+pub(super) type OverviewTopKey = (u16, u16, bool, u16, usize, bool);
 
 impl State {
     pub fn new(interval_ms: u64) -> Self {

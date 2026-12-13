@@ -149,6 +149,10 @@ pub(super) struct PreparedGpu {
     cells: Vec<EngineCell>,
     with_session: Vec<Line<'static>>,
     phys_only: Vec<Line<'static>>,
+    /// Baseline legend height computed without `game_pid` so `snap_top_height` never shifts the
+    /// Overview split (`top_h` / `game` box) when a game starts, allocates VRAM, or exits.
+    snap_legends_h: u16,
+    has_slow_vram: bool,
 }
 
 struct GpuLayout {
@@ -160,10 +164,9 @@ struct GpuLayout {
 }
 
 impl PreparedGpu {
-    fn layout(&self, inner_h: u16) -> GpuLayout {
+    fn layout_with_legends(&self, inner_h: u16, legends_h: u16) -> GpuLayout {
         let card_h = self.details.card.len() as u16;
         let bars_h = if self.unified_vram { 1 } else { 2 };
-        let legends_h = (self.details.vram_legend.len() + self.details.shared_legend.len()) as u16;
         let with_session_h = self.with_session.len() as u16;
         let phys_only_h = self.phys_only.len() as u16;
         let use_session = inner_h >= bars_h + legends_h + card_h + 1 + with_session_h + 4;
@@ -182,6 +185,19 @@ impl PreparedGpu {
             avail_top,
             use_session,
         }
+    }
+
+    fn layout(&self, inner_h: u16) -> GpuLayout {
+        let legends_h = (self.details.vram_legend.len() + self.details.shared_legend.len()) as u16;
+        self.layout_with_legends(inner_h, legends_h)
+    }
+
+    fn snap_layout(&self, inner_h: u16) -> GpuLayout {
+        self.layout_with_legends(inner_h, self.snap_legends_h)
+    }
+
+    pub(super) fn has_slow_vram(&self) -> bool {
+        self.has_slow_vram
     }
 }
 
@@ -202,6 +218,16 @@ fn prepare_gpu_inner(st: &State, g: &Gpu, inner_w: u16) -> PreparedGpu {
     let phys_only = phys_and_session_lines(st, details.phys_spans.as_deref(), inner_w, false);
     let cells = engine_cells(g, engine);
     let unified_vram = g.power_is_apu && g.dedicated.is_ok() && g.shared.is_ok();
+    let slow = st.slow_of(g);
+    let has_slow_vram = slow.is_some();
+    let snap_legends_h = if unified_vram {
+        details.vram_legend.len() as u16
+    } else if details.game_pid.is_some() {
+        (vram_legend(slow.map(|s| &s.vram), None, inner_w).len()
+            + vram_legend(slow.map(|s| &s.shared), None, inner_w).len()) as u16
+    } else {
+        (details.vram_legend.len() + details.shared_legend.len()) as u16
+    };
     PreparedGpu {
         inner_w,
         engine,
@@ -211,6 +237,8 @@ fn prepare_gpu_inner(st: &State, g: &Gpu, inner_w: u16) -> PreparedGpu {
         cells,
         with_session,
         phys_only,
+        snap_legends_h,
+        has_slow_vram,
     }
 }
 
@@ -227,7 +255,7 @@ pub(super) fn snap_top_height(
         return top_h;
     };
     let n_cells = p.cells.len() as u16;
-    let avail_top = p.layout(top_h.saturating_sub(2)).avail_top;
+    let avail_top = p.snap_layout(top_h.saturating_sub(2)).avail_top;
     if n_cells < 2 || avail_top < n_cells * 2 || avail_top.is_multiple_of(n_cells) {
         return top_h;
     }
@@ -239,7 +267,7 @@ pub(super) fn snap_top_height(
         if cand < min_top || cand > max_top {
             continue;
         }
-        let avail = p.layout(cand.saturating_sub(2)).avail_top;
+        let avail = p.snap_layout(cand.saturating_sub(2)).avail_top;
         if n_cells >= 2 && avail >= n_cells * 2 && avail.is_multiple_of(n_cells) {
             return cand;
         }

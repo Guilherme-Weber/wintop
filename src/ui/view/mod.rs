@@ -729,7 +729,7 @@ fn draw_help(frame: &mut Frame<'_>, area: Rect, offset: &mut usize, max: &mut us
     );
 }
 
-fn draw_overview(frame: &mut Frame<'_>, body: Rect, st: &State) {
+fn draw_overview(frame: &mut Frame<'_>, body: Rect, st: &mut State) {
     // Uma caixa ampliada ocupa a aba inteira.
     if let Some(z) = st.zoom()
         && !(st.hide_game() && z == Zoom::Game)
@@ -788,7 +788,29 @@ fn draw_overview(frame: &mut Frame<'_>, body: Rect, st: &State) {
         let max_top = body.height.saturating_sub(bottom_min);
         ((body.height * 58 / 100).max(TOP_MIN).min(max_top), max_top)
     };
-    let top_h = snap_top_height(gpu_prep.as_ref(), want_top, TOP_MIN.min(max_top), max_top);
+    let gpu_sel = st
+        .fast
+        .as_ref()
+        .and_then(|f| f.gpus.as_ref().ok())
+        .map_or(0, |list| st.gpu_index(list.len()));
+    let has_slow_vram = gpu_prep
+        .as_ref()
+        .is_some_and(gpu::PreparedGpu::has_slow_vram);
+    let top_key = (
+        body.width,
+        body.height,
+        st.hide_game(),
+        disk_rows,
+        gpu_sel,
+        has_slow_vram,
+    );
+    let (top_h, latch_top) = match st.overview_top_h {
+        Some((k, h)) if k == top_key && h >= TOP_MIN.min(max_top) && h <= max_top => (h, None),
+        _ => {
+            let h = snap_top_height(gpu_prep.as_ref(), want_top, TOP_MIN.min(max_top), max_top);
+            (h, gpu_prep.is_some().then_some((top_key, h)))
+        }
+    };
     let [top, bottom] =
         Layout::vertical([Constraint::Length(top_h), Constraint::Min(0)]).areas(body);
     let at = |col: Rect, band: Rect| Rect::new(col.x, band.y, col.width, band.height);
@@ -806,6 +828,10 @@ fn draw_overview(frame: &mut Frame<'_>, body: Rect, st: &State) {
             Layout::vertical([Constraint::Length(disks_h), Constraint::Min(4)]).areas(right);
         draw_disks(frame, disks, st, &order, Some((right_inner_w, notes)));
         draw_game(frame, game, st);
+    }
+    drop(order);
+    if let Some(entry) = latch_top {
+        st.overview_top_h = Some(entry);
     }
 }
 
