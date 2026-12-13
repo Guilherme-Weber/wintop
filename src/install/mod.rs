@@ -47,14 +47,17 @@ mod task;
 mod uninstall;
 
 use acl::{check_tree, is_link, secure, secure_owner_tree, unsafe_acl};
-use exe::{installed_version, read_modules, read_own_exe, replace_exe, write_protected_modules};
+use exe::{
+    installed_version, read_modules, read_own_exe, read_terminal, replace_exe,
+    write_protected_modules, write_protected_terminal,
+};
 use task::{TASK, create_shortcut, register_task};
 use uninstall::register_uninstall;
 
 pub use acl::trusted_file;
 pub use exe::{
     MODULE_FILES, Mode, PendingRestart, apply_update, mode, remove_stale_old,
-    validate_required_modules,
+    validate_required_modules, validate_required_terminal,
 };
 pub use task::run_task;
 pub use uninstall::uninstall;
@@ -124,12 +127,17 @@ pub fn install() -> Result<(), String> {
     // Program Files (o que o wintop criar nela seria do usuário, com controle total).
     secure(&dir, true)?;
     check_tree(&dir)?;
+    let tdir = dir.join(crate::terminal::TERMINAL_DIR);
+    let term_exe = tdir.join(crate::terminal::TERMINAL_EXE);
     if !same_file(&me, &exe) {
-        // Os módulos são lidos na memória pelo `userfile` antes de tocar o destino: sem TOCTOU
-        // entre a validação e a cópia, e sem deixar a instalação pela metade em caso de erro.
+        // Os módulos e o terminal portátil são lidos na memória pelo `userfile` antes de tocar o
+        // destino: sem TOCTOU entre a validação e a cópia, e sem deixar a instalação pela metade
+        // em caso de erro.
         let modules = read_modules(&here.join("modules"))?;
+        let terminal = read_terminal(&here.join(crate::terminal::TERMINAL_DIR))?;
         let before = installed_version(&exe);
         write_protected_modules(&dir.join("modules"), &modules)?;
+        write_protected_terminal(&tdir, &exe, &terminal)?;
         replace_exe(&exe_bytes, &exe)?;
         match before {
             Some(v) => println!(
@@ -139,15 +147,25 @@ pub fn install() -> Result<(), String> {
             ),
             None => println!("copied to {}", dir.display()),
         }
+    } else if term_exe.is_file() {
+        // Re-running `--install` from Program Files refreshes the hardened settings.json and task.
+        write_protected_terminal(&tdir, &exe, &[])?;
     }
-    // Depois da cópia: tudo o que o wintop elevado executa ou carrega (o exe e os módulos do
-    // PawnIO) com dono Administradores e protegido.
+    if !term_exe.is_file() {
+        return Err(format!(
+            "{} not found: reinstall from the full zip or setup.exe",
+            term_exe.display()
+        ));
+    }
+    // Depois da cópia: tudo o que o wintop elevado executa ou carrega (exe, módulos do PawnIO e
+    // terminal portátil com settings.json) com dono Administradores e protegido.
     secure_owner_tree(&dir)?;
     check_tree(&dir)?;
     let user = crate::win::user_sid().ok_or("could not read the user SID")?;
-    register_task(&exe, &user)?;
+    let task_args = crate::terminal::task_arguments(&exe);
+    register_task(&term_exe, Some(&task_args), &user)?;
     println!(
-        "scheduled task \"{TASK}\" created (runs {} elevated)",
+        "scheduled task \"{TASK}\" created (runs {} elevated via portable Windows Terminal)",
         exe.display()
     );
     // O atalho é gerado na pasta protegida e copiado para o Menu Iniciar pelo `userfile`
@@ -284,22 +302,28 @@ mod tests {
 
     #[test]
     fn xml_da_tarefa() {
-        let x = task_xml(
-            Path::new(r"C:\Program Files\wintop\wintop.exe"),
-            "S-1-5-21-1-2-3-1001",
-        );
+        let exe = Path::new(r"C:\Program Files\wintop\wintop.exe");
+        let term = Path::new(r"C:\Program Files\wintop\terminal\WindowsTerminal.exe");
+        let args = crate::terminal::task_arguments(exe);
+        let x = task_xml(term, Some(&args), "S-1-5-21-1-2-3-1001");
         assert!(x.contains("<RunLevel>HighestAvailable</RunLevel>"));
         assert!(x.contains("<LogonType>InteractiveToken</LogonType>"));
         assert!(
             x.contains("<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>"),
             "sem limite de tempo"
         );
-        assert!(x.contains(r"<Command>C:\Program Files\wintop\wintop.exe</Command>"));
+        assert!(
+            x.contains(r"<Command>C:\Program Files\wintop\terminal\WindowsTerminal.exe</Command>")
+        );
+        assert!(x.contains(
+            r"<Arguments>-w new --title wintop --suppressApplicationTitle -- &quot;C:\Program Files\wintop\wintop.exe&quot;</Arguments>"
+        ));
         assert!(!x.contains("<Triggers>"), "só sob demanda");
         // Caracteres especiais do caminho e do usuário escapados.
-        let y = task_xml(Path::new(r"C:\a&b<c>\w.exe"), "S-1&<x>");
+        let y = task_xml(Path::new(r"C:\a&b<c>\w.exe"), None, "S-1&<x>");
         assert!(y.contains(r"C:\a&amp;b&lt;c&gt;\w.exe"), "{y}");
         assert!(y.contains("<UserId>S-1&amp;&lt;x&gt;</UserId>"), "{y}");
+        assert!(!y.contains("<Arguments>"), "{y}");
     }
 
     #[test]
@@ -430,7 +454,7 @@ mod tests {
             .spawn()
             .unwrap();
         let modules = vec![("AMDFamily17.bin".into(), b"mod".to_vec())];
-        let r = apply_portable(&dir, b"MZnew", &modules);
+        let r = apply_portable(&dir, b"MZnew", &modules, &[]);
         if r.is_err() {
             let _ = child.kill();
         }
@@ -452,7 +476,7 @@ mod tests {
         assert!(std::fs::rename(dir.join("wintop.exe"), dir.join("x.exe")).is_err());
         drop(pending);
         // Segunda troca com o .old ainda em execução.
-        let r = apply_portable(&dir, b"MZnew2", &[]);
+        let r = apply_portable(&dir, b"MZnew2", &[], &[]);
         let _ = child.kill();
         let _ = child.wait();
         drop(r.unwrap());
@@ -477,6 +501,61 @@ mod tests {
         remove_stale_old(&Mode::Portable(dir.clone()));
         let n = names();
         assert!(!n.iter().any(|x| is_old_exe(x)), "{n:?}");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// Portable update with a complete `terminal/` payload writes nested allowlist files,
+    /// `.portable`, `VERSION`, and a hardened `settings/settings.json` pointing to `dir/wintop.exe`,
+    /// skips binary rewrites when `VERSION` already matches, and cleans `*.old` leftovers on start.
+    #[test]
+    fn portable_update_installs_terminal_and_cleans_stale_old() {
+        let tmp = std::env::temp_dir().join(format!("wintop-term-upd-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let dir = tmp.join("port");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("wintop.exe"), b"MZold").unwrap();
+
+        let mut term: Vec<(String, Vec<u8>)> = crate::terminal::WT_ZIP_ALLOWLIST
+            .iter()
+            .map(|&rel| {
+                let bytes = if rel.ends_with(".exe") {
+                    b"MZwt".to_vec()
+                } else {
+                    b"payload".to_vec()
+                };
+                (rel.to_string(), bytes)
+            })
+            .collect();
+        term.push((
+            crate::terminal::VERSION_FILE.to_string(),
+            format!("{}\n", crate::terminal::WT_VERSION).into_bytes(),
+        ));
+
+        let pending = apply_portable(&dir, b"MZnew", &[], &term).expect("portable update");
+        drop(pending);
+
+        let tdir = dir.join(crate::terminal::TERMINAL_DIR);
+        assert!(tdir.join(crate::terminal::PORTABLE_MARKER).is_file());
+        assert_eq!(
+            std::fs::read_to_string(tdir.join(crate::terminal::VERSION_FILE))
+                .unwrap()
+                .trim(),
+            crate::terminal::WT_VERSION
+        );
+        assert!(
+            tdir.join(r"Microsoft.UI.Xaml\Assets\NoiseAsset_256x256_PNG.png")
+                .is_file()
+        );
+        let settings = std::fs::read_to_string(tdir.join(r"settings\settings.json")).unwrap();
+        assert!(settings.contains(r#""showTabsInTitlebar": false"#));
+        assert!(settings.contains(r#""experimental.detectURLs": false"#));
+
+        // Leftover `*.old` inside `terminal/` is cleaned up on the next launch.
+        let leftover = tdir.join("TerminalApp.dll.old");
+        std::fs::write(&leftover, b"stale").unwrap();
+        remove_stale_old(&Mode::Portable(dir));
+        assert!(!leftover.exists());
+
         let _ = std::fs::remove_dir_all(&tmp);
     }
 

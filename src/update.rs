@@ -365,6 +365,8 @@ pub struct Package {
     pub exe: Vec<u8>,
     /// (nome do arquivo em `modules\`, conteúdo).
     pub modules: Vec<(String, Vec<u8>)>,
+    /// (caminho relativo em `terminal/`, conteúdo) — vazio em pacotes pré-1.8.0.
+    pub terminal: Vec<(String, Vec<u8>)>,
 }
 
 /// Arquivos de `modules\` que a atualização leva (os mesmos da instalação).
@@ -528,7 +530,36 @@ pub fn unpack(verified: VerifiedZip<'_>, version: &str) -> Result<Package, Strin
     crate::install::validate_required_modules(&modules, |f| {
         format!("modules/{f} not in the package")
     })?;
-    Ok(Package { exe, modules })
+    let term_prefix = format!("{root}{}/", crate::terminal::TERMINAL_DIR);
+    let mut terminal = Vec::new();
+    let mut has_terminal = false;
+    for &(ref name, m, c, s, l) in &entries {
+        let Some(rel) = name.strip_prefix(&term_prefix) else {
+            continue;
+        };
+        if rel.is_empty() || rel.ends_with('/') {
+            continue;
+        }
+        if !crate::terminal::is_allowed_rel_path(rel) {
+            return Err(format!("disallowed terminal entry in package: {rel:?}"));
+        }
+        has_terminal = true;
+        // `settings/settings.json` is always regenerated from code with the real executable path.
+        if rel == "settings/settings.json" {
+            continue;
+        }
+        terminal.push((rel.to_string(), zip_read(z, m, c, s, l)?));
+    }
+    if has_terminal {
+        crate::install::validate_required_terminal(&terminal, |f| {
+            format!("terminal/{f} not in the package")
+        })?;
+    }
+    Ok(Package {
+        exe,
+        modules,
+        terminal,
+    })
 }
 
 /// Baixa e confere a release `version` (rejeita versão inválida ou downgrade).
@@ -670,7 +701,7 @@ pub fn spawn_apply(version: String, mode: Mode) -> ApplyHandle {
         apply_with_guards(
             phase,
             || download(&version),
-            |pkg| crate::install::apply_update(&mode, &pkg.exe, &pkg.modules),
+            |pkg| crate::install::apply_update(&mode, &pkg.exe, &pkg.modules, &pkg.terminal),
         )
     })
 }
@@ -907,6 +938,65 @@ mod tests {
             ("../evil.dll", b"x"),
         ]);
         assert!(unpack(VerifiedZip(&z), "1.2.0").is_err());
+
+        // Package carrying a complete allowlisted `terminal/` tree unpacks cleanly, omits
+        // untrusted `settings/settings.json`, and rejects disallowed binaries like Settings.Editor.dll.
+        let mut full_entries: Vec<(String, Vec<u8>)> = vec![
+            (
+                "wintop-1.8.0-windows-x64/wintop.exe".into(),
+                b"MZexe".to_vec(),
+            ),
+            (
+                "wintop-1.8.0-windows-x64/modules/AMDFamily17.bin".into(),
+                b"mod".to_vec(),
+            ),
+            (
+                "wintop-1.8.0-windows-x64/modules/IntelMSR.bin".into(),
+                b"intel".to_vec(),
+            ),
+            (
+                "wintop-1.8.0-windows-x64/terminal/.portable".into(),
+                Vec::new(),
+            ),
+            (
+                "wintop-1.8.0-windows-x64/terminal/VERSION".into(),
+                b"1.25.3131.0\n".to_vec(),
+            ),
+            (
+                "wintop-1.8.0-windows-x64/terminal/settings/settings.json".into(),
+                b"{}".to_vec(),
+            ),
+        ];
+        for &rel in crate::terminal::WT_ZIP_ALLOWLIST {
+            let data = if rel.ends_with(".exe") {
+                b"MZwt".to_vec()
+            } else {
+                b"data".to_vec()
+            };
+            full_entries.push((format!("wintop-1.8.0-windows-x64/terminal/{rel}"), data));
+        }
+        let refs: Vec<(&str, &[u8])> = full_entries
+            .iter()
+            .map(|(n, d)| (n.as_str(), d.as_slice()))
+            .collect();
+        let pkg = unpack(VerifiedZip(&zip(&refs)), "1.8.0").expect("full 1.8.0 package");
+        assert!(
+            !pkg.terminal
+                .iter()
+                .any(|(n, _)| n == "settings/settings.json")
+        );
+        assert!(pkg.terminal.iter().any(|(n, _)| n == "WindowsTerminal.exe"));
+
+        // Disallowed terminal binary (e.g. Microsoft.Terminal.Settings.Editor.dll) is rejected.
+        full_entries.push((
+            "wintop-1.8.0-windows-x64/terminal/Microsoft.Terminal.Settings.Editor.dll".into(),
+            b"MZbad".to_vec(),
+        ));
+        let refs_bad: Vec<(&str, &[u8])> = full_entries
+            .iter()
+            .map(|(n, d)| (n.as_str(), d.as_slice()))
+            .collect();
+        assert!(unpack(VerifiedZip(&zip(&refs_bad)), "1.8.0").is_err());
     }
 
     /// A comparação de versões decide a oferta e barra o downgrade: propriedades sobre versões
@@ -987,12 +1077,39 @@ mod tests {
             ),
             ("wintop-1.2.0-windows-x64/modules/IntelMSR.bin", b"intel", 8),
         ]);
+        let mut zt_entries: Vec<(String, Vec<u8>)> = vec![
+            (
+                "wintop-1.2.0-windows-x64/wintop.exe".into(),
+                b"MZexe".to_vec(),
+            ),
+            (
+                "wintop-1.2.0-windows-x64/modules/AMDFamily17.bin".into(),
+                b"mod".to_vec(),
+            ),
+            (
+                "wintop-1.2.0-windows-x64/modules/IntelMSR.bin".into(),
+                b"intel".to_vec(),
+            ),
+        ];
+        for &rel in crate::terminal::WT_ZIP_ALLOWLIST {
+            let data = if rel.ends_with(".exe") {
+                b"MZ".to_vec()
+            } else {
+                b"x".to_vec()
+            };
+            zt_entries.push((format!("wintop-1.2.0-windows-x64/terminal/{rel}"), data));
+        }
+        let zt_refs: Vec<(&str, &[u8])> = zt_entries
+            .iter()
+            .map(|(n, d)| (n.as_str(), d.as_slice()))
+            .collect();
+        let zt = zip(&zt_refs);
         for n in 0..z0.len() {
             let _ = unpack(VerifiedZip(&z0[..n]), "1.2.0");
         }
-        crate::fuzz::run("zip_updater", &[z0, z8], 512, |_, b| {
-            // Pacote aceito: exe executável, só módulos da lista fechada, sem repetição, e os
-            // `.bin` obrigatórios presentes.
+        crate::fuzz::run("zip_updater", &[z0, z8, zt], 1536, |_, b| {
+            // Pacote aceito: exe executável, só módulos/terminal da lista fechada, sem repetição,
+            // e os obrigatórios presentes.
             if let Ok(p) = unpack(VerifiedZip(b), "1.2.0") {
                 assert!(p.exe.starts_with(b"MZ"));
                 for (i, (n, _)) in p.modules.iter().enumerate() {
@@ -1001,6 +1118,19 @@ mod tests {
                 }
                 for f in MODULE_FILES.iter().filter(|f| f.ends_with(".bin")) {
                     assert!(p.modules.iter().any(|(n, _)| n == f), "{f}");
+                }
+                if !p.terminal.is_empty() {
+                    for (i, (n, data)) in p.terminal.iter().enumerate() {
+                        assert!(crate::terminal::is_allowed_rel_path(n), "{n}");
+                        assert_ne!(n, "settings/settings.json");
+                        assert!(!p.terminal[..i].iter().any(|(o, _)| o == n), "{n}");
+                        if n.ends_with(".exe") {
+                            assert!(data.starts_with(b"MZ"), "{n}");
+                        }
+                    }
+                    for &req in crate::terminal::WT_ZIP_ALLOWLIST {
+                        assert!(p.terminal.iter().any(|(n, _)| n == req), "{req}");
+                    }
                 }
             }
         });
@@ -1048,6 +1178,7 @@ mod tests {
                     Ok(Package {
                         exe: Vec::new(),
                         modules: Vec::new(),
+                        terminal: Vec::new(),
                     })
                 },
                 |_| {
@@ -1075,6 +1206,7 @@ mod tests {
                     Ok(Package {
                         exe: Vec::new(),
                         modules: Vec::new(),
+                        terminal: Vec::new(),
                     })
                 },
                 |_| {
@@ -1152,9 +1284,13 @@ mod real {
         );
         let v = latest_version().expect("releases/latest");
         let pkg = download(&v).expect("pacote");
-        let _ =
-            crate::install::apply_update(&crate::install::Mode::Installed, &pkg.exe, &pkg.modules)
-                .expect("troca");
+        let _ = crate::install::apply_update(
+            &crate::install::Mode::Installed,
+            &pkg.exe,
+            &pkg.modules,
+            &pkg.terminal,
+        )
+        .expect("troca");
         let exe = crate::install::install_dir().unwrap().join("wintop.exe");
         let out = std::process::Command::new(&exe)
             .arg("--version")

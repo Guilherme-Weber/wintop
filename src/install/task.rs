@@ -6,13 +6,16 @@ use super::*;
 pub(super) const TASK: &str = "wintop";
 
 /// XML da tarefa (o `schtasks` quer UTF-16). `user`: SID de quem roda.
-pub fn task_xml(exe: &Path, user: &str) -> String {
+pub fn task_xml(command: &Path, arguments: Option<&str>, user: &str) -> String {
     let esc = |s: &str| {
         s.replace('&', "&amp;")
             .replace('<', "&lt;")
             .replace('>', "&gt;")
             .replace('"', "&quot;")
     };
+    let args_tag = arguments
+        .filter(|a| !a.is_empty())
+        .map_or_default(|a| format!("\n      <Arguments>{}</Arguments>", esc(a)));
     format!(
         r#"<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
@@ -44,13 +47,13 @@ pub fn task_xml(exe: &Path, user: &str) -> String {
   </Settings>
   <Actions Context="Author">
     <Exec>
-      <Command>{}</Command>
+      <Command>{}</Command>{args_tag}
     </Exec>
   </Actions>
 </Task>
 "#,
         esc(user),
-        esc(&exe.to_string_lossy())
+        esc(&command.to_string_lossy())
     )
 }
 
@@ -111,14 +114,18 @@ pub(super) fn with_task_folder<T>(
 
 /// Registra (ou atualiza) a tarefa agendada `wintop` em memória via `ITaskService`, sem XML em
 /// disco nem subprocesso `schtasks.exe`, com SDDL explícito sem `CREATOR OWNER`.
-pub(super) fn register_task(exe: &Path, user: &str) -> Result<(), String> {
+pub(super) fn register_task(
+    command: &Path,
+    arguments: Option<&str>,
+    user: &str,
+) -> Result<(), String> {
     use windows::Win32::System::TaskScheduler::{
         TASK_CREATE_OR_UPDATE, TASK_LOGON_INTERACTIVE_TOKEN,
     };
     use windows::Win32::System::Variant::VARIANT;
     use windows::core::BSTR;
 
-    let xml = task_xml(exe, user);
+    let xml = task_xml(command, arguments, user);
     let sddl = VARIANT::from(BSTR::from(format!(
         "O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;GRGX;;;{user})"
     )));
