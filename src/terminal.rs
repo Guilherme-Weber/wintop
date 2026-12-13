@@ -1,0 +1,501 @@
+//! Hardened portable Windows Terminal configuration and host-window controls (ADR 0009).
+//!
+//! `wintop` runs elevated and ships a trimmed portable copy of Windows Terminal under `terminal\`.
+//! This module is the single source of truth for:
+//! - the pinned Windows Terminal version, ZIP SHA-256, and minimal file allowlist (excluding
+//!   `Microsoft.Terminal.Settings.Editor.dll`, `elevate-shim.exe`, `WindowsTerminalShellExt.dll`,
+//!   and `wt.exe`);
+//! - generating the locked-down `terminal\settings\settings.json` (no tabs, no URL auto-detection,
+//!   no right-click menu, no dynamic profiles, and every escape-capable keybinding unbound);
+//! - runtime hardening of the parent `WindowsTerminal.exe` window (`DeleteMenu` on `0x1000`
+//!   `Settings` in the title-bar system menu and `ShowWindowAsync(SW_MAXIMIZE)` for
+//!   `start_maximized`).
+
+use std::path::{Path, PathBuf};
+
+use windows::Wdk::System::Threading::{NtQueryInformationProcess, ProcessBasicInformation};
+use windows::Win32::Foundation::{HWND, LPARAM};
+use windows::Win32::System::Threading::GetCurrentProcess;
+use windows::Win32::UI::WindowsAndMessaging::{
+    DeleteMenu, EnumWindows, GetClassNameW, GetSystemMenu, GetWindowThreadProcessId,
+    IsWindowVisible, MF_BYCOMMAND, SW_MAXIMIZE, ShowWindowAsync,
+};
+use windows::core::BOOL;
+
+/// Pinned official `microsoft/terminal` portable release version.
+pub const WT_VERSION: &str = "1.25.3131.0";
+/// Expected SHA-256 (lowercase hex) of `Microsoft.WindowsTerminal_<WT_VERSION>_x64.zip`.
+pub const WT_ZIP_SHA256: &str = "273d6f1502eca1b5bd95c43f5d4d7ec72cc503df340102f8659717e5bead3437";
+/// Subfolder next to `wintop.exe` holding the portable Windows Terminal.
+pub const TERMINAL_DIR: &str = "terminal";
+/// Host executable inside `terminal\`.
+pub const TERMINAL_EXE: &str = "WindowsTerminal.exe";
+/// Marker file that switches Windows Terminal into portable mode.
+pub const PORTABLE_MARKER: &str = ".portable";
+/// Version stamp written by packaging/installation to skip redundant DLL swaps when unchanged.
+pub const VERSION_FILE: &str = "VERSION";
+/// Fixed GUID for the sole visible profile in the portable `settings.json`.
+pub const WT_PROFILE_GUID: &str = "{5a8d2c60-9a91-4d8e-9b7a-7c0000000001}";
+
+/// Custom `WM_SYSCOMMAND` ID appended by Windows Terminal 1.25 to the window system menu
+/// (`Settings`). Removing it from `GetSystemMenu` closes the right-click title-bar escape path.
+const SC_WT_SETTINGS: u32 = 0x1000;
+/// Top-level window class of `WindowsTerminal.exe`.
+const WT_WINDOW_CLASS: &str = "CASCADIA_HOSTING_WINDOW_CLASS";
+
+/// Minimal allowlist of files copied from the official Microsoft Windows Terminal ZIP.
+///
+/// Explicitly omits `Microsoft.Terminal.Settings.Editor.dll` (fail-closed if Settings UI is ever
+/// triggered), `Microsoft.Terminal.UI.Markdown.dll`, `elevate-shim.exe`,
+/// `WindowsTerminalShellExt.dll`, `wt.exe`, `CascadiaCode*.ttf`, and profile icon folders.
+pub const WT_ZIP_ALLOWLIST: &[&str] = &[
+    "CascadiaMono.ttf",
+    "CascadiaMonoItalic.ttf",
+    "Microsoft.Terminal.Control.dll",
+    "Microsoft.Terminal.Settings.Model.dll",
+    "Microsoft.Terminal.UI.dll",
+    "Microsoft.UI.Xaml.dll",
+    "Microsoft.UI.Xaml/Assets/NoiseAsset_256x256_PNG.png",
+    "NOTICE.html",
+    "OpenConsole.exe",
+    "OpenConsoleProxy.dll",
+    "TerminalApp.dll",
+    "TerminalConnection.dll",
+    "TerminalThemeHelpers.dll",
+    "WindowsTerminal.exe",
+    "defaults.json",
+    "resources.pri",
+];
+
+/// Generated metadata/config files placed inside `terminal\` alongside `WT_ZIP_ALLOWLIST`.
+pub const WT_GENERATED_FILES: &[&str] = &[PORTABLE_MARKER, VERSION_FILE, "settings/settings.json"];
+
+/// Built-in `defaults.json` keybindings that open tabs, windows, panes, command palette, settings,
+/// profile dropdowns, Quake mode, suggestions, or menus — all explicitly unbound (`"id": null`).
+pub const DISABLED_KEYS: &[&str] = &[
+    "ctrl+,",
+    "ctrl+shift+,",
+    "ctrl+alt+,",
+    "ctrl+shift+p",
+    "ctrl+shift+f",
+    "ctrl+shift+space",
+    "ctrl+shift+period",
+    "win+sc(41)",
+    "alt+space",
+    "menu",
+    "ctrl+shift+t",
+    "ctrl+shift+n",
+    "ctrl+shift+d",
+    "ctrl+shift+w",
+    "ctrl+shift+1",
+    "ctrl+shift+2",
+    "ctrl+shift+3",
+    "ctrl+shift+4",
+    "ctrl+shift+5",
+    "ctrl+shift+6",
+    "ctrl+shift+7",
+    "ctrl+shift+8",
+    "ctrl+shift+9",
+    "ctrl+tab",
+    "ctrl+shift+tab",
+    "ctrl+alt+1",
+    "ctrl+alt+2",
+    "ctrl+alt+3",
+    "ctrl+alt+4",
+    "ctrl+alt+5",
+    "ctrl+alt+6",
+    "ctrl+alt+7",
+    "ctrl+alt+8",
+    "ctrl+alt+9",
+    "alt+shift+-",
+    "alt+shift+plus",
+    "alt+shift+up",
+    "alt+shift+down",
+    "alt+shift+left",
+    "alt+shift+right",
+    "alt+up",
+    "alt+down",
+    "alt+left",
+    "alt+right",
+    "ctrl+alt+left",
+];
+
+/// Built-in dynamic profile generators disabled in the portable `settings.json`.
+const DISABLED_PROFILE_SOURCES: &[&str] = &[
+    "Windows.Terminal.Wsl",
+    "Windows.Terminal.Azure",
+    "Windows.Terminal.PowershellCore",
+    "Windows.Terminal.SSH",
+    "Windows.Terminal.VisualStudio",
+];
+
+/// Built-in default profile GUIDs (Windows PowerShell and Command Prompt), hidden explicitly.
+const HIDDEN_BUILTIN_PROFILES: &[&str] = &[
+    "{61c54bbd-c2c6-5271-96e7-009a87ff44bf}",
+    "{0caa0dad-35be-5f56-a8ff-afceeeaa6101}",
+];
+
+/// Returns whether a forward-slash relative path inside `terminal\` belongs to the closed
+/// allowlist (neither path traversal nor disallowed binaries like `Settings.Editor.dll`).
+pub fn is_allowed_rel_path(rel: &str) -> bool {
+    if rel.is_empty()
+        || rel.starts_with('/')
+        || rel.contains('\\')
+        || rel.contains(':')
+        || rel
+            .split('/')
+            .any(|seg| seg.is_empty() || seg == "." || seg == "..")
+    {
+        return false;
+    }
+    WT_ZIP_ALLOWLIST.contains(&rel) || WT_GENERATED_FILES.contains(&rel)
+}
+
+/// Escapes a string for embedding inside a JSON string literal (RFC 8259).
+fn json_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 8);
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\u{08}' => out.push_str("\\b"),
+            '\u{0C}' => out.push_str("\\f"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => {
+                use std::fmt::Write;
+                let _ = write!(out, "\\u{:04x}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Generates the hardened `terminal\settings\settings.json` for `wintop_exe`.
+///
+/// The scheduled task still passes `wintop_exe` explicitly on the command line so launch never
+/// relies on `defaultProfile`, while this file locks down every UI and keybinding surface.
+pub fn settings_json(wintop_exe: &Path) -> String {
+    let cmd = json_escape(&format!("\"{}\"", wintop_exe.to_string_lossy()));
+    let sources = DISABLED_PROFILE_SOURCES
+        .iter()
+        .map(|s| format!("    \"{s}\""))
+        .collect::<Vec<_>>()
+        .join(",\n");
+    let hidden_profiles = HIDDEN_BUILTIN_PROFILES
+        .iter()
+        .map(|g| format!("      {{ \"guid\": \"{g}\", \"hidden\": true }}"))
+        .collect::<Vec<_>>()
+        .join(",\n");
+    let keys = DISABLED_KEYS
+        .iter()
+        .map(|k| format!("    {{ \"keys\": \"{}\", \"id\": null }}", json_escape(k)))
+        .collect::<Vec<_>>()
+        .join(",\n");
+
+    format!(
+        r#"{{
+  "$schema": "https://aka.ms/terminal-profiles-schema",
+  "defaultProfile": "{WT_PROFILE_GUID}",
+  "showTabsInTitlebar": false,
+  "alwaysShowTabs": false,
+  "showTabsFullscreen": false,
+  "showTerminalTitleInTitlebar": true,
+  "disableAnimations": true,
+  "warning.confirmCloseAllTabs": false,
+  "experimental.detectURLs": false,
+  "experimental.rightClickContextMenu": false,
+  "launchMode": "default",
+  "initialCols": 120,
+  "initialRows": 30,
+  "newTabMenu": [],
+  "disabledProfileSources": [
+{sources}
+  ],
+  "profiles": {{
+    "defaults": {{
+      "hidden": true,
+      "historySize": 0,
+      "closeOnExit": "always",
+      "font": {{
+        "face": "Cascadia Mono",
+        "size": 10
+      }},
+      "padding": "0",
+      "suppressApplicationTitle": true
+    }},
+    "list": [
+      {{
+        "guid": "{WT_PROFILE_GUID}",
+        "name": "wintop",
+        "commandline": "{cmd}",
+        "hidden": false
+      }},
+{hidden_profiles}
+    ]
+  }},
+  "actions": [],
+  "keybindings": [
+{keys}
+  ]
+}}
+"#
+    )
+}
+
+/// Argument list passed to `terminal\WindowsTerminal.exe` to host `wintop_exe` in an isolated
+/// window with explicit title and command line.
+pub fn launch_args(wintop_exe: &Path) -> Vec<String> {
+    vec![
+        "-w".into(),
+        "new".into(),
+        "--title".into(),
+        "wintop".into(),
+        "--suppressApplicationTitle".into(),
+        "--".into(),
+        wintop_exe.to_string_lossy().into_owned(),
+    ]
+}
+
+/// Single command-line argument string for Task Scheduler `<Exec><Arguments>`.
+pub fn task_arguments(wintop_exe: &Path) -> String {
+    let exe = wintop_exe.to_string_lossy().replace('"', "");
+    format!("-w new --title wintop --suppressApplicationTitle -- \"{exe}\"")
+}
+
+/// Handle to the verified portable `WindowsTerminal.exe` host window running this `wintop` copy.
+#[derive(Clone, Copy, Debug)]
+pub struct HostWindow {
+    pub pid: u32,
+    hwnd: isize,
+}
+
+impl HostWindow {
+    /// Removes the `Settings` (`0x1000`) entry from the title-bar system menu so right-clicking
+    /// the window bar cannot trigger the settings UI on an elevated window.
+    pub fn harden(&self) -> bool {
+        let hwnd = HWND(std::ptr::without_provenance_mut(self.hwnd as usize));
+        // SAFETY: `hwnd` was enumerated from `EnumWindows` for our verified parent PID; invalid
+        // handles simply return a null HMENU and `DeleteMenu` returns FALSE.
+        unsafe {
+            let menu = GetSystemMenu(hwnd, false);
+            if menu.is_invalid() {
+                return false;
+            }
+            DeleteMenu(menu, SC_WT_SETTINGS, MF_BYCOMMAND).is_ok()
+        }
+    }
+
+    /// Maximizes the portable Windows Terminal host window (`start_maximized = true`).
+    pub fn maximize(&self) -> bool {
+        let hwnd = HWND(std::ptr::without_provenance_mut(self.hwnd as usize));
+        // SAFETY: `ShowWindowAsync` posts a show-state command asynchronously without blocking.
+        unsafe { ShowWindowAsync(hwnd, SW_MAXIMIZE).as_bool() }
+    }
+}
+
+/// Documented x64 layout of `PROCESS_BASIC_INFORMATION` (`ProcessBasicInformation` = class 0).
+#[repr(C)]
+#[derive(Default)]
+struct ProcessBasicInfo {
+    exit_status: isize,
+    peb_base_address: usize,
+    affinity_mask: usize,
+    base_priority: isize,
+    unique_process_id: usize,
+    inherited_from_unique_process_id: usize,
+}
+
+const _: () = assert!(size_of::<ProcessBasicInfo>() == 48);
+
+/// Parent PID of the current process via `NtQueryInformationProcess(ProcessBasicInformation)`
+/// (no external handles opened).
+pub fn parent_pid() -> Option<u32> {
+    let mut info = ProcessBasicInfo::default();
+    let mut ret_len = 0u32;
+    // SAFETY: `GetCurrentProcess()` is a pseudo-handle; `info` is a local struct of exact size.
+    let status = unsafe {
+        NtQueryInformationProcess(
+            GetCurrentProcess(),
+            ProcessBasicInformation,
+            (&raw mut info).cast(),
+            size_of::<ProcessBasicInfo>() as u32,
+            &raw mut ret_len,
+        )
+    };
+    if status.is_err() {
+        return None;
+    }
+    let pid = u32::try_from(info.inherited_from_unique_process_id).ok()?;
+    (pid != 0).then_some(pid)
+}
+
+/// Returns the sibling `terminal\WindowsTerminal.exe` path for the current `wintop.exe`.
+pub fn sibling_terminal_exe() -> Option<PathBuf> {
+    let me = std::env::current_exe().ok()?;
+    let dir = me.parent()?;
+    Some(dir.join(TERMINAL_DIR).join(TERMINAL_EXE))
+}
+
+fn canon_lower(p: &Path) -> String {
+    std::fs::canonicalize(p).map_or_else(
+        |_| p.to_string_lossy().to_ascii_lowercase(),
+        |c| c.to_string_lossy().to_ascii_lowercase(),
+    )
+}
+
+/// Finds the top-level `CASCADIA_HOSTING_WINDOW_CLASS` window belonging to `pid`.
+fn find_wt_window(pid: u32) -> Option<isize> {
+    struct Search {
+        pid: u32,
+        found: Option<isize>,
+    }
+
+    unsafe extern "system" fn callback(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        // SAFETY: `lparam` points to `Search` on the stack of `find_wt_window` for the duration of
+        // `EnumWindows`.
+        let search = unsafe { &mut *(lparam.0 as *mut Search) };
+        let mut win_pid = 0u32;
+        // SAFETY: `hwnd` is a window enumerated by `EnumWindows`; `win_pid` is a local `u32`.
+        unsafe {
+            let _ = GetWindowThreadProcessId(hwnd, Some(&raw mut win_pid));
+        }
+        if win_pid != search.pid {
+            return BOOL(1);
+        }
+        // SAFETY: `hwnd` is valid for this callback.
+        if !unsafe { IsWindowVisible(hwnd).as_bool() } {
+            return BOOL(1);
+        }
+        let mut buf = [0u16; 64];
+        // SAFETY: local buffer with length passed.
+        let n = unsafe { GetClassNameW(hwnd, &mut buf) } as usize;
+        let cls = String::from_utf16_lossy(&buf[..n.min(buf.len())]);
+        if cls == WT_WINDOW_CLASS {
+            search.found = Some(hwnd.0 as isize);
+            return BOOL(0);
+        }
+        BOOL(1)
+    }
+
+    let mut search = Search { pid, found: None };
+    // SAFETY: `callback` only accesses `search`, which stays alive for the synchronous call.
+    let _ = unsafe { EnumWindows(Some(callback), LPARAM((&raw mut search) as isize)) };
+    search.found
+}
+
+/// Detects whether this `wintop.exe` is hosted inside its own sibling portable
+/// `terminal\WindowsTerminal.exe` and returns its top-level window handle.
+///
+/// Verification compares the kernel-reported image path of the parent PID (zero handles opened)
+/// against `<exe_dir>\terminal\WindowsTerminal.exe`, so an unrelated installed Windows Terminal
+/// window is never touched.
+pub fn portable_host() -> Option<HostWindow> {
+    let expected = sibling_terminal_exe()?;
+    if !expected.is_file() {
+        return None;
+    }
+    let ppid = parent_pid()?;
+    let parent_path = crate::collect::proc_path::dos_image_path(ppid)?;
+    if canon_lower(&parent_path) != canon_lower(&expected) {
+        return None;
+    }
+    let hwnd = find_wt_window(ppid)?;
+    Some(HostWindow { pid: ppid, hwnd })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_json_escapes_path_and_disables_all_escape_vectors() {
+        let exe = Path::new(r#"C:\Program Files\wintop\wintop.exe"#);
+        let json = settings_json(exe);
+
+        // Path escaped properly for JSON.
+        assert!(json.contains(r#"\"C:\\Program Files\\wintop\\wintop.exe\""#));
+        // Tab bar, URL detection, context menu, animations, and close confirmation off.
+        for required in [
+            r#""showTabsInTitlebar": false"#,
+            r#""alwaysShowTabs": false"#,
+            r#""showTabsFullscreen": false"#,
+            r#""experimental.detectURLs": false"#,
+            r#""experimental.rightClickContextMenu": false"#,
+            r#""warning.confirmCloseAllTabs": false"#,
+            r#""newTabMenu": []"#,
+            r#""hidden": true"#,
+            r#""historySize": 0"#,
+            r#""closeOnExit": "always""#,
+            r#""suppressApplicationTitle": true"#,
+        ] {
+            assert!(json.contains(required), "missing {required} in:\n{json}");
+        }
+        // Built-in PowerShell and cmd profiles hidden.
+        for guid in HIDDEN_BUILTIN_PROFILES {
+            assert!(json.contains(guid), "missing hidden profile {guid}");
+        }
+        // Every escape-capable keybinding explicitly unbound.
+        for key in DISABLED_KEYS {
+            let entry = format!(r#"{{ "keys": "{}", "id": null }}"#, json_escape(key));
+            assert!(json.contains(&entry), "missing unbound key {key}");
+        }
+        // Basic structural balance check (no extra crates needed).
+        assert_eq!(
+            json.bytes().filter(|&b| b == b'{').count(),
+            json.bytes().filter(|&b| b == b'}').count()
+        );
+        assert_eq!(
+            json.bytes().filter(|&b| b == b'[').count(),
+            json.bytes().filter(|&b| b == b']').count()
+        );
+    }
+
+    #[test]
+    fn allowlist_excludes_editor_shim_and_traversal() {
+        for ok in WT_ZIP_ALLOWLIST.iter().chain(WT_GENERATED_FILES.iter()) {
+            assert!(is_allowed_rel_path(ok), "expected allowed: {ok}");
+        }
+        for bad in [
+            "Microsoft.Terminal.Settings.Editor.dll",
+            "Microsoft.Terminal.UI.Markdown.dll",
+            "elevate-shim.exe",
+            "WindowsTerminalShellExt.dll",
+            "wt.exe",
+            "CascadiaCode.ttf",
+            "../wintop.exe",
+            "settings/../WindowsTerminal.exe",
+            "/WindowsTerminal.exe",
+            r"settings\settings.json",
+            "C:/Windows/System32/cmd.exe",
+            "",
+        ] {
+            assert!(!is_allowed_rel_path(bad), "expected rejected: {bad}");
+        }
+    }
+
+    #[test]
+    fn task_arguments_quote_paths_with_spaces() {
+        let exe = Path::new(r"C:\Program Files\wintop\wintop.exe");
+        assert_eq!(
+            task_arguments(exe),
+            r#"-w new --title wintop --suppressApplicationTitle -- "C:\Program Files\wintop\wintop.exe""#
+        );
+        let args = launch_args(exe);
+        assert_eq!(args.first().map(String::as_str), Some("-w"));
+        assert_eq!(
+            args.last().map(String::as_str),
+            Some(r"C:\Program Files\wintop\wintop.exe")
+        );
+    }
+
+    #[cfg(not(miri))]
+    #[test]
+    fn parent_pid_returns_nonzero_pid() {
+        let ppid = parent_pid().expect("parent PID");
+        assert_ne!(ppid, 0);
+        assert_ne!(ppid, std::process::id());
+    }
+}

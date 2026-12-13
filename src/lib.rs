@@ -44,6 +44,11 @@ mod pdh;
     reason = "read-only views of third-party Shared Memory (MapViewOfFile, VirtualQuery)"
 )]
 mod shm;
+#[expect(
+    unsafe_code,
+    reason = "portable Windows Terminal host-window hardening (parent PID, system menu, maximize)"
+)]
+pub mod terminal;
 mod ui;
 #[expect(unsafe_code, reason = "WinHTTP transport of the signed self-updater")]
 mod update;

@@ -15,5 +15,6 @@ taken earlier; each gives the date the decision was taken.
 | [0006](0006-disk-activity-from-ioctl-disk-performance.md) | Disk activity from `IOCTL_DISK_PERFORMANCE`, not PDH |
 | [0007](0007-pawnio-modules-as-separate-lgpl-files.md) | PawnIO modules are separate LGPL files, loaded by absolute path |
 | [0008](0008-in-tree-fuzz-harness-over-cargo-fuzz.md) | Keep the in-tree fuzz harness; no move to cargo-fuzz for now |
+| [0009](0009-portable-windows-terminal.md) | Ship a hardened portable Windows Terminal instead of `conhost` |
 
 New record: copy the headings of an existing one, take the next number, and add it to this table.
