@@ -1434,16 +1434,20 @@ mod controller_tests {
             },
         ]));
 
-        // Enter on Processes tab opens ProcDetail and requests kernel image path + sockets (no handles).
+        // Enter on Processes tab opens docked ProcDetail and requests kernel image path + sockets (no handles).
         let (dirty, eff) = st.on_key(key(KeyCode::Enter), &[], false);
-        assert!(dirty && matches!(st.modal, view::Modal::ProcDetail(_)));
+        assert!(dirty && st.proc_detail.is_some() && st.modal == view::Modal::None);
         assert!(matches!(
             eff.as_slice(),
             [Effect::ReadProcPath(t1), Effect::ReadProcConns(t2)]
                 if t1.pid == 100 && t1.name == "app.exe" && t1.create == 10 && t2 == t1
         ));
 
-        // Pressing `r` inside ProcDetail refreshes socket endpoints without closing the modal.
+        // Up/Down stay ignored while ProcDetail is open so focus stays pinned on the opened PID.
+        let (dirty, eff) = st.on_key(key(KeyCode::Down), &[], false);
+        assert!(!dirty && eff.is_empty() && st.proc_detail.is_some());
+
+        // Pressing `r` inside ProcDetail refreshes socket endpoints without closing the drawer.
         let target = crate::collect::proc_ctl::ProcTarget {
             pid: 100,
             name: "app.exe".into(),
@@ -1453,16 +1457,16 @@ mod controller_tests {
         let (dirty, eff) = st.on_key(key(KeyCode::Char('r')), &[], false);
         assert!(dirty && matches!(eff.as_slice(), [Effect::ReadProcConns(t)] if t.pid == 100));
         assert!(matches!(
-            &st.modal,
-            view::Modal::ProcDetail(ui) if matches!(ui.conns, view::DetailConns::Loading)
+            st.proc_detail.as_deref(),
+            Some(ui) if matches!(ui.conns, view::DetailConns::Loading)
         ));
 
         // Pressing `c` without RTSS hooked list skips safely without emitting ReadProcCommand.
         let (dirty, eff) = st.on_key(key(KeyCode::Char('c')), &[], false);
         assert!(dirty && eff.is_empty());
         assert!(matches!(
-            &st.modal,
-            view::Modal::ProcDetail(ui) if matches!(
+            st.proc_detail.as_deref(),
+            Some(ui) if matches!(
                 ui.command,
                 view::DetailCmd::Ready(Err(crate::model::Missing::Neutral(_)))
             )
@@ -1487,14 +1491,28 @@ mod controller_tests {
             [Effect::CopyClipboard { text, label: "command line" }] if text.contains("--flag")
         ));
 
-        // Pressing `o` inside ProcDetail emits OpenLocation without closing the modal.
+        // Pressing `o` inside ProcDetail emits OpenLocation without closing the drawer.
         let (_, eff) = st.on_key(key(KeyCode::Char('o')), &[], false);
         assert!(matches!(eff.as_slice(), [Effect::OpenLocation(t)] if t.pid == 100));
-        assert!(matches!(st.modal, view::Modal::ProcDetail(_)));
+        assert!(st.proc_detail.is_some());
 
-        // Esc closes ProcDetail.
+        // Enter closes ProcDetail too (same as Esc).
+        let (dirty, _) = st.on_key(key(KeyCode::Enter), &[], false);
+        assert!(dirty && st.proc_detail.is_none());
+
+        // Re-open and close with Esc.
+        let _ = st.on_key(key(KeyCode::Enter), &[], false);
+        assert!(st.proc_detail.is_some());
         let _ = st.on_key(key(KeyCode::Esc), &[], false);
-        assert_eq!(st.modal, view::Modal::None);
+        assert!(st.proc_detail.is_none());
+
+        // Re-open and switch tabs -> drawer closes cleanly.
+        let _ = st.on_key(key(KeyCode::Enter), &[], false);
+        assert!(st.proc_detail.is_some());
+        let _ = st.on_key(key(KeyCode::Char('3')), &[], false);
+        assert_eq!(st.tab, view::Tab::Gpu);
+        assert!(st.proc_detail.is_none());
+        st.set_tab(view::Tab::Processes);
 
         // Hiding User, Disk, Conns, and Path columns skips them when cycling sort with
         // Left/Right.

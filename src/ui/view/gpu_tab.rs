@@ -10,8 +10,8 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
 use super::table::{
-    Col, SortCol, cmp_name_ascii, col, dim, filter_header, flex, game_pid, matches_filter, note,
-    pct_cell, plain, render_table,
+    Col, SortCol, cmp_name_ascii, col_center, dim, filter_header, flex, game_pid, matches_filter,
+    note, pct_cell, plain, render_table,
 };
 use super::{
     RuntimeStatus, State, bar_sep, boxed_subject, empty_box_block, label, metric, missing, put,
@@ -40,35 +40,35 @@ fn gpu_pct(p: &GpuProc) -> Option<f64> {
 }
 
 const GPU_COLS: [Col; 12] = [
-    col("PID", 7, true, 0),
+    col_center("PID", 7, 0),
     flex("Name", 16),
-    col("GPU%", 5, true, 0),
-    col("3D", 5, true, 0),
-    col("Copy", 5, true, 6),
-    col("Enc", 5, true, 4),
-    col("Dec", 5, true, 5),
-    col("Comp", 5, true, 7),
-    col("VRAM", 10, true, 0),
-    col("Shared", 10, true, 3),
-    col("Paged", 10, true, 8),
-    col("CPU% · RAM", 18, true, 2),
+    col_center("GPU%", 5, 0),
+    col_center("3D", 5, 0),
+    col_center("Copy", 5, 6),
+    col_center("Enc", 5, 4),
+    col_center("Dec", 5, 5),
+    col_center("Comp", 5, 7),
+    col_center("VRAM", 10, 0),
+    col_center("Shared", 10, 3),
+    col_center("Paged", 10, 8),
+    col_center("CPU% · RAM", 18, 2),
 ];
 
 /// Colunas para GPUs com vídeo unificado (ex.: AMD VCN): `Enc` vira `Codec` e `Dec` fica oculta
 /// (`w = 0`), preservando os índices de ordenação de todas as demais colunas.
 const GPU_COLS_UNIFIED: [Col; 12] = [
-    col("PID", 7, true, 0),
+    col_center("PID", 7, 0),
     flex("Name", 16),
-    col("GPU%", 5, true, 0),
-    col("3D", 5, true, 0),
-    col("Copy", 5, true, 6),
-    col("Codec", 6, true, 4),
-    col("", 0, true, 0),
-    col("Comp", 5, true, 7),
-    col("VRAM", 10, true, 0),
-    col("Shared", 10, true, 3),
-    col("Paged", 10, true, 8),
-    col("CPU% · RAM", 18, true, 2),
+    col_center("GPU%", 5, 0),
+    col_center("3D", 5, 0),
+    col_center("Copy", 5, 6),
+    col_center("Codec", 6, 4),
+    col_center("", 0, 0),
+    col_center("Comp", 5, 7),
+    col_center("VRAM", 10, 0),
+    col_center("Shared", 10, 3),
+    col_center("Paged", 10, 8),
+    col_center("CPU% · RAM", 18, 2),
 ];
 
 /// Coluna da ordem da aba GPU (←→ percorre na ordem da tabela; `CPU% · RAM` vem da lista de

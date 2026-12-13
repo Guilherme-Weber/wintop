@@ -412,60 +412,6 @@ impl State {
                 }
                 return (dirty, effects);
             }
-            // Process detail modal: Esc closes; `o` opens location; `c` reads command line on demand;
-            // `a` / `n` jump directly to affinity / priority for this process.
-            Modal::ProcDetail(ui) => {
-                if ctrl_c {
-                    effects.push(Effect::Quit);
-                    return (true, effects);
-                }
-                let target = ui.target.clone();
-                let mut dirty = true;
-                match lower(k.code) {
-                    KeyCode::Esc => self.modal = Modal::None,
-                    KeyCode::Char('o') => effects.push(Effect::OpenLocation(target)),
-                    KeyCode::Char('c') => {
-                        if let Some((t, hooked)) = self.request_proc_command() {
-                            effects.push(Effect::ReadProcCommand { target: t, hooked });
-                        }
-                    }
-                    KeyCode::Char('y') => {
-                        let (text, label) = match (&ui.command, &ui.path) {
-                            (super::proc_detail::DetailCmd::Ready(Ok(cmd)), _)
-                                if !cmd.trim().is_empty() =>
-                            {
-                                (cmd.clone(), "command line")
-                            }
-                            (_, super::proc_detail::DetailPath::Ready(Ok(path)))
-                                if !path.trim().is_empty() =>
-                            {
-                                (path.clone(), "path")
-                            }
-                            _ => (ui.target.name.clone(), "name"),
-                        };
-                        effects.push(Effect::CopyClipboard { text, label });
-                    }
-                    KeyCode::Char('a') => {
-                        let targets = self.subtree_of(&target);
-                        let has_smt = self.cpu_has_smt();
-                        self.modal = Modal::None;
-                        effects.push(Effect::OpenAffinity { targets, has_smt });
-                    }
-                    KeyCode::Char('n') => {
-                        let targets = self.subtree_of(&target);
-                        self.modal = Modal::None;
-                        effects.push(Effect::OpenPriority { targets });
-                    }
-                    KeyCode::Char('r') => {
-                        if let Modal::ProcDetail(ui) = &mut self.modal {
-                            ui.conns = super::proc_detail::DetailConns::Loading;
-                        }
-                        effects.push(Effect::ReadProcConns(target));
-                    }
-                    _ => dirty = false,
-                }
-                return (dirty, effects);
-            }
             // Options menu: Esc / F2 closes; Tab switches pane; ↑↓ navigate; ←→/Enter/Space edit.
             Modal::Options(ui) => {
                 if ctrl_c {
@@ -534,6 +480,83 @@ impl State {
                 return (true, effects);
             }
             Modal::None => {}
+        }
+
+        // Docked Process Detail drawer: keeps focus pinned on the opened process until closed
+        // (`Enter`, `Esc`, `[× close]`, or switching tabs).
+        if self.tab == Tab::Processes
+            && let Some(ui) = &self.proc_detail
+        {
+            if ctrl_c {
+                effects.push(Effect::Quit);
+                return (true, effects);
+            }
+            let target = ui.target.clone();
+            let copy_choice = || match (&ui.command, &ui.path) {
+                (super::proc_detail::DetailCmd::Ready(Ok(cmd)), _) if !cmd.trim().is_empty() => {
+                    (cmd.clone(), "command line")
+                }
+                (_, super::proc_detail::DetailPath::Ready(Ok(path))) if !path.trim().is_empty() => {
+                    (path.clone(), "path")
+                }
+                _ => (ui.target.name.clone(), "name"),
+            };
+            let mut dirty = true;
+            match lower(k.code) {
+                KeyCode::Enter | KeyCode::Esc => self.proc_detail = None,
+                KeyCode::Char('q') => effects.push(Effect::Quit),
+                KeyCode::Char(c @ '1'..='5') => {
+                    self.set_tab(match c {
+                        '1' => Tab::Overview,
+                        '2' => Tab::Processes,
+                        '3' => Tab::Gpu,
+                        '4' => Tab::Sensors,
+                        _ => Tab::Events,
+                    });
+                }
+                KeyCode::Tab => {
+                    self.set_tab(Tab::Gpu);
+                }
+                KeyCode::BackTab => {
+                    self.set_tab(Tab::Overview);
+                }
+                KeyCode::F(2) => self.modal = Modal::Options(OptionsUi::default()),
+                KeyCode::Char('?') => self.modal = Modal::Help { offset: 0, max: 0 },
+                KeyCode::Char('p' | ' ') => self.paused = !self.paused,
+                KeyCode::Char('+' | '=') => {
+                    self.interval_ms = clamp_interval(self.interval_ms.saturating_add(STEP_MS));
+                }
+                KeyCode::Char('-' | '_') => {
+                    self.interval_ms = clamp_interval(self.interval_ms.saturating_sub(STEP_MS));
+                }
+                KeyCode::Char('o') => effects.push(Effect::OpenLocation(target)),
+                KeyCode::Char('c') => {
+                    if let Some((t, hooked)) = self.request_proc_command() {
+                        effects.push(Effect::ReadProcCommand { target: t, hooked });
+                    }
+                }
+                KeyCode::Char('y') => {
+                    let (text, label) = copy_choice();
+                    effects.push(Effect::CopyClipboard { text, label });
+                }
+                KeyCode::Char('a') => {
+                    let targets = self.subtree_of(&target);
+                    let has_smt = self.cpu_has_smt();
+                    effects.push(Effect::OpenAffinity { targets, has_smt });
+                }
+                KeyCode::Char('n') => {
+                    let targets = self.subtree_of(&target);
+                    effects.push(Effect::OpenPriority { targets });
+                }
+                KeyCode::Char('r') => {
+                    if let Some(ui) = &mut self.proc_detail {
+                        ui.conns = super::proc_detail::DetailConns::Loading;
+                    }
+                    effects.push(Effect::ReadProcConns(target));
+                }
+                _ => dirty = false,
+            }
+            return (dirty, effects);
         }
 
         // Atalhos de letra valem com Caps Lock ligado (o filtro, acima, guarda o texto como digitado).
@@ -748,7 +771,7 @@ impl State {
                 };
                 let parent = self.parent_name_of(&p);
                 let target = ProcTarget::from(&p);
-                self.modal = Modal::ProcDetail(Box::new(ProcDetailUi::new(p, parent)));
+                self.proc_detail = Some(Box::new(ProcDetailUi::new(p, parent)));
                 effects.push(Effect::ReadProcPath(target.clone()));
                 effects.push(Effect::ReadProcConns(target));
             }
@@ -866,27 +889,6 @@ impl State {
             }
             return (false, Vec::new());
         }
-        if let Modal::ProcDetail(ui) = &self.modal {
-            if matches!(m.kind, MouseEventKind::Down(MouseButton::Left))
-                && let Some(ModalHit::ProcDetail { open_btn, cmd_btn }) = &self.hits.modal
-            {
-                let in_rect = |r: ratatui::layout::Rect| {
-                    (r.x..r.x + r.width).contains(&m.column)
-                        && (r.y..r.y + r.height).contains(&m.row)
-                };
-                if open_btn.is_some_and(in_rect) {
-                    return (true, vec![Effect::OpenLocation(ui.target.clone())]);
-                }
-                if cmd_btn.is_some_and(in_rect) {
-                    let mut effects = Vec::new();
-                    if let Some((target, hooked)) = self.request_proc_command() {
-                        effects.push(Effect::ReadProcCommand { target, hooked });
-                    }
-                    return (true, effects);
-                }
-            }
-            return (false, Vec::new());
-        }
         if let Modal::Options(ui) = &mut self.modal {
             match m.kind {
                 MouseEventKind::ScrollUp => {
@@ -945,6 +947,51 @@ impl State {
             return (false, Vec::new());
         }
         if !matches!(self.modal, Modal::None) {
+            return (false, Vec::new());
+        }
+        if self.tab == Tab::Processes
+            && let Some(ui) = &self.proc_detail
+        {
+            if matches!(m.kind, MouseEventKind::Down(MouseButton::Left)) {
+                if m.row == 0
+                    && self
+                        .hits
+                        .options_btn
+                        .is_some_and(|(a, b)| (a..b).contains(&m.column))
+                {
+                    self.modal = Modal::Options(OptionsUi::default());
+                    return (true, Vec::new());
+                }
+                if let Some(&(_, _, t)) = self
+                    .hits
+                    .tabs
+                    .iter()
+                    .find(|(a, b, _)| m.row == 0 && (*a..*b).contains(&m.column))
+                {
+                    self.set_tab(t);
+                    return (true, Vec::new());
+                }
+                if let Some(hit) = &self.hits.proc_detail {
+                    let in_rect = |r: ratatui::layout::Rect| {
+                        (r.x..r.x + r.width).contains(&m.column)
+                            && (r.y..r.y + r.height).contains(&m.row)
+                    };
+                    if hit.close_btn.is_some_and(in_rect) {
+                        self.proc_detail = None;
+                        return (true, Vec::new());
+                    }
+                    if hit.open_btn.is_some_and(in_rect) {
+                        return (true, vec![Effect::OpenLocation(ui.target.clone())]);
+                    }
+                    if hit.cmd_btn.is_some_and(in_rect) {
+                        let mut effects = Vec::new();
+                        if let Some((target, hooked)) = self.request_proc_command() {
+                            effects.push(Effect::ReadProcCommand { target, hooked });
+                        }
+                        return (true, effects);
+                    }
+                }
+            }
             return (false, Vec::new());
         }
         (self.raw_mouse(m), Vec::new())

@@ -503,7 +503,6 @@ pub fn draw(frame: &mut Frame<'_>, st: &mut State) {
             }
             Modal::Affinity(ui) => proc_modals::draw_affinity(frame, body, ui),
             Modal::Priority(ui) => proc_modals::draw_priority(frame, body, ui),
-            Modal::ProcDetail(ui) => proc_detail::draw_proc_detail(frame, body, ui),
         }
     };
     st.hits.modal = modal_hit;
@@ -1023,6 +1022,15 @@ fn draw_footer(frame: &mut Frame<'_>, area: Rect, st: &State) {
             (" type", " to filter  "),
             ("enter", " keep  "),
             ("esc", " clear  "),
+        ],
+        Tab::Processes if st.proc_detail.is_some() => &[
+            ("enter/esc", " close detail  "),
+            ("o", " location  "),
+            ("c", " command  "),
+            ("y", " copy  "),
+            ("a", " affinity  "),
+            ("n", " priority  "),
+            ("r", " refresh  "),
         ],
         Tab::Processes if !st.filter.is_empty() => &[
             ("↑↓", " select  "),
