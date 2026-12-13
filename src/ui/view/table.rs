@@ -300,9 +300,10 @@ pub(super) fn fit(cols: &[Col], avail: u16) -> Vec<Option<u16>> {
     // A sobra vai para a coluna flexível até `FLEX_MAX`; o resto é dividido entre as outras
     // (em tela larga o número não fica longe do nome).
     let spare = avail.saturating_sub(need(&on));
-    // A visible fill column keeps the other columns at their natural width and takes all the
-    // spare width itself (the name column stops at a shorter cap).
-    let has_fill = cols.iter().zip(&on).any(|(c, o)| c.fill && *o);
+    // Visible fill columns keep the other columns at their natural width and share all spare
+    // width themselves (the name column stops at a shorter cap).
+    let fill_count = cols.iter().zip(&on).filter(|(c, o)| c.fill && **o).count() as u16;
+    let has_fill = fill_count > 0;
     let flex_cap = if has_fill {
         FLEX_MAX_WITH_FILL
     } else {
@@ -328,6 +329,8 @@ pub(super) fn fit(cols: &[Col], avail: u16) -> Vec<Option<u16>> {
     } else {
         rest.checked_div(others).unwrap_or(0).min(EXTRA_MAX)
     };
+    let fill_each = rest.checked_div(fill_count).unwrap_or(0);
+    let mut fill_rem = rest.checked_rem(fill_count).unwrap_or(0);
     cols.iter()
         .zip(&on)
         .enumerate()
@@ -336,7 +339,9 @@ pub(super) fn fit(cols: &[Col], avail: u16) -> Vec<Option<u16>> {
                 if c.flex {
                     c.w + flex_extra
                 } else if c.fill {
-                    c.w + rest
+                    let bonus = u16::from(fill_rem > 0);
+                    fill_rem = fill_rem.saturating_sub(1);
+                    c.w + fill_each + bonus
                 } else if i == 0 {
                     c.w
                 } else {
@@ -580,4 +585,28 @@ pub(super) fn game_pid(st: &State) -> Option<u32> {
         .as_ref()
         .and_then(|f| f.game.as_ref().ok())
         .map(|g| g.pid)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Multiple visible `fill` columns split the spare width instead of each taking all of it.
+    #[test]
+    fn fit_splits_spare_across_multiple_fill_columns_within_avail() {
+        let cols = [
+            col("PID", 7, true, 0),
+            flex("Name", 16),
+            fill("A", 10, 2),
+            fill("B", 10, 1),
+        ];
+        let avail = 100;
+        let widths = fit(&cols, avail);
+        let visible: Vec<u16> = widths.into_iter().flatten().collect();
+        assert_eq!(visible.len(), 4);
+        let used = visible.iter().sum::<u16>() + (visible.len() as u16 - 1);
+        assert_eq!(used, avail);
+        assert_eq!(visible[1], FLEX_MAX_WITH_FILL);
+        assert!(visible[2].abs_diff(visible[3]) <= 1);
+    }
 }

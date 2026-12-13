@@ -8,6 +8,14 @@ Todas as mudanças relevantes do projeto. Formato baseado em
 
 ## [Não lançado]
 
+### Corrigido
+
+- **Caixa do jogo** sem geração de quadros (Vulkan com Reflex): usa os marcadores `PRESENT_START` /
+  `PRESENT_END` do Reflex como fallback de CPU busy / wait quando não chegam eventos DXGI da swap
+  chain.
+- **Tabelas** (`fit`): divide a largura excedente entre múltiplas colunas `fill` em vez de dar toda
+  a sobra a cada uma.
+
 ## [1.7.2] - 2026-12-13
 
 ### Corrigido
