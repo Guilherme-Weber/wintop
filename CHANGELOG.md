@@ -8,6 +8,8 @@ All notable changes to this project. The format is based on
 
 ## [Unreleased]
 
+## [1.7.2] - 2026-12-13
+
 ### Fixed
 
 - **Game box** with frame generation: CPU busy / wait followed the presented frames, the

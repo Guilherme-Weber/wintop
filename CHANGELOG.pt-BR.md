@@ -8,6 +8,8 @@ Todas as mudanças relevantes do projeto. Formato baseado em
 
 ## [Não lançado]
 
+## [1.7.2] - 2026-12-13
+
 ### Corrigido
 
 - **Caixa do jogo** com geração de quadros: o CPU busy / wait seguia os quadros apresentados,
