@@ -17,7 +17,9 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
-use super::proc_detail::{DetailPath, drawer_block};
+use super::proc_detail::{
+    DetailPath, SIDE_BY_SIDE_MIN_W, draw_right_graph, drawer_block, split_drawer_panes,
+};
 use super::state::{GpuDetailHit, RuntimeStatus};
 use super::table::pct_cell;
 use super::{label, line, missing, text};
@@ -135,13 +137,15 @@ impl GpuDetailUi {
 
 /// Desired outer height (including top/bottom borders) of the docked bottom GPU Process Detail
 /// drawer, leaving enough vertical room for the top GPU header and table.
-pub(super) fn drawer_height(avail_h: u16) -> u16 {
-    // Inner rows: Path, VRAM + Meter, Engines, Process, Runtimes, GPU % & VRAM mini-graphs (2),
-    // footer = 8 inner rows -> 10 outer rows.
-    const DESIRED: u16 = 10;
+pub(super) fn drawer_height(avail_w: u16, avail_h: u16) -> u16 {
+    let side_by_side = avail_w.saturating_sub(2) >= SIDE_BY_SIDE_MIN_W;
+    // Side-by-side: Path, VRAM + Meter, Shared/Paged, Engines, Process, Runtimes + footer = 7
+    // inner -> 9 outer (two 3-row stacked graphs on the right, zero wasted rows).
+    // Stacked narrow fallback: 8 inner -> 10 outer.
+    let desired: u16 = if side_by_side { 9 } else { 10 };
     let min_top = if avail_h >= 18 { 8 } else { 6 };
     let max_drawer = avail_h.saturating_sub(min_top).max(6);
-    DESIRED.min(max_drawer).min(avail_h)
+    desired.min(max_drawer).min(avail_h)
 }
 
 fn truncate_cells(s: &str, max_w: usize) -> String {
@@ -213,6 +217,10 @@ pub(super) fn draw_gpu_detail_drawer(
         });
     }
 
+    let footer_y = inner.bottom().saturating_sub(1);
+    let content_h = footer_y.saturating_sub(inner.y);
+    let (left, right_graphs) = split_drawer_panes(frame, inner, content_h);
+
     let lbl_w = ["Path", "VRAM", "Engines", "Process", "Runtimes"]
         .iter()
         .map(|k| Span::raw(tr(k).into_owned()).width())
@@ -220,15 +228,14 @@ pub(super) fn draw_gpu_detail_drawer(
         .unwrap_or(8)
         + 1;
     let prefix_w = lbl_w + 2;
-    let val_max = usize::from(inner.width).saturating_sub(prefix_w + 1);
-    let footer_y = inner.bottom().saturating_sub(1);
+    let val_max = usize::from(left.width).saturating_sub(prefix_w + 1);
 
-    let mut y = inner.y;
+    let mut y = left.y;
     let mut open_btn = None;
     let mut runtimes_btn = None;
 
     // 1. Path + [o] open
-    if y < footer_y {
+    if y < left.bottom() {
         let btn_txt = format!("[o] {}", tr("open"));
         let btn_w = Span::raw(btn_txt.as_str()).width();
         let avail = val_max.saturating_sub(btn_w + 2);
@@ -250,22 +257,23 @@ pub(super) fn draw_gpu_detail_drawer(
             }
         };
         let mut spans = vec![row_label("Path", lbl_w), path_span];
-        if inner.width as usize > prefix_w + path_w + btn_w + 2 {
-            let gap = usize::from(inner.width).saturating_sub(prefix_w + path_w + btn_w + 1);
+        if left.width as usize > prefix_w + path_w + btn_w + 2 {
+            let gap = usize::from(left.width).saturating_sub(prefix_w + path_w + btn_w + 1);
             spans.push(Span::raw(" ".repeat(gap)));
-            let bx = inner.x + (prefix_w + path_w + gap) as u16;
-            open_btn = Some(Rect::new(bx, y, btn_w as u16, 1).intersection(inner));
+            let bx = left.x + (prefix_w + path_w + gap) as u16;
+            open_btn = Some(Rect::new(bx, y, btn_w as u16, 1).intersection(left));
             spans.push(Span::styled(
                 btn_txt,
                 Style::new().fg(th().accent).add_modifier(Modifier::BOLD),
             ));
         }
-        line(frame, spans, inner.x, y, inner.width, inner);
+        line(frame, spans, left.x, y, left.width, left);
         y += 1;
     }
 
-    // 2. VRAM local / total (%) + Sixel/Braille Meter + Shared + Paged
-    if y < footer_y {
+    // 2. VRAM local / total (%) + Sixel/Braille Meter (+ Shared / Paged on indented row in
+    // side-by-side mode so the Meter bar stays generously wide).
+    if y < left.bottom() {
         let local_str = bytes(ui.snap.local);
         let shared_str = bytes(ui.snap.non_local);
         let paged_str = bytes(ui.snap.paged());
@@ -279,47 +287,77 @@ pub(super) fn draw_gpu_detail_drawer(
             }
             None => (local_str, None),
         };
-        let right_spans = vec![
-            Span::raw("  "),
-            label("Shared"),
-            Span::raw(" "),
-            text(shared_str),
-            Span::raw("   "),
-            label("Paged"),
-            Span::raw(" "),
-            text(paged_str),
-        ];
-        let right_w: usize = right_spans.iter().map(Span::width).sum();
         let left_spans = vec![row_label("VRAM", lbl_w), text(left_val)];
         let left_w: usize = left_spans.iter().map(Span::width).sum();
-        let avail_bar = usize::from(inner.width).saturating_sub(left_w + right_w + 3);
-        if let Some(pct) = ratio
-            && avail_bar >= 8
-        {
-            let bar_w = avail_bar.min(34) as u16;
-            line(frame, left_spans, inner.x, y, left_w as u16, inner);
-            let bar_x = inner.x + left_w as u16 + 2;
-            let bar_rect = Rect::new(bar_x, y, bar_w, 1).intersection(inner);
-            frame.render_widget(Meter { value: pct }, bar_rect);
-            let rx = bar_x + bar_w;
-            line(
-                frame,
-                right_spans,
-                rx,
-                y,
-                inner.right().saturating_sub(rx),
-                inner,
-            );
+        if right_graphs.is_some() {
+            let avail_bar = usize::from(left.width).saturating_sub(left_w + 3);
+            if let Some(pct) = ratio
+                && avail_bar >= 8
+            {
+                let bar_w = avail_bar.min(34) as u16;
+                line(frame, left_spans, left.x, y, left_w as u16, left);
+                let bar_x = left.x + left_w as u16 + 2;
+                let bar_rect = Rect::new(bar_x, y, bar_w, 1).intersection(left);
+                frame.render_widget(Meter { value: pct }, bar_rect);
+            } else {
+                line(frame, left_spans, left.x, y, left.width, left);
+            }
+            y += 1;
+            if y < left.bottom() {
+                let sub = vec![
+                    Span::raw(" ".repeat(prefix_w)),
+                    label("Shared"),
+                    Span::raw(" "),
+                    text(shared_str),
+                    Span::raw("   "),
+                    label("Paged"),
+                    Span::raw(" "),
+                    text(paged_str),
+                ];
+                line(frame, sub, left.x, y, left.width, left);
+                y += 1;
+            }
         } else {
-            let mut spans = left_spans;
-            spans.extend(right_spans);
-            line(frame, spans, inner.x, y, inner.width, inner);
+            let right_spans = vec![
+                Span::raw("  "),
+                label("Shared"),
+                Span::raw(" "),
+                text(shared_str),
+                Span::raw("   "),
+                label("Paged"),
+                Span::raw(" "),
+                text(paged_str),
+            ];
+            let right_w: usize = right_spans.iter().map(Span::width).sum();
+            let avail_bar = usize::from(left.width).saturating_sub(left_w + right_w + 3);
+            if let Some(pct) = ratio
+                && avail_bar >= 8
+            {
+                let bar_w = avail_bar.min(30) as u16;
+                line(frame, left_spans, left.x, y, left_w as u16, left);
+                let bar_x = left.x + left_w as u16 + 2;
+                let bar_rect = Rect::new(bar_x, y, bar_w, 1).intersection(left);
+                frame.render_widget(Meter { value: pct }, bar_rect);
+                let rx = bar_x + bar_w;
+                line(
+                    frame,
+                    right_spans,
+                    rx,
+                    y,
+                    left.right().saturating_sub(rx),
+                    left,
+                );
+            } else {
+                let mut spans = left_spans;
+                spans.extend(right_spans);
+                line(frame, spans, left.x, y, left.width, left);
+            }
+            y += 1;
         }
-        y += 1;
     }
 
     // 3. Engines — all WDDM engines reported for this process, sorted descending by utilization.
-    if y < footer_y {
+    if y < left.bottom() {
         let mut spans = vec![row_label("Engines", lbl_w)];
         match &ui.snap.engines {
             Ok(list) if !list.is_empty() => {
@@ -353,12 +391,12 @@ pub(super) fn draw_gpu_detail_drawer(
             )),
             Err(e) => spans.push(missing(e)),
         }
-        line(frame, spans, inner.x, y, inner.width, inner);
+        line(frame, spans, left.x, y, left.width, left);
         y += 1;
     }
 
     // 4. Process — User, CPU %, RAM, Threads, Handles (from slow process snapshot)
-    if y < footer_y {
+    if y < left.bottom() {
         let mut spans = vec![row_label("Process", lbl_w)];
         if let Some(p) = &ui.proc_snap {
             let user_str = p.user.as_deref().map_or_else(|| "-".to_string(), printable);
@@ -366,19 +404,19 @@ pub(super) fn draw_gpu_detail_drawer(
                 label("User"),
                 Span::raw(" "),
                 text(user_str),
-                Span::raw("   "),
+                Span::raw("  "),
                 label("CPU"),
                 Span::raw(" "),
                 text(format!("{}%", num(p.cpu, 1))),
-                Span::raw("   "),
+                Span::raw("  "),
                 label("RAM"),
                 Span::raw(" "),
                 text(bytes(p.mem)),
-                Span::raw("   "),
+                Span::raw("  "),
                 label("Threads"),
                 Span::raw(" "),
                 text(p.threads.to_string()),
-                Span::raw("   "),
+                Span::raw("  "),
                 label("Handles"),
                 Span::raw(" "),
                 text(p.handles.to_string()),
@@ -389,12 +427,12 @@ pub(super) fn draw_gpu_detail_drawer(
                 Style::new().fg(th().neutral),
             ));
         }
-        line(frame, spans, inner.x, y, inner.width, inner);
+        line(frame, spans, left.x, y, left.width, left);
         y += 1;
     }
 
     // 5. Runtimes — on demand (`r` or clicking `[r] read runtimes`), ADR 0004 anticheat safe.
-    if y < footer_y {
+    if y < left.bottom() {
         let mut spans = vec![row_label("Runtimes", lbl_w)];
         match runtimes
             .get(&ui.target.pid)
@@ -415,8 +453,8 @@ pub(super) fn draw_gpu_detail_drawer(
             None => {
                 let btn_txt = format!("[r] {}", tr("read runtimes"));
                 let btn_w = Span::raw(btn_txt.as_str()).width() as u16;
-                let bx = inner.x + prefix_w as u16;
-                runtimes_btn = Some(Rect::new(bx, y, btn_w, 1).intersection(inner));
+                let bx = left.x + prefix_w as u16;
+                runtimes_btn = Some(Rect::new(bx, y, btn_w, 1).intersection(left));
                 spans.push(Span::styled(
                     btn_txt,
                     Style::new().fg(th().accent).add_modifier(Modifier::BOLD),
@@ -424,14 +462,46 @@ pub(super) fn draw_gpu_detail_drawer(
                 spans.push(label("  (on demand)"));
             }
         }
-        line(frame, spans, inner.x, y, inner.width, inner);
+        line(frame, spans, left.x, y, left.width, left);
         y += 1;
     }
 
-    // 6. Live mini-graphs: GPU % and VRAM (2 rows tall -> Sixel-capable when graph_symbols = "sixel").
-    if y < footer_y {
+    // 6. Live graphs: side-by-side right column (tall!) when wide enough, else stacked bottom row.
+    let gpu_slice = ui.gpu_hist.as_slices().0;
+    let vram_slice = ui.vram_hist.as_slices().0;
+    let vram_cap = ui.vram_total.filter(|&t| t > 0).map_or_else(
+        || vram_slice.iter().copied().fold(1.0_f64, f64::max) * 1.15,
+        |t| t as f64,
+    );
+
+    if let Some(right) = right_graphs {
+        let top_h = right.height / 2;
+        let bot_h = right.height.saturating_sub(top_h);
+        let gpu_area = Rect::new(right.x, right.y, right.width, top_h);
+        let vram_area = Rect::new(right.x, right.y + top_h, right.width, bot_h);
+        let gpu_live =
+            busiest_proc_gpu(&ui.snap).map_or_else(|| "-".into(), |v| format!("{}%", num(v, 1)));
+        draw_right_graph(
+            frame,
+            gpu_area,
+            "GPU %",
+            &gpu_live,
+            gpu_slice,
+            100.0,
+            GraphColor::Value,
+        );
+        draw_right_graph(
+            frame,
+            vram_area,
+            "VRAM",
+            &bytes(ui.snap.local),
+            vram_slice,
+            vram_cap,
+            GraphColor::Fixed(th().vram_app),
+        );
+    } else if y < footer_y {
         let graph_h = (footer_y.saturating_sub(y)).min(2);
-        let graph_area = Rect::new(inner.x + 1, y, inner.width.saturating_sub(2), graph_h);
+        let graph_area = Rect::new(left.x + 1, y, left.width.saturating_sub(2), graph_h);
         let [gpu_col, _, vram_col] = Layout::horizontal([
             Constraint::Percentage(48),
             Constraint::Length(2),
@@ -464,14 +534,7 @@ pub(super) fn draw_gpu_detail_drawer(
             frame.render_widget(Graph::new(&norm, color), g_rect);
         };
 
-        let gpu_slice = ui.gpu_hist.as_slices().0;
         draw_mini(frame, gpu_col, "GPU %", gpu_slice, 100.0, GraphColor::Value);
-
-        let vram_slice = ui.vram_hist.as_slices().0;
-        let vram_cap = ui.vram_total.filter(|&t| t > 0).map_or_else(
-            || vram_slice.iter().copied().fold(1.0_f64, f64::max) * 1.15,
-            |t| t as f64,
-        );
         draw_mini(
             frame,
             vram_col,

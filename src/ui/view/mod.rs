@@ -146,7 +146,7 @@ fn bar_pct_color(pct: f64) -> Color {
 }
 
 /// Linha divisória vertical sutil (`│`) entre gráficos adjacentes dentro de uma mesma caixa.
-fn v_divider(frame: &mut Frame<'_>, x: u16, y: u16, h: u16, bound: Rect) {
+pub(super) fn v_divider(frame: &mut Frame<'_>, x: u16, y: u16, h: u16, bound: Rect) {
     if h == 0 || x < bound.x || x >= bound.right() {
         return;
     }
