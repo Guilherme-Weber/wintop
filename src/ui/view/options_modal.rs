@@ -429,7 +429,7 @@ fn control_value(st: &State, item: OptionItem) -> ControlValue {
         },
         OptionItem::StartMaximized => ControlValue::Toggle {
             on: st.start_maximized,
-            note: Some(format!("({})", tr("classic console only"))),
+            note: Some(format!("({})", tr("wintop window"))),
         },
         OptionItem::RefreshInterval => ControlValue::Cycle {
             val: format!("{} ms", st.interval_ms),

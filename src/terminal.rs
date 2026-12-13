@@ -386,6 +386,18 @@ fn find_wt_window(pid: u32) -> Option<isize> {
     search.found
 }
 
+/// Verified PID of our own sibling portable `WindowsTerminal.exe` parent process (zero process
+/// handles opened). Returns `None` when not hosted by our portable terminal.
+pub fn portable_host_pid() -> Option<u32> {
+    let expected = sibling_terminal_exe()?;
+    if !expected.is_file() {
+        return None;
+    }
+    let ppid = parent_pid()?;
+    let parent_path = crate::collect::proc_path::dos_image_path(ppid)?;
+    (canon_lower(&parent_path) == canon_lower(&expected)).then_some(ppid)
+}
+
 /// Detects whether this `wintop.exe` is hosted inside its own sibling portable
 /// `terminal\WindowsTerminal.exe` and returns its top-level window handle.
 ///
@@ -393,17 +405,60 @@ fn find_wt_window(pid: u32) -> Option<isize> {
 /// against `<exe_dir>\terminal\WindowsTerminal.exe`, so an unrelated installed Windows Terminal
 /// window is never touched.
 pub fn portable_host() -> Option<HostWindow> {
-    let expected = sibling_terminal_exe()?;
-    if !expected.is_file() {
-        return None;
-    }
-    let ppid = parent_pid()?;
-    let parent_path = crate::collect::proc_path::dos_image_path(ppid)?;
-    if canon_lower(&parent_path) != canon_lower(&expected) {
-        return None;
-    }
+    let ppid = portable_host_pid()?;
     let hwnd = find_wt_window(ppid)?;
     Some(HostWindow { pid: ppid, hwnd })
+}
+
+/// Environment guard preventing an infinite relaunch loop if `WindowsTerminal.exe` ever falls back
+/// to a classic console.
+const RELAUNCH_ENV: &str = "WINTOP_RELAUNCHED";
+
+/// Pure decision rule for whether an interactive TUI launch should hand off from `conhost` to
+/// the sibling portable Windows Terminal (ADR 0009).
+pub fn should_relaunch_in_portable(
+    classic_console: bool,
+    is_tty: bool,
+    already_relaunched: bool,
+    has_sibling_terminal: bool,
+) -> bool {
+    classic_console && is_tty && !already_relaunched && has_sibling_terminal
+}
+
+/// Returns whether the current interactive process is running in `conhost` with a sibling portable
+/// `terminal\WindowsTerminal.exe` ready to host the TUI instead.
+pub fn should_relaunch_here() -> bool {
+    use std::io::IsTerminal;
+    let is_tty = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+    let has_sibling = sibling_terminal_exe().is_some_and(|p| p.is_file());
+    should_relaunch_in_portable(
+        crate::win::is_classic_console(),
+        is_tty,
+        std::env::var_os(RELAUNCH_ENV).is_some(),
+        has_sibling,
+    )
+}
+
+/// Spawns our sibling `terminal\WindowsTerminal.exe` hosting the current `wintop.exe` and returns
+/// `Ok(())` once the process is started (the caller exits so the temporary `conhost` window closes
+/// immediately). When running in `Mode::Installed`, verifies the terminal binary's ACL chain first.
+pub fn relaunch_in_portable(mode: &crate::install::Mode) -> Result<(), String> {
+    let me = std::env::current_exe().map_err(|e| e.to_string())?;
+    let term_exe = sibling_terminal_exe().ok_or("portable terminal path unavailable")?;
+    if !term_exe.is_file() {
+        return Err(format!("{} not found", term_exe.display()));
+    }
+    if matches!(mode, crate::install::Mode::Installed) {
+        crate::install::trusted_file(&term_exe)?;
+    }
+    let dir = me.parent().ok_or("no executable folder")?;
+    std::process::Command::new(&term_exe)
+        .args(launch_args(&me))
+        .current_dir(dir)
+        .env(RELAUNCH_ENV, "1")
+        .spawn()
+        .map_err(|e| format!("{}: {e}", term_exe.display()))?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -497,5 +552,14 @@ mod tests {
         let ppid = parent_pid().expect("parent PID");
         assert_ne!(ppid, 0);
         assert_ne!(ppid, std::process::id());
+    }
+
+    #[test]
+    fn relaunch_rule_requires_classic_tty_sibling_and_no_loop() {
+        assert!(should_relaunch_in_portable(true, true, false, true));
+        assert!(!should_relaunch_in_portable(false, true, false, true));
+        assert!(!should_relaunch_in_portable(true, false, false, true));
+        assert!(!should_relaunch_in_portable(true, true, true, true));
+        assert!(!should_relaunch_in_portable(true, true, false, false));
     }
 }

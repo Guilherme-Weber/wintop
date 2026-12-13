@@ -35,6 +35,7 @@ pub const DEFAULT_RTSS_IGNORED: &[&str] = &[
     "gameoverlayui64.exe",
     "openlogi-overlay.exe",
     "yourphoneappproxyhost.exe",
+    "windowsterminal.exe",
 ];
 
 /// Recolhimento dos membros do Storage Space.
@@ -267,15 +268,12 @@ fn template(c: &Config) -> String {
          # select text in the terminal with Shift+drag.\n\
          mouse = {}\n\
          \n\
-         # Maximize the classic console window on start (the no-UAC shortcut opens it at\n\
-         # 120x30). The Windows Terminal is not touched.\n\
+         # Maximize the wintop terminal window on start (portable Windows Terminal or classic\n\
+         # console fallback). An unrelated installed Windows Terminal window is not touched.\n\
          start_maximized = {}\n\
          \n\
-         # Graph and bar symbols: \"braille\" (like btop), \"block\", or \"auto\": braille when the\n\
-         # console font has it; in the classic console without it (Consolas, the Windows 10\n\
-         # default) wintop switches to an installed monospace font with braille (Cascadia Mono,\n\
-         # DejaVu Sans Mono, ...) and restores the original on exit, or draws with blocks if\n\
-         # there is none. Applies when wintop opens.\n\
+         # Graph and bar symbols: \"braille\" (like btop), \"block\" (eighth-blocks), or \"auto\"\n\
+         # (braille; supported natively by the bundled portable Windows Terminal and Cascadia Mono).\n\
          graph_symbols = \"{}\"\n\
          \n\
          # Interface language: \"en-US\" (default) or \"pt-BR\" (Brazilian Portuguese).\n\

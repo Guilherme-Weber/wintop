@@ -17,7 +17,7 @@ expression: en
 "│session RAM m│   Processes         │   Graph symbols     ◀ auto ▶   (braille / block)                   │0.0 MB       │"
 "│        commi│   Alerts and events │   Network unit      ◀ bits ▶                                       │B            │"
 "╰─────────────│   Updates and debug │   Mouse             [x]                                            │─────────────╯"
-"╭ net ────────│                     │   Start maximized   [x]   (classic console only)                   │S=sys P=page ╮"
+"╭ net ────────│                     │   Start maximized   [x]   (wintop window)                          │S=sys P=page ╮"
 "│X540-AT2 NET │                     │                                                                    │ite  temp    │"
 "│↑ 119.0 Kbps │                     │   Custom colors ([colors]): edit config.toml                       │B/s  47 °C   │"
 "│  max 6.0 Mbp│                     │                                                                    │B/s  39 °C   │"
