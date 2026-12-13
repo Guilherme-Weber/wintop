@@ -8,6 +8,11 @@ All notable changes to this project. The format is based on
 
 ## [Unreleased]
 
+### Fixed
+
+- **Game box** without the RTSS GPU time (Vulkan games): the verdict line read "limited by not
+  available in this game"; it now reads "limited by n/a (not available in this game)".
+
 ## [1.7.1] - 2026-12-13
 
 ### Added

@@ -8,6 +8,12 @@ Todas as mudanças relevantes do projeto. Formato baseado em
 
 ## [Não lançado]
 
+### Corrigido
+
+- **Caixa do jogo** sem o tempo de GPU do RTSS (jogos Vulkan): a linha do gargalo dizia
+  "limitado pela indisponível neste jogo"; agora diz "limitado pela n/d (indisponível neste
+  jogo)".
+
 ## [1.7.1] - 2026-12-13
 
 ### Adicionado
