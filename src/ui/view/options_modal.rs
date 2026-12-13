@@ -424,7 +424,7 @@ fn control_value(st: &State, item: OptionItem) -> ControlValue {
         },
         OptionItem::GraphSymbols => ControlValue::Cycle {
             val: tr(st.graph_symbols.name()).into_owned(),
-            note: (st.graph_symbols == Symbols::Auto).then(|| "(braille)".into()),
+            note: (st.graph_symbols == Symbols::Auto).then(|| "(sixel)".into()),
         },
         OptionItem::UsagePctColor => ControlValue::Toggle {
             on: st.color_usage_pct,

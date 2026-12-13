@@ -661,7 +661,7 @@ fn event_loop(
             }
         }
         if dirty {
-            let sixel_cell = if st.graph_symbols == glyphs::Symbols::Sixel
+            let sixel_cell = if st.graph_symbols.wants_sixel()
                 && caps.sixel
                 && matches!(st.modal, view::Modal::None)
             {
