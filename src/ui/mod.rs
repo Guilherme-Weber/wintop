@@ -86,6 +86,13 @@ pub fn run(
         }
     }
     let is_tty = std::io::stdout().is_terminal();
+    let caps = if is_tty {
+        let probed = crate::terminal::caps::probe();
+        crate::debug::log("ui", &format!("terminal caps: {}", probed.summary()));
+        probed
+    } else {
+        crate::terminal::caps::TerminalCaps::default()
+    };
     if is_tty {
         use std::io::Write;
         let mut out = std::io::stdout();
@@ -135,7 +142,15 @@ pub fn run(
             return Err(std::io::Error::other(e));
         }
     };
-    let result = event_loop(&mut terminal, &engine, stop, &mut cfg, updates, auto_glyphs);
+    let result = event_loop(
+        &mut terminal,
+        &engine,
+        stop,
+        &mut cfg,
+        updates,
+        auto_glyphs,
+        caps,
+    );
     // Threads paradas (handles fechados, PawnIO e NVML liberados) antes de restaurar.
     drop(engine);
     set_mouse(false);
@@ -478,6 +493,7 @@ fn event_loop(
     cfg: &mut crate::config::Store,
     updates: Option<&UpdateCtx>,
     auto_glyphs: glyphs::Glyphs,
+    caps: crate::terminal::caps::TerminalCaps,
 ) -> std::io::Result<Outcome> {
     let no_color = theme::no_color();
     let mut st = view::State::new(engine.interval_ms());
@@ -556,11 +572,17 @@ fn event_loop(
         // Expira a mensagem curta mesmo com a tela pausada (mantém `view::draw` puro).
         dirty |= st.expire_toast(Instant::now());
         if dirty {
-            use ratatui::crossterm::terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate};
-            let _ = ratatui::crossterm::execute!(std::io::stdout(), BeginSynchronizedUpdate);
-            let draw_res = terminal.draw(|f| view::draw(f, &mut st));
-            let _ = ratatui::crossterm::execute!(std::io::stdout(), EndSynchronizedUpdate);
-            draw_res?;
+            if caps.sync_update {
+                use ratatui::crossterm::terminal::{
+                    BeginSynchronizedUpdate, EndSynchronizedUpdate,
+                };
+                let _ = ratatui::crossterm::execute!(std::io::stdout(), BeginSynchronizedUpdate);
+                let draw_res = terminal.draw(|f| view::draw(f, &mut st));
+                let _ = ratatui::crossterm::execute!(std::io::stdout(), EndSynchronizedUpdate);
+                draw_res?;
+            } else {
+                terminal.draw(|f| view::draw(f, &mut st))?;
+            }
             dirty = false;
         }
         let deadline = Instant::now() + poll_timeout(st.interval_ms);
