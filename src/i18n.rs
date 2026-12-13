@@ -377,7 +377,6 @@ const PT_BR: &[(&str, &str)] = &[
     ("block", "blocos"),
     ("fold", "recolher"),
     ("expand", "expandir"),
-    ("braille / block", "braille / blocos"),
     ("wintop window", "janela do wintop"),
     ("+ / - keys", "teclas + / -"),
     ("f on Overview", "f na aba Geral"),

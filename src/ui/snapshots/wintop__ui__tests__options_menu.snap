@@ -14,7 +14,7 @@ expression: en
 "│         ■ co╭ Options ─────────────────────────────────────────────────────────────────────────────────╮             │"
 "│         ■ st│ ▸ Interface         │ ▸ Theme             ◀ default ▶                                    │16.0 GB (19%)│"
 "│commit   ⣿⣿⣿⣿│   Overview          │   Language          ◀ English (US) ▶                               │0 MB         │"
-"│session RAM m│   Processes         │   Graph symbols     ◀ auto ▶   (braille / block)                   │0.0 MB       │"
+"│session RAM m│   Processes         │   Graph symbols     ◀ auto ▶   (braille)                           │0.0 MB       │"
 "│        commi│   Alerts and events │   Network unit      ◀ bits ▶                                       │B            │"
 "╰─────────────│   Updates and debug │   Mouse             [x]                                            │─────────────╯"
 "╭ net ────────│                     │   Start maximized   [x]   (wintop window)                          │S=sys P=page ╮"

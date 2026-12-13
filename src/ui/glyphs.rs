@@ -31,6 +31,8 @@ pub enum Symbols {
     /// Braille (supported natively by Windows Terminal and Cascadia Mono).
     #[default]
     Auto,
+    /// Pixel-resolution Sixel graphs (falls back to braille on modals or terminals without Sixel).
+    Sixel,
     Braille,
     Block,
 }
@@ -39,6 +41,7 @@ impl Symbols {
     pub fn name(self) -> &'static str {
         match self {
             Self::Auto => "auto",
+            Self::Sixel => "sixel",
             Self::Braille => "braille",
             Self::Block => "block",
         }
@@ -47,6 +50,7 @@ impl Symbols {
     pub fn from_name(s: &str) -> Option<Self> {
         match s {
             "auto" => Some(Self::Auto),
+            "sixel" => Some(Self::Sixel),
             "braille" => Some(Self::Braille),
             "block" => Some(Self::Block),
             _ => None,
@@ -71,7 +75,7 @@ pub fn set(g: Glyphs) {
 pub fn resolve_live(pref: Symbols, auto_default: Glyphs) -> Glyphs {
     match pref {
         Symbols::Auto => auto_default,
-        Symbols::Braille => Glyphs::Braille,
+        Symbols::Sixel | Symbols::Braille => Glyphs::Braille,
         Symbols::Block => Glyphs::Eighths,
     }
 }
@@ -80,6 +84,7 @@ pub fn resolve_live(pref: Symbols, auto_default: Glyphs) -> Glyphs {
 pub fn prepare(pref: Symbols) -> (Glyphs, &'static str) {
     match pref {
         Symbols::Auto => (Glyphs::Braille, "braille (auto)"),
+        Symbols::Sixel => (Glyphs::Braille, "sixel (config, braille fallback)"),
         Symbols::Braille => (Glyphs::Braille, "braille (config)"),
         Symbols::Block => (Glyphs::Eighths, "eighths (config)"),
     }
@@ -91,7 +96,12 @@ mod tests {
 
     #[test]
     fn nomes_da_opcao() {
-        for s in [Symbols::Auto, Symbols::Braille, Symbols::Block] {
+        for s in [
+            Symbols::Auto,
+            Symbols::Sixel,
+            Symbols::Braille,
+            Symbols::Block,
+        ] {
             assert_eq!(Symbols::from_name(s.name()), Some(s));
         }
         assert_eq!(Symbols::from_name("ascii"), None);
@@ -100,6 +110,7 @@ mod tests {
     #[test]
     fn prepare_and_resolve_live_map_preferences() {
         assert_eq!(prepare(Symbols::Auto).0, Glyphs::Braille);
+        assert_eq!(prepare(Symbols::Sixel).0, Glyphs::Braille);
         assert_eq!(prepare(Symbols::Braille).0, Glyphs::Braille);
         assert_eq!(prepare(Symbols::Block).0, Glyphs::Eighths);
         assert_eq!(

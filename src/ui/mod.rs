@@ -4,6 +4,7 @@
 //! raw e a tela alternativa e instala um panic hook que restaura o terminal.
 
 pub mod glyphs;
+pub mod sixel;
 pub mod theme;
 mod view;
 mod widgets;
@@ -552,6 +553,8 @@ fn event_loop(
     let mut dirty = true;
     let mut last_second = (u16::MAX, 0, 0);
     let mut applying: Option<crate::update::ApplyHandle> = None;
+    let mut sixel_enc = sixel::Encoder::default();
+    let mut prev_sixel_rects: Vec<ratatui::layout::Rect> = Vec::new();
     let mut rt = LoopRuntime {
         engine,
         cfg,
@@ -640,17 +643,44 @@ fn event_loop(
             }
         }
         if dirty {
-            if caps.sync_update {
-                use ratatui::crossterm::terminal::{
-                    BeginSynchronizedUpdate, EndSynchronizedUpdate,
-                };
-                let _ = ratatui::crossterm::execute!(std::io::stdout(), BeginSynchronizedUpdate);
-                let draw_res = terminal.draw(|f| view::draw(f, &mut st));
-                let _ = ratatui::crossterm::execute!(std::io::stdout(), EndSynchronizedUpdate);
-                draw_res?;
+            let sixel_cell = if st.graph_symbols == glyphs::Symbols::Sixel
+                && caps.sixel
+                && matches!(st.modal, view::Modal::None)
+            {
+                caps.cell_px
             } else {
-                terminal.draw(|f| view::draw(f, &mut st))?;
+                None
+            };
+            let use_sixel = sixel_cell.is_some();
+            // When leaving Sixel mode (e.g. opening a modal or switching to braille), force a full
+            // ratatui redraw inside the synchronized block so every old Sixel pixel is wiped.
+            let leaving_sixel = !use_sixel && !prev_sixel_rects.is_empty();
+
+            if caps.sync_update {
+                use ratatui::crossterm::terminal::BeginSynchronizedUpdate;
+                let _ = ratatui::crossterm::execute!(std::io::stdout(), BeginSynchronizedUpdate);
             }
+            if leaving_sixel {
+                let _ = terminal.clear();
+                prev_sixel_rects.clear();
+            }
+            sixel::begin_frame(use_sixel);
+            let draw_res = terminal
+                .draw(|f| view::draw(f, &mut st))
+                .map(|f| f.area.height);
+            let plots = sixel::take_plots();
+            if let Ok(term_h) = draw_res
+                && let Some(cell) = sixel_cell
+            {
+                sixel_enc.flush_frame(&plots, &prev_sixel_rects, cell, term_h);
+                prev_sixel_rects.clear();
+                prev_sixel_rects.extend(plots.iter().map(|p| p.rect));
+            }
+            if caps.sync_update {
+                use ratatui::crossterm::terminal::EndSynchronizedUpdate;
+                let _ = ratatui::crossterm::execute!(std::io::stdout(), EndSynchronizedUpdate);
+            }
+            draw_res?;
             dirty = false;
         }
         let deadline = Instant::now() + poll_timeout(st.interval_ms);
@@ -1310,8 +1340,8 @@ mod controller_tests {
 
         let _ = st.on_key(key(KeyCode::Down), &[], false);
         let (_, eff) = st.on_key(key(KeyCode::Right), &[], false);
-        assert_eq!(st.graph_symbols, glyphs::Symbols::Braille);
-        assert!(eff.contains(&Effect::SetGraphSymbols(glyphs::Symbols::Braille)));
+        assert_eq!(st.graph_symbols, glyphs::Symbols::Sixel);
+        assert!(eff.contains(&Effect::SetGraphSymbols(glyphs::Symbols::Sixel)));
 
         let _ = st.on_key(key(KeyCode::Down), &[], false);
         let (_, eff) = st.on_key(key(KeyCode::Right), &[], false);

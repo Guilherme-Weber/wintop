@@ -115,7 +115,7 @@ fn baseline_char(g: Glyphs, invert: bool) -> char {
 }
 
 /// Como colorir o gráfico.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub enum GraphColor {
     /// Gradiente pela altura da linha (gráficos altos: CPU, GPU).
     Height,
@@ -199,6 +199,17 @@ fn dots(v: f64, max: usize) -> usize {
 impl Widget for Graph<'_> {
     fn render(self, area: Rect, buf: &mut Buffer) {
         if area.width == 0 || area.height == 0 {
+            return;
+        }
+        if super::sixel::is_recording() && area.width >= 4 {
+            for y in area.top()..area.bottom() {
+                for x in area.left()..area.right() {
+                    if let Some(cell) = buf.cell_mut((x, y)) {
+                        cell.set_char(' ').set_style(Style::default());
+                    }
+                }
+            }
+            super::sixel::record(&self, area);
             return;
         }
         let w = usize::from(area.width);
