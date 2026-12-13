@@ -1,13 +1,16 @@
-<#
+﻿<#
 .SYNOPSIS
     Builds the wintop distribution package (zip + SHA-256), the same on the machine and in CI.
 
 .DESCRIPTION
     Builds in release (unless -NoBuild), checks the PawnIO modules against the SHA-256 documented
-    in modules/README.md and builds dist\wintop-<version>-windows-x64.zip with:
-      wintop.exe, modules\ (LGPL binaries, license, README and source code), LICENSE, README.md,
-      README.pt-BR.md, CHANGELOG.md, CHANGELOG.pt-BR.md, SECURITY.md and THIRD-PARTY-NOTICES.txt
-      (cargo-about).
+    in modules/README.md, stages the pinned portable Windows Terminal (verified by SHA-256 and
+    Microsoft Authenticode against src/terminal.rs) and builds dist\wintop-<version>-windows-x64.zip
+    with:
+      wintop.exe, modules\ (LGPL binaries, license, README and source code), terminal\ (trimmed
+      portable Windows Terminal, .portable, VERSION and hardened settings.json), LICENSE,
+      README.md, README.pt-BR.md, CHANGELOG.md, CHANGELOG.pt-BR.md, SECURITY.md and
+      THIRD-PARTY-NOTICES.txt (cargo-about + Windows Terminal / Cascadia Mono notices).
     The exe is built without the user folder in its paths and the zip is deterministic (the same
     exe gives the same zip). -RequireNotes (a release) fails if either CHANGELOG lacks the
     version's section.
@@ -26,7 +29,8 @@
 param(
     [switch]$NoBuild,
     [switch]$RequireNotes,
-    [switch]$NoSetup
+    [switch]$NoSetup,
+    [string]$TerminalZip
 )
 
 $ErrorActionPreference = 'Stop'
@@ -72,13 +76,155 @@ New-Item -ItemType Directory -Force $stage | Out-Null
 Copy-Item $exe $stage
 Copy-Item modules (Join-Path $stage 'modules') -Recurse
 Copy-Item LICENSE, README.md, README.pt-BR.md, CHANGELOG.md, CHANGELOG.pt-BR.md, SECURITY.md $stage
+
+# Portable Windows Terminal (ADR 0009): read pinned version, SHA-256, allowlist and locked-down
+# settings directly from src/terminal.rs so packaging and Rust never drift.
+$termRs = Get-Content (Join-Path $root 'src\terminal.rs') -Raw
+function Get-RustConst([string]$Name) {
+    $m = [regex]::Match($termRs, "const\s+$([regex]::Escape($Name)):\s*&str\s*=\s*`"([^`"]+)`";")
+    if (-not $m.Success) { throw "src/terminal.rs has no const $Name" }
+    $m.Groups[1].Value
+}
+function Get-RustStrArray([string]$Name) {
+    $m = [regex]::Match($termRs, "(?s)const\s+$([regex]::Escape($Name)):\s*&\[&str\]\s*=\s*&\[(.*?)\];")
+    if (-not $m.Success) { throw "src/terminal.rs has no array $Name" }
+    @([regex]::Matches($m.Groups[1].Value, '"([^"]+)"') | ForEach-Object { $_.Groups[1].Value })
+}
+
+$wtVersion = Get-RustConst 'WT_VERSION'
+$wtSha256 = Get-RustConst 'WT_ZIP_SHA256'
+$wtProfileGuid = Get-RustConst 'WT_PROFILE_GUID'
+$wtAllowlist = Get-RustStrArray 'WT_ZIP_ALLOWLIST'
+$wtDisabledKeys = Get-RustStrArray 'DISABLED_KEYS'
+$wtDisabledSources = Get-RustStrArray 'DISABLED_PROFILE_SOURCES'
+$wtHiddenProfiles = Get-RustStrArray 'HIDDEN_BUILTIN_PROFILES'
+
+$wtZipName = "Microsoft.WindowsTerminal_${wtVersion}_x64.zip"
+$wtUrl = "https://github.com/microsoft/terminal/releases/download/v$wtVersion/$wtZipName"
+if (-not $TerminalZip) {
+    $wtCacheDir = Join-Path $root 'target\wt-cache'
+    New-Item -ItemType Directory -Force $wtCacheDir | Out-Null
+    $TerminalZip = Join-Path $wtCacheDir $wtZipName
+    if (-not (Test-Path $TerminalZip)) {
+        Write-Host "downloading Windows Terminal $wtVersion..."
+        Invoke-WebRequest -Uri $wtUrl -OutFile $TerminalZip
+    }
+}
+if (-not (Test-Path $TerminalZip)) { throw "Windows Terminal ZIP not found: $TerminalZip" }
+$wtActualHash = (Get-FileHash $TerminalZip -Algorithm SHA256).Hash.ToLowerInvariant()
+if ($wtActualHash -ne $wtSha256) {
+    throw "$wtZipName has SHA-256 $wtActualHash (expected $wtSha256)"
+}
+
+$wtTmp = Join-Path $dist "wt-extract-$PID"
+if (Test-Path $wtTmp) { Remove-Item $wtTmp -Recurse -Force }
+try {
+    Expand-Archive -Path $TerminalZip -DestinationPath $wtTmp -Force
+    $wtRoot = (Get-ChildItem $wtTmp -Directory | Select-Object -First 1).FullName
+    if (-not $wtRoot) { throw "$wtZipName did not contain a root folder" }
+
+    $termStage = Join-Path $stage 'terminal'
+    New-Item -ItemType Directory -Force $termStage | Out-Null
+    foreach ($rel in $wtAllowlist) {
+        $srcFile = Join-Path $wtRoot ($rel.Replace('/', '\'))
+        if (-not (Test-Path -LiteralPath $srcFile -PathType Leaf)) {
+            throw "missing allowlisted file in ${wtZipName}: $rel"
+        }
+        if ($srcFile -match '\.(exe|dll)$') {
+            $sig = Get-AuthenticodeSignature -LiteralPath $srcFile
+            if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notlike '*CN=Microsoft Corporation*') {
+                throw "Authenticode check failed for ${rel}: status=$($sig.Status) subject=$($sig.SignerCertificate.Subject)"
+            }
+        }
+        $dstFile = Join-Path $termStage ($rel.Replace('/', '\'))
+        New-Item -ItemType Directory -Force (Split-Path -Parent $dstFile) | Out-Null
+        Copy-Item -LiteralPath $srcFile -Destination $dstFile
+    }
+
+    $utf8NoBom = [Text.UTF8Encoding]::new($false)
+    [IO.File]::WriteAllText((Join-Path $termStage '.portable'), '', $utf8NoBom)
+    [IO.File]::WriteAllText((Join-Path $termStage 'VERSION'), "$wtVersion`n", $utf8NoBom)
+
+    $termSettingsDir = Join-Path $termStage 'settings'
+    New-Item -ItemType Directory -Force $termSettingsDir | Out-Null
+    $sourcesJson = ($wtDisabledSources | ForEach-Object { "    `"$_`"" }) -join ",`n"
+    $hiddenJson = ($wtHiddenProfiles | ForEach-Object { "      { `"guid`": `"$_`", `"hidden`": true }" }) -join ",`n"
+    $keysJson = ($wtDisabledKeys | ForEach-Object { "    { `"keys`": `"$_`", `"id`": null }" }) -join ",`n"
+    $portableSettings = @"
+{
+  "`$schema": "https://aka.ms/terminal-profiles-schema",
+  "defaultProfile": "$wtProfileGuid",
+  "showTabsInTitlebar": false,
+  "alwaysShowTabs": false,
+  "showTabsFullscreen": false,
+  "showTerminalTitleInTitlebar": true,
+  "disableAnimations": true,
+  "warning.confirmCloseAllTabs": false,
+  "experimental.detectURLs": false,
+  "experimental.rightClickContextMenu": false,
+  "launchMode": "default",
+  "initialCols": 120,
+  "initialRows": 30,
+  "newTabMenu": [],
+  "disabledProfileSources": [
+$sourcesJson
+  ],
+  "profiles": {
+    "defaults": {
+      "hidden": true,
+      "historySize": 0,
+      "closeOnExit": "always",
+      "font": {
+        "face": "Cascadia Mono",
+        "size": 10
+      },
+      "padding": "0",
+      "suppressApplicationTitle": true
+    },
+    "list": [
+      {
+        "guid": "$wtProfileGuid",
+        "name": "wintop",
+        "commandline": "..\\wintop.exe",
+        "hidden": false
+      },
+$hiddenJson
+    ]
+  },
+  "actions": [],
+  "keybindings": [
+$keysJson
+  ]
+}
+"@
+    $portableSettings = $portableSettings.Replace("`r`n", "`n") + "`n"
+    [IO.File]::WriteAllText((Join-Path $termSettingsDir 'settings.json'), $portableSettings, $utf8NoBom)
+} finally {
+    if (Test-Path $wtTmp) { Remove-Item $wtTmp -Recurse -Force }
+}
+
 # License notices of the crates linked into the exe (MIT/Apache require them in a binary
 # distribution). Offline, and failing on an unrecognized license (about.toml).
 # Its `cargo metadata` needs every crate of Cargo.lock downloaded (not only the compiled ones).
 cargo fetch --locked
 if ($LASTEXITCODE -ne 0) { throw 'cargo fetch failed' }
-cargo about generate --frozen --fail about.hbs -o (Join-Path $stage 'THIRD-PARTY-NOTICES.txt')
+$noticesPath = Join-Path $stage 'THIRD-PARTY-NOTICES.txt'
+cargo about generate --frozen --fail about.hbs -o $noticesPath
 if ($LASTEXITCODE -ne 0) { throw 'cargo about failed (install: cargo install cargo-about --locked --features cli)' }
+$wtNotices = @"
+
+--------------------------------------------------------------------------------
+Bundled Portable Terminal: Windows Terminal $wtVersion (MIT) + Cascadia Mono (SIL OFL 1.1)
+
+terminal\ ships an unmodified subset of the official Microsoft Windows Terminal
+$wtVersion release (https://github.com/microsoft/terminal, MIT License, Copyright (c)
+Microsoft Corporation) and the Cascadia Mono font family (SIL Open Font License 1.1,
+https://github.com/microsoft/cascadia-code, Copyright (c) Microsoft Corporation).
+
+Full third-party notices for Windows Terminal are included in terminal\NOTICE.html.
+"@.Replace("`r`n", "`n")
+$existingNotices = [IO.File]::ReadAllText($noticesPath).Replace("`r`n", "`n")
+[IO.File]::WriteAllText($noticesPath, $existingNotices + $wtNotices, [Text.UTF8Encoding]::new($false))
 
 $zip = Join-Path $dist "$name.zip"
 if (Test-Path $zip) { Remove-Item $zip -Force }
