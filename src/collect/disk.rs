@@ -443,20 +443,30 @@ impl Inventory {
         Some(inv)
     }
 
-    /// Capacidade e layout exigem um handle com leitura. Um HDD em repouso não é aberto para
-    /// leitura (para não acordá-lo): tenta de novo depois.
+    /// Capacidade e layout exigem leitura ou cache do kernel. Um HDD em repouso não é aberto com
+    /// `GENERIC_READ` (para não acordá-lo): a capacidade fica `asleep`, mas `pool_member` ainda
+    /// consulta `IOCTL_DISK_GET_DRIVE_LAYOUT_EX` no handle `access = 0` (servido do cache do
+    /// `partmgr.sys`, sem acordar o disco) para manter membros do Storage Space agrupados desde a
+    /// abertura.
     fn read_details(&mut self, meta: &Handle) {
+        let cached_pool = meta
+            .ioctl(
+                IOCTL_DISK_GET_DRIVE_LAYOUT_EX,
+                None,
+                L_ENTRIES + 128 * P_SIZE,
+            )
+            .map(|l| is_pool_member(&l));
         let hdd = self.ssd == Ok(false);
         if hdd && meta.awake() == Some(false) {
             self.capacity = neutral("asleep");
-            self.pool_member = neutral("asleep");
+            self.pool_member = cached_pool.or_else(|_| neutral("asleep"));
             self.asleep_since = Some(Instant::now());
             return;
         }
         self.asleep_since = None;
         let Some(reader) = Handle::open(self.number, GENERIC_READ.0) else {
             self.capacity = fail("no read access (not elevated?)");
-            self.pool_member = fail("no read access (not elevated?)");
+            self.pool_member = cached_pool.or_else(|_| fail("no read access (not elevated?)"));
             return;
         };
         self.capacity = capacity(&reader);
@@ -464,13 +474,16 @@ impl Inventory {
             // Leitor sem cartão: não há tabela de partições para ler.
             self.capacity.clone().map(|_| false)
         } else {
-            reader
-                .ioctl(
-                    IOCTL_DISK_GET_DRIVE_LAYOUT_EX,
-                    None,
-                    L_ENTRIES + 128 * P_SIZE,
-                )
-                .map(|l| is_pool_member(&l))
+            cached_pool
+                .or_else(|_| {
+                    reader
+                        .ioctl(
+                            IOCTL_DISK_GET_DRIVE_LAYOUT_EX,
+                            None,
+                            L_ENTRIES + 128 * P_SIZE,
+                        )
+                        .map(|l| is_pool_member(&l))
+                })
                 .or_else(fail)
         };
     }
