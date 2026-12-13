@@ -8,6 +8,8 @@ Todas as mudanças relevantes do projeto. Formato baseado em
 
 ## [Não lançado]
 
+## [1.8.0] - 2026-12-13
+
 ### Alterado
 
 - **Windows Terminal portátil substitui o `conhost` (ADR 0009):** o `wintop` passa a embarcar uma

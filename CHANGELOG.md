@@ -8,6 +8,8 @@ All notable changes to this project. The format is based on
 
 ## [Unreleased]
 
+## [1.8.0] - 2026-12-13
+
 ### Changed
 
 - **Portable Windows Terminal replaces `conhost` (ADR 0009):** `wintop` now bundles a trimmed,

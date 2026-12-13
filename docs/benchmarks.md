@@ -63,6 +63,7 @@ Earlier controlled measurements across versions on the same Ryzen 7 5700X3D + RT
 | Release regression against v1.6.3 (`scripts/regression.ps1`, default `conhost` window, Overview idle, 60 s after a 15 s warm-up, portable copies) | v1.7.0 | 0.202% with `conhost` | 36.7 MiB | v1.6.3 on the same run: 0.267%, 36.8 MiB; only difference in `--check`: the new `gpu.0.temp_margin` |
 | Release regression against v1.7.0 (`scripts/regression.ps1`, default `conhost` window, Overview idle, 60 s after a 15 s warm-up, portable copies; measured after the release, with the installed copy closed) | v1.7.1 | 0.057% with `conhost` | 35.8 MiB | v1.7.0 on the same run: 0.101%, 35.5 MiB; `--check` identical |
 | Release regression against v1.7.1 (`scripts/regression.ps1`, default `conhost` window, Overview idle, 60 s after a 15 s warm-up, portable copies) | v1.7.2 | 0.072% with `conhost` | 35.3 MiB | v1.7.1 on the same run: 0.083%, 35.2 MiB; `--check` identical |
+| Release regression against v1.7.2 (`scripts/regression.ps1`, portable Windows Terminal vs `conhost`, Overview idle, 60 s after a 15 s warm-up, portable copies) | v1.8.0 | 0.063% with `WT+OpenConsole` | 35.4 MiB (`118.7 MiB` +host) | v1.7.2 on the same run (`conhost`): 0.114%, 35.2 MiB (`39.1 MiB` +host); `--check` identical |
 
 ### Memory footprint breakdown
 
@@ -148,9 +149,9 @@ cargo test --release -- --ignored --test-threads=1 --nocapture carga_conhecida m
 
 ## Automated test and fuzz coverage
 
-Counts verified at v1.7.2:
+Counts verified at v1.8.0:
 
-- **Library tests (`cargo test --lib -- --list`):** 375 total (348 active unit/snapshot/fuzz/property tests + 27 `#[ignore]`: 26 hardware and live integration tests and the documentation screenshot generator).
+- **Library tests (`cargo test --lib -- --list`):** 383 total (356 active unit/snapshot/fuzz/property tests + 27 `#[ignore]`: 26 hardware and live integration tests and the documentation screenshot generator).
 - **Zero-allocation checks (`src/alloc_count.rs`):** a counting global allocator in the test build asserts that PDH array reads, braille graph rendering, `pt-BR` translation lookups, and RTSS game selection allocate nothing on the hot path, and that the footer failure scan allocates only per device, never per metric.
 - **Architecture lints (`clippy.toml`):** `disallowed-methods` blocks localized PDH counters, Shared Memory mapping outside `shm`, `LoadLibrary*`, raw registry reads, `OpenProcess`, `ReadProcessMemory`, and `CreateToolhelp32Snapshot`; each allowed call site carries `#[expect(..., reason)]`.
 - **Example parser tests (`cargo test --examples --locked -- --list`):** 15 active unit tests.
