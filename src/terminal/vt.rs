@@ -7,7 +7,7 @@
 //! and modifiers already arrive disambiguated with zero delay without emitting `CSI > 1 u`.
 
 use std::io::{IsTerminal, Write};
-use std::sync::atomic::{AtomicU16, Ordering};
+use std::sync::atomic::{AtomicU16, AtomicU32, Ordering};
 
 /// Maximum UTF-8 byte length accepted by `OSC 52` clipboard writes.
 pub const MAX_CLIPBOARD_BYTES: usize = 4096;
@@ -67,6 +67,40 @@ pub fn set_taskbar_progress(state: TaskbarProgress) {
 /// Unconditionally clears any active taskbar progress bar (safe to call on exit and panic hook).
 pub fn clear_taskbar_progress() {
     set_taskbar_progress(TaskbarProgress::Hidden);
+}
+
+static LAST_TERMINAL_BG: AtomicU32 = AtomicU32::new(0);
+
+/// Formats the `OSC 11` (set) or `OSC 111` (reset) escape sequence for the terminal background.
+pub fn terminal_bg_seq(bg: Option<(u8, u8, u8)>) -> String {
+    match bg {
+        Some((r, g, b)) => format!("\x1b]11;#{r:02x}{g:02x}{b:02x}\x1b\\"),
+        None => "\x1b]111\x1b\\".into(),
+    }
+}
+
+/// Applies or resets the terminal viewport background color via `OSC 11` / `OSC 111` (deduplicated
+/// so steady-state frames write nothing).
+pub fn set_terminal_bg(bg: Option<(u8, u8, u8)>) {
+    let key = match bg {
+        Some((r, g, b)) => 0x0100_0000 | (u32::from(r) << 16) | (u32::from(g) << 8) | u32::from(b),
+        None => 0,
+    };
+    if LAST_TERMINAL_BG.swap(key, Ordering::Relaxed) == key {
+        return;
+    }
+    if !std::io::stdout().is_terminal() {
+        return;
+    }
+    let seq = terminal_bg_seq(bg);
+    let mut out = std::io::stdout().lock();
+    let _ = out.write_all(seq.as_bytes());
+    let _ = out.flush();
+}
+
+/// Restores the terminal's original background color (`OSC 111`), safe to call on exit and panic.
+pub fn reset_terminal_bg() {
+    set_terminal_bg(None);
 }
 
 /// Standard RFC 4648 Base64 encoder (zero dependencies).
@@ -167,6 +201,11 @@ mod tests {
             taskbar_progress_seq(TaskbarProgress::Indeterminate),
             "\x1b]9;4;3;0\x1b\\"
         );
+        assert_eq!(
+            terminal_bg_seq(Some((0xf8, 0xfa, 0xfc))),
+            "\x1b]11;#f8fafc\x1b\\"
+        );
+        assert_eq!(terminal_bg_seq(None), "\x1b]111\x1b\\");
     }
 
     #[test]
