@@ -69,7 +69,7 @@ Numbers below were measured on an AMD Ryzen 7 5700X3D (16 threads), NVIDIA RTX 5
 - **CPU overhead:** `0.050%` system CPU average for `wintop.exe` over 3.07 hours of live uptime (`0.075%` `wintop.exe` + `0.296%` `conhost.exe` over a 30 s live sample; `0.06%–0.10%` combined in fullscreen Windows Terminal).
 - **Memory footprint:** `12.4 MiB` working set / `38.8 MiB` private commit after 3 hours (`nvml.dll` accounts for ~26 MiB; replacing disk PDH with `IOCTL_DISK_PERFORMANCE` saved ~54 MiB).
 - **Anticheat-safe design:** process listing uses a single `NtQuerySystemInformation` call (`SystemFullProcessInformation`, class 148) and per-process TCP/UDP socket inspection uses `GetExtendedTcpTable`/`GetExtendedUdpTable`, both without opening process handles; on-demand GPU runtime inspection and process command-line reads refuse to open the active game or any RTSS-hooked PID. Affinity and priority changes never read process memory (same access as Task Manager), so they also work on games; if an anticheat denies access, the process shows as `protected`. Opening the file location (`o`) takes the executable path from the kernel by PID, without opening the process.
-- **Hardened elevated execution:** static and dynamic DLL loading locked to `System32`, ACL-verified `<Program Files>\wintop` install with native COM `ITaskService` no-UAC launch, anti-symlink/junction user file boundary, and Ed25519-signed in-place updates. Full details in [docs/architecture.md](docs/architecture.md).
+- **Hardened elevated execution:** static and dynamic DLL loading locked to `System32`, ACL-verified `<Program Files>\wintop` install with native COM `ITaskService` no-UAC launch hosting the TUI inside a trimmed, locked-down portable Windows Terminal (no tabs, `Settings.Editor.dll` removed, title-bar Settings menu removed at runtime, URL detection and escape keybindings disabled), anti-symlink/junction user file boundary, and Ed25519-signed in-place updates. Full details in [docs/architecture.md](docs/architecture.md).
 - **Verified parsers:** 383 library tests (356 active + 27 ignored: hardware integration tests and the screenshot generator), 15 example tests, and 22 fuzz targets verified at 2,000,000 iterations each with overflow checks enabled (plus a weekly Miri run).
 
 ## Installation
@@ -89,11 +89,11 @@ Uninstall from **Settings > Apps > Installed apps** or run `wintop --uninstall` 
 Download `wintop-<version>-windows-x64.zip` from [GitHub Releases](https://github.com/Guilherme-Weber/wintop/releases/latest), extract it, and run `wintop.exe`. On first launch, `wintop` asks how you want to run it:
 
 - **Install:** copies to `C:\Program Files\wintop`, registers the Apps entry and no-UAC Start menu shortcut, and opens the installed copy (equivalent to `wintop --install`).
-- **Portable:** runs from the extracted folder and writes `config.toml` next to `wintop.exe`. Keep the `modules` folder next to the executable.
+- **Portable:** runs from the extracted folder and writes `config.toml` next to `wintop.exe`. Keep the `modules` and `terminal` folders next to the executable.
 
 ### Auto-updates and release verification
 
-On startup, `wintop` checks the latest GitHub Release on a background thread (disable with `check_updates = false`). If a newer version exists, pressing `y` downloads the ZIP, verifies its Ed25519 signature (`.zip.sig`) against the public key embedded in the binary, swaps `wintop.exe` and `modules/`, and restarts.
+On startup, `wintop` checks the latest GitHub Release on a background thread (disable with `check_updates = false`). If a newer version exists, pressing `y` downloads the ZIP, verifies its Ed25519 signature (`.zip.sig`) against the public key embedded in the binary, swaps `wintop.exe`, `modules/`, and `terminal/` (when updated), and restarts.
 
 > [!NOTE]
 > `wintop.exe` does not have an Authenticode certificate, so Windows SmartScreen may show an unknown publisher warning. Verify any release download before running it:
@@ -123,7 +123,7 @@ The release ZIP is reproducible from source: running `.\scripts\package.ps1` at 
 | GPU (Intel / fallback) | WDDM driver (DXGI + PDH) | Name, driver, GPU %, video encode/decode %, dedicated & shared VRAM, and per-process GPU tab. Press `g` to switch GPUs. |
 | CPU sensors | [PawnIO](https://pawnio.eu) (`winget install namazso.PawnIO`) | AMD Ryzen (17h–1Ah Tctl + package power; CCD verified on Zen 3 Vermeer; monolithic APU verified on Zen 3+ Rembrandt) and Intel Core/Xeon (package, per-core temps, RAPL power). |
 | Game FPS / frametime | [RTSS](https://www.guru3d.com/download/rtss-rivatuner-statistics-server-download/) (optional) | Identifies the foreground game (API, resolution, GPU time) and provides pipe fallback. D3D10–12 frames and real FPS under DLSS, FSR, and XeSS Frame Gen come from Windows ETW. |
-| Classic console (`conhost`) | Windows 10/11 console | If the default font (Consolas) lacks braille glyphs, `wintop` temporarily switches to an installed braille-capable monospace font (Cascadia Mono, DejaVu Sans Mono) and restores Consolas on exit, or draws half-blocks (`graph_symbols`). |
+| Terminal host | Bundled portable Windows Terminal (`terminal\`) | Shipped inside the installer (~8 MB) and portable ZIP (~11.4 MB) with `.portable` isolation, Cascadia Mono, standard Windows title bar with no tab bar, and locked-down settings (leaving your installed Windows Terminal untouched). CLI commands (`--check`, `--json`) run in any terminal. |
 
 ## Usage
 

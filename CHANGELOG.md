@@ -8,6 +8,24 @@ All notable changes to this project. The format is based on
 
 ## [Unreleased]
 
+### Changed
+
+- **Portable Windows Terminal replaces `conhost` (ADR 0009):** `wintop` now bundles a trimmed,
+  hardened portable copy of Windows Terminal (`1.25.3131.0`, verified by SHA-256 and Microsoft
+  Authenticode, ~8.1 MB installer / ~11.4 MB ZIP) with `.portable` isolation, standard Windows
+  title bar without tabs, Cascadia Mono, DEC synchronized output (mode 2026), and ~4× lower host
+  CPU than `conhost` (`0.05%` vs `0.21%`) without touching the user's installed Windows Terminal.
+  - **Elevated-window hardening:** omits `Microsoft.Terminal.Settings.Editor.dll` (fail-closed),
+    `elevate-shim.exe`, `WindowsTerminalShellExt.dll`, and `wt.exe`; launches `WindowsTerminal.exe`
+    directly from the no-UAC scheduled task; disables URL detection, right-click menu, dynamic
+    profile sources, and 45 escape-capable keybindings in ACL-protected `terminal\settings\settings.json`;
+    and removes the `0x1000` `Settings` item from the title-bar system menu at runtime.
+  - **Runtime & migration:** opening `wintop.exe` interactively in `conhost` hands off
+    automatically to the sibling portable terminal; `start_maximized` maximizes the portable host
+    window via `ShowWindowAsync`; the parent `WindowsTerminal.exe` PID (and `windowsterminal.exe`
+    in `[rtss] ignored`) is excluded from game detection; legacy GDI `conhost` font swapping is
+    removed; auto-updates unpack `terminal\` and migrate existing scheduled tasks automatically.
+
 ### Fixed
 
 - **Game box** without frame generation (Vulkan with Reflex): fall back to Reflex `PRESENT_START` /

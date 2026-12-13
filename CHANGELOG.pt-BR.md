@@ -8,6 +8,25 @@ Todas as mudanças relevantes do projeto. Formato baseado em
 
 ## [Não lançado]
 
+### Alterado
+
+- **Windows Terminal portátil substitui o `conhost` (ADR 0009):** o `wintop` passa a embarcar uma
+  cópia portátil enxuta e endurecida do Windows Terminal (`1.25.3131.0`, conferida por SHA-256 e
+  Authenticode da Microsoft, instalador de ~8,1 MB / ZIP de ~11,4 MB) com isolamento `.portable`,
+  barra de título padrão do Windows sem abas, Cascadia Mono, saída sincronizada DEC (modo 2026) e
+  CPU do host ~4× menor que o `conhost` (`0,05%` contra `0,21%`), sem tocar no Windows Terminal
+  instalado do usuário.
+  - **Endurecimento da janela elevada:** remove `Microsoft.Terminal.Settings.Editor.dll` (fail-closed),
+    `elevate-shim.exe`, `WindowsTerminalShellExt.dll` e `wt.exe`; a tarefa agendada sem UAC abre
+    `WindowsTerminal.exe` diretamente; desabilita detecção de URLs, menu de contexto, fontes de
+    perfis dinâmicos e 45 atalhos de escape no `terminal\settings\settings.json` protegido por ACL;
+    e remove o item `Settings` (`0x1000`) do menu de sistema da barra de título em runtime.
+  - **Runtime e migração:** abrir `wintop.exe` interativamente no `conhost` relança automaticamente
+    no terminal portátil ao lado; `start_maximized` maximiza a janela do terminal portátil via
+    `ShowWindowAsync`; o PID do `WindowsTerminal.exe` pai (e `windowsterminal.exe` em
+    `[rtss] ignored`) é excluído da detecção de jogos; a troca legada de fonte GDI do `conhost` foi
+    removida; o auto-update instala `terminal\` e migra automaticamente tarefas agendadas antigas.
+
 ### Corrigido
 
 - **Caixa do jogo** sem geração de quadros (Vulkan com Reflex): usa os marcadores `PRESENT_START` /

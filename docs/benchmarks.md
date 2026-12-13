@@ -24,7 +24,18 @@ Secondary verification systems:
 
 ## Runtime overhead
 
-`wintop` targets under 1% total system CPU (internal budget: under 0.3% CPU and low private memory) including the terminal host process.
+`wintop` targets under 1% total system CPU (internal budget: under 0.3% CPU) and stays below the Task Manager + MSI Afterburner ceiling measured on the same machine, including its terminal host process (`WindowsTerminal.exe` + `OpenConsole.exe`, or `conhost.exe` on pre-1.8 baselines).
+
+### Performance ceiling and terminal host comparison (2026-12-13, ADR 0009)
+
+Measured on the Ryzen 7 5700X3D + RTX 5070 Ti host (60 s after 15 s warm-up, `%` of all 16 logical processors; RTSS sits in both configurations and is counted separately):
+
+| Scenario | CPU (total) | Private memory | Working set | Notes |
+| --- | --- | --- | --- | --- |
+| **Ceiling:** Task Manager (`0.51%`) + MSI Afterburner (`0.12%`) | **0.62%** | **133.6 MB** | 219 MB | What `wintop` replaces |
+| `wintop` 1.7.2 in classic `conhost` (`0.03%` + `0.18%`) | 0.21% | 41.9 MB | 74 MB | Ignores DEC mode 2026 (`?2026;0$y`) |
+| `wintop` in installed Windows Terminal (`0.03%` + `0.02%` + `0.01%`) | 0.05% | 117.9 MB | 174 MB | `showTabsInTitlebar` is global |
+| **`wintop` in portable Windows Terminal 1.25.3131.0** (`0.03%` + `0.01%` + `0.01%`) | **0.05%** | **121.3 MB** | 187 MB | DEC 2026 supported; isolated `settings.json` |
 
 ### Live measurement on v1.4.7 (2026-12-01)
 
@@ -51,6 +62,7 @@ Earlier controlled measurements across versions on the same Ryzen 7 5700X3D + RT
 | Dependency-update A/B against v1.6.0 (default `conhost` window, Overview idle, 2 × 90 s each, portable copies) | v1.6.1 | 0.039% (`wintop` only), 0.38% with `conhost` | 37.8 MiB (54.0 MiB WS) | v1.6.0 on the same run: 0.037%, 0.39%, 37.5 MiB (54.1 MiB WS); same 404 handles |
 | Release regression against v1.6.3 (`scripts/regression.ps1`, default `conhost` window, Overview idle, 60 s after a 15 s warm-up, portable copies) | v1.7.0 | 0.202% with `conhost` | 36.7 MiB | v1.6.3 on the same run: 0.267%, 36.8 MiB; only difference in `--check`: the new `gpu.0.temp_margin` |
 | Release regression against v1.7.0 (`scripts/regression.ps1`, default `conhost` window, Overview idle, 60 s after a 15 s warm-up, portable copies; measured after the release, with the installed copy closed) | v1.7.1 | 0.057% with `conhost` | 35.8 MiB | v1.7.0 on the same run: 0.101%, 35.5 MiB; `--check` identical |
+| Release regression against v1.7.1 (`scripts/regression.ps1`, default `conhost` window, Overview idle, 60 s after a 15 s warm-up, portable copies) | v1.7.2 | 0.072% with `conhost` | 35.3 MiB | v1.7.1 on the same run: 0.083%, 35.2 MiB; `--check` identical |
 
 ### Memory footprint breakdown
 

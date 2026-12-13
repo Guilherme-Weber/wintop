@@ -26,8 +26,8 @@ Debug logs (when `debug = true`) are written as `wintop-debug.log` in the same d
 | `frametime_alert_ms` | float | `33.3` | `4.0` to `1000.0` | Frametime threshold (ms) above which spikes highlight in `frametime_spike` color (`33.3` ms = under 30 FPS). |
 | `net_unit` | string | `"bits"` | `"bits"`, `"bytes"` | Network throughput display unit (`bits` matches Task Manager; `bytes` displays B/s, KB/s, MB/s). |
 | `mouse` | bool | `true` | `true`, `false` | Enables mouse clicks on tabs, rows, and sort headers plus scroll wheel. Hold `Shift` while dragging to select text when enabled. |
-| `start_maximized` | bool | `true` | `true`, `false` | Maximizes classic `conhost` on startup via `ShowWindowAsync`. Does not resize Windows Terminal. |
-| `graph_symbols` | string | `"auto"` | `"auto"`, `"braille"`, `"block"` | Graph glyph mode. `auto` uses braille when supported; on classic `conhost` with Consolas (Windows 10), switches temporarily to a braille-capable monospace font (such as Cascadia Mono or DejaVu Sans Mono) and restores Consolas on exit, or falls back to half-blocks. Applies on startup. |
+| `start_maximized` | bool | `true` | `true`, `false` | Maximizes `wintop`'s own portable Windows Terminal window (or `conhost` fallback) on startup via `ShowWindowAsync`. Does not resize unrelated Windows Terminal windows. |
+| `graph_symbols` | string | `"auto"` | `"auto"`, `"braille"`, `"block"` | Graph glyph mode. `auto` and `braille` draw braille (natively rendered by the bundled portable Windows Terminal and Cascadia Mono); `block` draws eighth-blocks for other terminals. |
 | `language` | string | `"en-US"` | `"en-US"`, `"pt-BR"` | Interface language (`pt-BR` uses comma decimal separators). System and driver error strings remain as reported by Windows. |
 | `check_updates` | bool | `true` | `true`, `false` | Checks GitHub Releases once on startup and offers an Ed25519-verified in-place update when a newer version exists. |
 | `debug` | bool | `false` | `true`, `false` | Writes all collector errors (including transient/tolerated ones) to `wintop-debug.log`. |
@@ -39,7 +39,7 @@ Debug logs (when `debug = true`) are written as `wintop-debug.log` in the same d
 | `cpu_temp_alert_c` | integer | `90` | `0` (off) or `50` to `115` | CPU temperature threshold (°C) for **Events** tab alerts (with 2 °C hysteresis). Changed live in `F2` Options. |
 | `gpu_temp_alert_c` | integer | `85` | `0` (off) or `50` to `115` | GPU temperature threshold (°C) for **Events** tab alerts (with 2 °C hysteresis). Changed live in `F2` Options. |
 | `fps_drop_alert_pct` | integer | `30` | `0` (off) or `10` to `90` | Percentage drop below rolling game FPS average that logs an **Events** tab alert (with 10 s cooldown). Changed live in `F2` Options. |
-| `[rtss] ignored` | array of strings | 13 defaults | Lowercase `.exe` names | Executables hooked by RTSS that are never treated as the active game (browsers, overlays, Electron apps). |
+| `[rtss] ignored` | array of strings | 14 defaults | Lowercase `.exe` names | Executables hooked by RTSS that are never treated as the active game (browsers, overlays, Electron apps, `windowsterminal.exe`). |
 | `[colors]` | table | empty | `"#rrggbb"` hex strings | Per-token overrides layered over the selected `theme`. |
 
 ### Complete example `config.toml`
@@ -81,6 +81,7 @@ ignored = [
     "gameoverlayui64.exe",
     "openlogi-overlay.exe",
     "yourphoneappproxyhost.exe",
+    "windowsterminal.exe",
 ]
 
 [colors]

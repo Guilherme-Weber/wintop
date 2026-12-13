@@ -33,10 +33,19 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-function Get-Host-Of([int]$ProcessId) {
-    Get-CimInstance Win32_Process -Filter "ParentProcessId = $ProcessId" |
+function Get-Hosts-Of([int]$ProcessId) {
+    $self = Get-CimInstance Win32_Process -Filter "ProcessId = $ProcessId"
+    if ($self -and $self.ParentProcessId) {
+        $parent = Get-CimInstance Win32_Process -Filter "ProcessId = $($self.ParentProcessId)"
+        if ($parent -and $parent.Name -eq 'WindowsTerminal.exe') {
+            $oc = @(Get-CimInstance Win32_Process -Filter "ParentProcessId = $($parent.ProcessId)" |
+                Where-Object { $_.Name -eq 'OpenConsole.exe' })
+            return @($parent) + $oc
+        }
+    }
+    @(Get-CimInstance Win32_Process -Filter "ParentProcessId = $ProcessId" |
         Where-Object { $_.Name -in 'conhost.exe', 'OpenConsole.exe' } |
-        Select-Object -First 1
+        Select-Object -First 1)
 }
 
 # Slope (per hour) of the linear regression of y over t (hours).
@@ -114,12 +123,16 @@ if (-not $isAdmin) { throw "run in an elevated terminal (wintop is elevated)" }
 $w = @(Get-Process wintop -ErrorAction SilentlyContinue)
 if ($w.Count -ne 1) { throw "open wintop (one instance) first; found: $($w.Count)" }
 $w = $w[0]
-$hostInfo = Get-Host-Of $w.Id
-$hostProc = if ($hostInfo) { Get-Process -Id $hostInfo.ProcessId } else { $null }
+$hostInfos = @(Get-Hosts-Of $w.Id)
+$hostProcs = @($hostInfos | ForEach-Object { Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue })
 if (-not $Out) { $Out = Join-Path (Get-Location) ("soak-{0}.csv" -f (Get-Date -Format 'yyyyMMdd-HHmm')) }
 
-Write-Host ("wintop PID {0}; host {1}; CSV {2}; Ctrl+C stops and summarizes" -f `
-    $w.Id, $(if ($hostProc) { "$($hostProc.ProcessName) PID $($hostProc.Id)" } else { 'not found (Windows Terminal?)' }), $Out)
+$hostDesc = if ($hostProcs.Count -gt 0) {
+    ($hostProcs | ForEach-Object { "$($_.ProcessName) PID $($_.Id)" }) -join ' + '
+} else {
+    'not found'
+}
+Write-Host ("wintop PID {0}; host {1}; CSV {2}; Ctrl+C stops and summarizes" -f $w.Id, $hostDesc, $Out)
 "time,elapsed_h,cpu_total_pct,wintop_cpu_pct,host_cpu_pct,wintop_private_mb,wintop_ws_mb,wintop_handles,wintop_threads,host_pid,host_private_mb" |
     Set-Content -Encoding utf8 $Out
 
@@ -128,24 +141,33 @@ $cores = [Environment]::ProcessorCount
 # Monotonic clock: NTP and daylight saving do not touch the intervals.
 $clock = [Diagnostics.Stopwatch]::StartNew()
 $problems = @()
-$prev = @{ T = $clock.Elapsed; W = $w.TotalProcessorTime; H = $(if ($hostProc) { $hostProc.TotalProcessorTime } else { [TimeSpan]::Zero }) }
+$sumHostCpu = {
+    $t = [TimeSpan]::Zero
+    foreach ($hp in $hostProcs) {
+        if (-not $hp.HasExited) { $hp.Refresh(); $t += $hp.TotalProcessorTime }
+    }
+    $t
+}
+$prev = @{ T = $clock.Elapsed; W = $w.TotalProcessorTime; H = (& $sumHostCpu) }
 try {
     while ($clock.Elapsed.TotalHours -lt $Hours) {
         Start-Sleep -Seconds $IntervalSec
         $w.Refresh()
         if ($w.HasExited) { $problems += 'wintop closed before the end'; Write-Host 'wintop closed'; break }
-        $hostAlive = $hostProc -and -not $hostProc.HasExited
-        if ($hostAlive) { $hostProc.Refresh() }
+        $aliveHosts = @($hostProcs | Where-Object { -not $_.HasExited })
+        $hostAlive = $aliveHosts.Count -gt 0
         # Each counter is read once per sample (the same reading is the base of the next one).
         $now = $clock.Elapsed
         $wCpu = $w.TotalProcessorTime
-        $hCpu = if ($hostAlive) { $hostProc.TotalProcessorTime } else { $prev.H }
+        $hCpu = if ($hostAlive) { & $sumHostCpu } else { $prev.H }
         $dt = ($now - $prev.T).TotalSeconds
         if ($dt -le 0) { continue }
         $wall = $dt * $cores
         $wPct = 100 * ($wCpu - $prev.W).TotalSeconds / $wall
         $hPct = 100 * ($hCpu - $prev.H).TotalSeconds / $wall
-        $hostPriv = if ($hostAlive) { $hostProc.PrivateMemorySize64 / 1MB } else { 0 }
+        $hostPriv = if ($hostAlive) {
+            ($aliveHosts | ForEach-Object { $_.PrivateMemorySize64 } | Measure-Object -Sum).Sum / 1MB
+        } else { 0 }
         $line = @(
             (Get-Date).ToString('s'),
             $now.TotalHours.ToString('F4', $inv),
@@ -156,7 +178,7 @@ try {
             ($w.WorkingSet64 / 1MB).ToString('F2', $inv),
             $w.HandleCount,
             $w.Threads.Count,
-            $(if ($hostAlive) { $hostProc.Id } else { '' }),
+            $(if ($hostAlive) { $aliveHosts[0].Id } else { '' }),
             $hostPriv.ToString('F2', $inv)
         ) -join ','
         Add-Content -Encoding utf8 $Out $line
