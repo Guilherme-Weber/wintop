@@ -608,6 +608,37 @@ pub(super) fn render_table<S: SortCol, T>(
     }
 }
 
+/// Draws a proportional vertical scrollbar thumb (`┃`) directly on the right border column of a
+/// bordered panel (`border_x = box_area.right() - 1`) whenever `total > visible`, costing zero
+/// inner table width.
+pub(super) fn draw_scrollbar(
+    frame: &mut Frame<'_>,
+    border_x: u16,
+    top_y: u16,
+    track_h: u16,
+    offset: usize,
+    visible: usize,
+    total: usize,
+) {
+    if track_h < 2 || visible == 0 || total <= visible {
+        return;
+    }
+    let th_len = usize::from(track_h);
+    let thumb_h = ((visible * th_len) / total).clamp(1, th_len.saturating_sub(1).max(1));
+    let max_off = total.saturating_sub(visible);
+    let max_pos = th_len.saturating_sub(thumb_h);
+    let thumb_pos = (offset.min(max_off) * max_pos + max_off / 2)
+        .checked_div(max_off)
+        .unwrap_or(0);
+    let fg = th().accent;
+    let buf = frame.buffer_mut();
+    for row in thumb_pos..(thumb_pos + thumb_h) {
+        if let Some(cell) = buf.cell_mut((border_x, top_y + row as u16)) {
+            cell.set_symbol("┃").set_fg(fg);
+        }
+    }
+}
+
 pub(super) fn game_pid(st: &State) -> Option<u32> {
     st.fps
         .as_ref()
@@ -644,5 +675,32 @@ mod tests {
         assert_eq!(cell_aligned("42", 7, Align::Center), "  42   ");
         assert_eq!(cell_aligned("1234567", 7, Align::Center), "1234567");
         assert_eq!(cell_aligned("12345678", 7, Align::Center), "123456…");
+    }
+
+    #[test]
+    fn scrollbar_places_thumb_at_top_bottom_and_skips_when_all_visible() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        let run = |offset: usize, visible: usize, total: usize| -> Vec<String> {
+            let mut t = Terminal::new(TestBackend::new(4, 10)).expect("term");
+            t.draw(|f| {
+                draw_scrollbar(f, 3, 1, 8, offset, visible, total);
+            })
+            .expect("draw");
+            (1..9u16)
+                .map(|y| t.backend().buffer()[(3, y)].symbol().to_string())
+                .collect()
+        };
+        // Fits completely: no thumb drawn.
+        assert!(run(0, 10, 10).iter().all(|s| s == " "));
+        // At top: thumb starts at row 0.
+        let top = run(0, 20, 100);
+        assert_eq!(top[0], "┃");
+        assert_eq!(top[7], " ");
+        // Scrolled to bottom: thumb reaches last row.
+        let bot = run(80, 20, 100);
+        assert_eq!(bot[0], " ");
+        assert_eq!(bot[7], "┃");
     }
 }

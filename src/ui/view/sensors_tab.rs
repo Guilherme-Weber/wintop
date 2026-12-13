@@ -2,13 +2,13 @@
 //! colunas de jornal com mínimo e máximo da sessão.
 
 use ratatui::Frame;
-use ratatui::layout::Rect;
+use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
 use super::state::{SensorsView, TEMP_HISTORY, TEMP_STEP_MS};
-use super::table::{Col, cell, col, dim, fit, flex, header, note, row};
+use super::table::{Col, cell, col, dim, draw_scrollbar, fit, flex, header, note, row};
 use super::{
     State, boxed, label, line, metric_styled, missing, put, temp_color, text as text_span,
     v_divider,
@@ -870,32 +870,53 @@ pub(super) fn draw_sensors(frame: &mut Frame<'_>, area: Rect, st: &mut State) {
             draw_temp_graphs(frame, area, &cards, st, true);
         }
         SensorsView::TableOnly => {
-            draw_sensor_table(frame, area, all, st);
+            draw_sensor_table(frame, area, all, st, false);
         }
         SensorsView::Split => {
-            if cards.is_empty() || area.height < 22 {
-                draw_sensor_table(frame, area, all, st);
+            if cards.is_empty() || area.height < 20 {
+                draw_sensor_table(frame, area, all, st, false);
                 return;
             }
-            let ncols = temp_grid_cols(cards.len(), area.width.saturating_sub(2));
-            let grows = cards.len().div_ceil(ncols);
-            // Altura do painel de temperaturas: compacta (3 linhas por cartão + divisores + bordas),
-            // limitada a ~40% da aba para preservar espaço para a tabela de sensores.
-            let ideal_h = (grows as u16) * 3 + (grows.saturating_sub(1) as u16) + 2;
-            let max_h = (area.height * 40 / 100).max(6);
-            let graphs_h = ideal_h.min(max_h).min(area.height.saturating_sub(10));
-            let table_h = area.height.saturating_sub(graphs_h);
-            let table_area = Rect::new(area.x, area.y, area.width, table_h);
-            let graphs_area = Rect::new(area.x, area.y + table_h, area.width, graphs_h);
-            draw_sensor_table(frame, table_area, all, st);
-            draw_temp_graphs(frame, graphs_area, &cards, st, false);
+            // Wide terminals (>= 110 cols): structured side-by-side view with all text sensors on
+            // the left and tall temperature graphs on the right; narrow terminals fall back to
+            // stacked top/bottom.
+            if area.width >= 110 {
+                let left_w = (area.width * 48 / 100)
+                    .clamp(58, 108)
+                    .min(area.width.saturating_sub(42));
+                let [left_area, right_area] =
+                    Layout::horizontal([Constraint::Length(left_w), Constraint::Min(36)])
+                        .areas(area);
+                draw_sensor_table(frame, left_area, all, st, true);
+                draw_temp_graphs(frame, right_area, &cards, st, false);
+            } else if area.height < 22 {
+                draw_sensor_table(frame, area, all, st, false);
+            } else {
+                let ncols = temp_grid_cols(cards.len(), area.width.saturating_sub(2));
+                let grows = cards.len().div_ceil(ncols);
+                let ideal_h = (grows as u16) * 3 + (grows.saturating_sub(1) as u16) + 2;
+                let max_h = (area.height * 40 / 100).max(6);
+                let graphs_h = ideal_h.min(max_h).min(area.height.saturating_sub(10));
+                let table_h = area.height.saturating_sub(graphs_h);
+                let table_area = Rect::new(area.x, area.y, area.width, table_h);
+                let graphs_area = Rect::new(area.x, area.y + table_h, area.width, graphs_h);
+                draw_sensor_table(frame, table_area, all, st, false);
+                draw_temp_graphs(frame, graphs_area, &cards, st, false);
+            }
         }
     }
 }
 
-fn draw_sensor_table(frame: &mut Frame<'_>, area: Rect, all: Vec<SensorRow>, st: &mut State) {
+fn draw_sensor_table(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    all: Vec<SensorRow>,
+    st: &mut State,
+    single_col: bool,
+) {
+    let total_sensors = all.len();
     // Rolagem (↑↓, PgUp/PgDn, rodinha) só quando nem com colunas tudo cabe.
-    let offset = st.sensors.clamp(all.len());
+    let offset = st.sensors.clamp(total_sensors);
     let rows: Vec<SensorRow> = all.into_iter().skip(offset).collect();
     let title = if offset > 0 {
         format!("from row {} · session min · max (r resets)", offset + 1)
@@ -916,16 +937,18 @@ fn draw_sensor_table(frame: &mut Frame<'_>, area: Rect, all: Vec<SensorRow>, st:
         );
         return;
     }
-    // Colunas de jornal: um grupo continua na coluna seguinte quando não cabe; a largura de
-    // cada coluna encolhe (mínimo e máximo saem antes) para nenhum sensor sumir.
+    // Colunas de jornal (modo tabela inteira) ou lista estruturada única (lado esquerdo do Split).
     let h = usize::from(inner.height.saturating_sub(1)).max(1);
-    // Com largura para isso, um grupo por coluna (CPU, GPU, discos lado a lado).
     let groups = rows.windows(2).filter(|w| w[0].group != w[1].group).count() + 1;
     let roomy = usize::from((inner.width + 3) / (SENSOR_FULL_W + 3));
-    let split = groups <= roomy;
+    let split = !single_col && groups <= roomy;
     let gap = 3u16;
     let min_w = 18 + 1 + 12;
-    let fits = usize::from((inner.width + gap) / (min_w + gap)).max(1);
+    let fits = if single_col {
+        1
+    } else {
+        usize::from((inner.width + gap) / (min_w + gap)).max(1)
+    };
     let geometry = |ncols: usize| {
         let cw = (inner.width.saturating_sub(gap * (ncols as u16 - 1))) / ncols as u16;
         (cw, fit(&SENSOR_COLS, cw))
@@ -958,7 +981,8 @@ fn draw_sensor_table(frame: &mut Frame<'_>, area: Rect, all: Vec<SensorRow>, st:
         .flatten()
         .filter_map(sensor_of)
         .collect();
-    st.sensors.record(beyond.len());
+    let mut hidden_after = beyond.len();
+    st.sensors.record(hidden_after);
     if !beyond.is_empty()
         && let Some(last) = layout.get_mut(ncols - 1)
     {
@@ -974,8 +998,22 @@ fn draw_sensor_table(frame: &mut Frame<'_>, area: Rect, all: Vec<SensorRow>, st:
         }
         let mut hidden = beyond;
         hidden.extend(last[keep..].iter().filter_map(sensor_of));
+        hidden_after = hidden.len();
+        st.sensors.record(hidden_after);
         last.truncate(keep);
-        last.push(SensorItem::More(hidden.len()));
+        last.push(SensorItem::More(hidden_after));
+    }
+    if (offset > 0 || hidden_after > 0) && area.width >= 2 && inner.height >= 2 {
+        let visible = total_sensors.saturating_sub(offset + hidden_after).max(1);
+        draw_scrollbar(
+            frame,
+            area.right() - 1,
+            inner.y + 1,
+            inner.height - 1,
+            offset,
+            visible,
+            total_sensors,
+        );
     }
     for (col_i, items) in layout.iter().enumerate().take(ncols) {
         let x = inner.x + col_i as u16 * (cw + gap);

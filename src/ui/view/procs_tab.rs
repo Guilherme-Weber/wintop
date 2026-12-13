@@ -9,8 +9,8 @@ use ratatui::style::{Modifier, Style};
 
 use super::proc_detail;
 use super::table::{
-    Col, SortCol, cmp_name_ascii, col, col_center, dim, fill, filter_header, flex, game_pid,
-    matches_filter, pct_cell, plain, rate, render_table,
+    Col, SortCol, cmp_name_ascii, col, col_center, dim, draw_scrollbar, fill, filter_header, flex,
+    game_pid, matches_filter, pct_cell, plain, rate, render_table,
 };
 use super::{State, boxed_subject, empty_box};
 use crate::fmt::bytes;
@@ -65,15 +65,15 @@ fn proc_cols(show_user: bool, show_disk: bool, show_conns: bool, show_path: bool
         col("PID", 7, true, 0),
         flex("Name", 16),
         if show_user {
-            col_center("User", 16, 5)
+            col("User", 16, false, 5)
         } else {
             col("", 0, false, 0)
         },
         col_center("CPU%", 6, 0),
         col_center("Memory", 10, 0),
         col_center("Commit", 10, 4),
-        col_center("Threads", 8, 3),
-        col_center("Handles", 8, 6),
+        col("Threads", 8, true, 3),
+        col("Handles", 8, true, 6),
         if show_disk {
             col_center("Disk", 11, 1)
         } else {
@@ -293,6 +293,19 @@ pub(super) fn draw_processes(frame: &mut Frame<'_>, area: Rect, st: &mut State) 
                     ]
                 },
             );
+            if let Some(h) = &st.hits.list
+                && table_area.width >= 2
+            {
+                draw_scrollbar(
+                    frame,
+                    table_area.right() - 1,
+                    h.body.y,
+                    h.body.height,
+                    h.offset,
+                    usize::from(h.body.height),
+                    h.len,
+                );
+            }
         }
         other => {
             empty_box(frame, table_area, "processes", other.as_ref());

@@ -482,15 +482,15 @@ fn bordas_intactas(st: &mut State, w: u16, h: u16) {
         for x in 0..w {
             let s = at(x, y);
             assert!(!s.chars().any(char::is_control), "({x},{y}) {s:?}");
-            // Laterais intactas: abaixo de cada canto de cima, só `│` até o canto de baixo do
-            // mesmo lado (um texto por cima da borda quebraria a coluna).
-            let bottom = match s.as_str() {
-                "╭" => "╰",
-                "╮" => "╯",
+            // Laterais intactas: abaixo de cada canto de cima, só `│` (ou `┃` na barra de
+            // rolagem da borda direita) até o canto de baixo do mesmo lado.
+            let (bottom, allow_thumb) = match s.as_str() {
+                "╭" => ("╰", false),
+                "╮" => ("╯", true),
                 _ => continue,
             };
             let mut yy = y + 1;
-            while yy < h && at(x, yy) == "│" {
+            while yy < h && (at(x, yy) == "│" || (allow_thumb && at(x, yy) == "┃")) {
                 yy += 1;
             }
             assert!(
@@ -2838,7 +2838,7 @@ fn pt_br_preserva_nomes_com_palavras_de_traducao() {
     assert!(out_procs.contains("free_used_none.exe"), "{out_procs}");
 
     st.set_tab(view::Tab::Sensors);
-    let out_sens = render(&mut st, 120, 36);
+    let out_sens = render(&mut st, 120, 48);
     assert!(out_sens.contains("Disco 0 used SSD free"), "{out_sens}");
     assert!(out_sens.contains("none enabled GPU"), "{out_sens}");
     assert!(out_sens.contains("Temperatura"), "{out_sens}");
