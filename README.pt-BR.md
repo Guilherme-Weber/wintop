@@ -69,7 +69,7 @@ Os números abaixo foram medidos num AMD Ryzen 7 5700X3D (16 threads), NVIDIA RT
 - **Consumo de CPU:** média de `0,050%` da CPU do sistema para o `wintop.exe` em 3,07 horas contínuas (`0,075%` `wintop.exe` + `0,296%` `conhost.exe` numa janela ao vivo de 30 s; `0,06%–0,10%` combinados no Windows Terminal em tela cheia).
 - **Memória:** `12,4 MiB` de working set e `38,8 MiB` de commit privado após 3 horas (`nvml.dll` responde por ~26 MiB; trocar o PDH de disco por `IOCTL_DISK_PERFORMANCE` economizou ~54 MiB).
 - **Seguro para anticheats:** a listagem de processos usa uma única chamada `NtQuerySystemInformation` (`SystemFullProcessInformation`, classe 148) e a inspeção de sockets TCP/UDP por processo usa `GetExtendedTcpTable`/`GetExtendedUdpTable`, ambas sem abrir handles de processo; a inspeção sob demanda de runtimes da GPU e a leitura da linha de comando recusam abrir o jogo ativo ou qualquer PID com o hook do RTSS. A afinidade e a prioridade nunca leem a memória do processo (o mesmo acesso do Gerenciador de Tarefas) e por isso também funcionam em jogos; se o anticheat negar o acesso, o processo aparece como `protected`. Abrir o local do arquivo (`o`) pega o caminho do executável no kernel pelo PID, sem abrir o processo.
-- **Execução elevada endurecida:** carregamento de DLLs travado em `System32`, instalação em `<Program Files>\wintop` com verificação de ACL por lista branca e tarefa agendada via COM `ITaskService` sem UAC, fronteira anti-symlink/junction para arquivos do usuário e atualização automática assinada com Ed25519. Detalhes em [docs/architecture.md](docs/architecture.md).
+- **Execução elevada endurecida:** carregamento de DLLs travado em `System32`, instalação em `<Program Files>\wintop` com verificação de ACL por lista branca e tarefa agendada via COM `ITaskService` sem UAC abrindo a TUI num Windows Terminal portátil enxuto e travado (sem abas, `Settings.Editor.dll` removida, item `Settings` da barra de título removido em runtime, URLs e atalhos de escape desabilitados), fronteira anti-symlink/junction para arquivos do usuário e atualização automática assinada com Ed25519. Detalhes em [docs/architecture.md](docs/architecture.md).
 - **Parsers verificados:** 383 testes na biblioteca (356 ativos + 27 ignorados: integração em hardware e o gerador das capturas), 15 testes nos `examples/` e 22 alvos de fuzzing executados por 2.000.000 de iterações cada com checagem de overflow ativada (mais execução semanal no Miri).
 
 ## Instalação
@@ -89,11 +89,11 @@ A desinstalação fica em **Configurações > Aplicativos > Aplicativos instalad
 Baixe o `wintop-<versão>-windows-x64.zip` em [Releases do GitHub](https://github.com/Guilherme-Weber/wintop/releases/latest), extraia e abra o `wintop.exe`. Na primeira abertura, o `wintop` pergunta como rodar:
 
 - **Install:** copia para `C:\Program Files\wintop`, registra em Aplicativos instalados, cria o atalho sem UAC no Menu Iniciar e abre a cópia instalada (equivale a `wintop --install`).
-- **Portable:** roda da própria pasta gravando `config.toml` ao lado do `wintop.exe`. Mantenha a pasta `modules` junto do executável.
+- **Portable:** roda da própria pasta gravando `config.toml` ao lado do `wintop.exe`. Mantenha as pastas `modules` e `terminal` junto do executável.
 
 ### Atualização automática e verificação do download
 
-A cada abertura, o `wintop` consulta a última release no GitHub numa thread separada (desligável com `check_updates = false`). Havendo versão nova, teclar `y` baixa o ZIP, confere a assinatura Ed25519 (`.zip.sig`) com a chave pública embutida no executável, troca `wintop.exe` e `modules/` e reinicia o programa.
+A cada abertura, o `wintop` consulta a última release no GitHub numa thread separada (desligável com `check_updates = false`). Havendo versão nova, teclar `y` baixa o ZIP, confere a assinatura Ed25519 (`.zip.sig`) com a chave pública embutida no executável, troca `wintop.exe`, `modules/` e `terminal/` (quando atualizado) e reinicia o programa.
 
 > [!NOTE]
 > O `wintop.exe` não possui certificado Authenticode, então o Windows SmartScreen pode exibir aviso de editor desconhecido. Confira o pacote baixado antes de executar:
@@ -123,7 +123,7 @@ O ZIP da release é reproduzível a partir do código: rodar `.\scripts\package.
 | GPU (Intel / fallback) | Driver WDDM (DXGI + PDH) | Nome, driver, uso de GPU %, encode/decode %, VRAM dedicada e compartilhada e aba GPU por processo. Tecla `g` alterna entre GPUs. |
 | Sensores de CPU | [PawnIO](https://pawnio.eu) (`winget install namazso.PawnIO`) | AMD Ryzen (Tctl e potência em 17h–1Ah; CCD validado no Zen 3 Vermeer; APU monolítica validada no Zen 3+ Rembrandt) e Intel Core/Xeon (pacote, cada núcleo e potência RAPL). |
 | FPS / frametime de jogos | [RTSS](https://www.guru3d.com/download/rtss-rivatuner-statistics-server-download/) (opcional) | Identifica o jogo em primeiro plano (API, resolução, tempo de GPU) e fornece fallback via pipe. Frames D3D10–12 e FPS real de DLSS, FSR e XeSS Frame Gen vêm do ETW do Windows. |
-| Console clássico (`conhost`) | Console do Windows 10/11 | Se a fonte padrão (Consolas) não tiver braille, o `wintop` troca temporariamente para uma fonte monoespaçada instalada com braille (Cascadia Mono, DejaVu Sans Mono) e restaura na saída, ou desenha com meios-blocos (`graph_symbols`). |
+| Terminal host | Windows Terminal portátil embutido (`terminal\`) | Incluído no instalador (~8 MB) e no ZIP portátil (~11,4 MB) com isolamento `.portable`, Cascadia Mono, barra de título padrão do Windows sem abas e configurações travadas (sem mexer no Windows Terminal instalado do usuário). Comandos CLI (`--check`, `--json`) rodam em qualquer terminal. |
 
 ## Uso
 

@@ -68,14 +68,15 @@ Because `wintop.exe` carries a `requireAdministrator` manifest, and `wintop --in
 - **Dynamic DLLs:** `win::harden_dll_search()` calls `SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32)`. `nvml.dll` is loaded by absolute path from `GetSystemDirectoryW`, and `PawnIOLib.dll` is loaded from its registry `InstallLocation` after verifying it is a local absolute path (`RRF_NOEXPAND`, no environment variable expansion) inside a protected directory tree.
 - **PawnIO modules:** `read_module_safe` reads `.bin` files from `<exe_dir>\modules\` while rejecting reparse points, hardlinks, and non-local paths.
 
-### No-UAC installation (`src/install/`)
+### No-UAC installation (`src/install/`) and portable Windows Terminal (`src/terminal.rs`)
 
-`wintop --install` configures a scheduled task (`wintop`) running with highest privileges for the interactive user logon, triggered by a Start menu shortcut:
+`wintop --install` configures a scheduled task (`wintop`) running with highest privileges for the interactive user logon, triggered by a Start menu shortcut, hosting the TUI inside a hardened, trimmed portable copy of Windows Terminal (`terminal\`, ADR 0009):
 
 - **Protected install directory only:** refuses to install anywhere other than `<Program Files>\wintop`.
-- **ACL whitelist verification:** before creating the task, `install/acl.rs` inspects the owner and DACL of the install directory and executable. The folder is assigned `Administrators` as owner with a protected DACL, and installation fails if any non-privileged principal (`Everyone`, `Users`, `Authenticated Users`, `Interactive`, or the current unelevated user) has write access.
+- **ACL whitelist verification:** before creating the task, `install/acl.rs` inspects the owner and DACL of the entire install tree (`wintop.exe`, `modules\`, `terminal\`, and `terminal\settings\`). The folder is assigned `Administrators` as owner with a protected DACL, and installation fails if any non-privileged principal (`Everyone`, `Users`, `Authenticated Users`, `Interactive`, or the current unelevated user) has write access.
+- **Hardened elevated host window:** `scripts/package.ps1` verifies the pinned official Windows Terminal ZIP by SHA-256 and Microsoft Authenticode signature and stages only the 16 required files — omitting `Microsoft.Terminal.Settings.Editor.dll` (fail-closed if Settings UI is ever triggered), `elevate-shim.exe`, `WindowsTerminalShellExt.dll`, and `wt.exe`. The scheduled task launches `terminal\WindowsTerminal.exe` directly with `-w new --title wintop --suppressApplicationTitle -- "<Program Files>\wintop\wintop.exe"` (so launch never depends on `defaultProfile` or user-writable `%LOCALAPPDATA%` JSON Fragments, and `MultipleInstancesPolicy = IgnoreNew` stays effective). `terminal\settings\settings.json` is regenerated from code with tabs, URL auto-detection, right-click context menu, dynamic profile sources, and all 45 escape-capable keybindings disabled. On TUI startup, `terminal::portable_host()` verifies the parent PID's kernel image path (zero handles), deletes `0x1000` (`Settings`) from `GetSystemMenu`, applies `start_maximized` via `ShowWindowAsync`, and excludes the parent PID from RTSS/ETW game detection.
 - **Native COM task registration:** creates, triggers, and deletes the task in memory via `ITaskService` COM interfaces, without temporary XML files on disk or `schtasks.exe` subprocesses.
-- **Anti-TOCTOU self-copy:** reads its own executable bytes safely before writing the installed binary.
+- **Anti-TOCTOU self-copy:** reads its own executable, PawnIO modules, and allowlisted `terminal\` files into memory via `UserDir` before writing the installed tree.
 
 ### User file boundary (`src/userfile.rs`)
 
@@ -98,7 +99,7 @@ Everything `wintop` reads or writes in user-controlled locations (`%APPDATA%\win
 - Queries the HTTP redirect of `github.com/Guilherme-Weber/wintop/releases/latest` over HTTPS via WinHTTP (strict host allowlist, short timeouts, no cookies).
 - Downloads the release `.zip` and `.zip.sig` into memory (64 MiB cap) and verifies the **Ed25519 signature** (`ed25519-dalek`) against the public key embedded in `src/update.rs` before inspecting or unpacking any ZIP entry (`VerifiedZip` typestate).
 - Rejects downgrades, version mismatches between the announced tag and the ZIP root directory, path traversal (`..`, `\`, `:`), duplicate entries, and non-PE executables.
-- Extracts only `wintop.exe` and the known files in `modules/`, swaps them atomically, and relaunches cleanly.
+- Extracts only `wintop.exe`, the known files in `modules/`, and the closed 16-file allowlist in `terminal/` (rejecting disallowed binaries such as `Microsoft.Terminal.Settings.Editor.dll` and regenerating `settings/settings.json` from code), swaps them atomically (skipping terminal binary rewrites when `VERSION` matches), migrates pre-1.8 scheduled tasks, and relaunches cleanly.
 
 ## Architecture decisions
 
@@ -106,4 +107,5 @@ Decisions that architecture reviews should not reopen without their stated trigg
 [`docs/adr/`](adr/README.md), one record each, with the trigger for revisiting it: the disk
 lifecycle (0001), FPS from ETW (0002), elevation (0003), anticheat-safe process access (0004),
 the English translation key (0005), disk activity from `IOCTL_DISK_PERFORMANCE` (0006), the
-PawnIO modules (0007) and the in-tree fuzz harness (0008).
+PawnIO modules (0007), the in-tree fuzz harness (0008), and the hardened portable Windows
+Terminal (0009).

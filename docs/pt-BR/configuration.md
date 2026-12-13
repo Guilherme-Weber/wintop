@@ -26,8 +26,8 @@ O log de depuração (com `debug = true`) é gravado como `wintop-debug.log` na 
 | `frametime_alert_ms` | decimal | `33.3` | `4.0` a `1000.0` | Limite do frametime (ms) acima do qual os picos aparecem na cor `frametime_spike` (`33.3` ms = abaixo de 30 FPS). |
 | `net_unit` | texto | `"bits"` | `"bits"`, `"bytes"` | Unidade da rede (`bits` como no Gerenciador de Tarefas; `bytes` mostra B/s, KB/s, MB/s). |
 | `mouse` | booleano | `true` | `true`, `false` | Liga cliques nas abas, linhas e cabeçalhos de ordenação, e a rodinha. Segure `Shift` ao arrastar para selecionar texto. |
-| `start_maximized` | booleano | `true` | `true`, `false` | Maximiza o `conhost` clássico na abertura (`ShowWindowAsync`). Não redimensiona o Windows Terminal. |
-| `graph_symbols` | texto | `"auto"` | `"auto"`, `"braille"`, `"block"` | Símbolos dos gráficos. `auto` usa braille quando a fonte tem; no `conhost` clássico com Consolas (Windows 10), troca temporariamente para uma fonte monoespaçada com braille (como Cascadia Mono ou DejaVu Sans Mono) e restaura a Consolas ao sair, ou usa meios-blocos. Vale na abertura. |
+| `start_maximized` | booleano | `true` | `true`, `false` | Maximiza a janela do Windows Terminal portátil próprio do `wintop` (ou fallback no `conhost`) na abertura (`ShowWindowAsync`). Não redimensiona outras janelas do Windows Terminal. |
+| `graph_symbols` | texto | `"auto"` | `"auto"`, `"braille"`, `"block"` | Símbolos dos gráficos. `auto` e `braille` desenham em braille (suportado nativamente pelo Windows Terminal portátil e pela Cascadia Mono); `block` usa blocos em oitavos para outros terminais. |
 | `language` | texto | `"en-US"` | `"en-US"`, `"pt-BR"` | Idioma da interface (`pt-BR` usa vírgula decimal). Mensagens de erro do sistema e dos drivers ficam como o Windows as dá. |
 | `check_updates` | booleano | `true` | `true`, `false` | Consulta as releases do GitHub uma vez na abertura e oferece a atualização, conferida por Ed25519, quando há versão nova. |
 | `debug` | booleano | `false` | `true`, `false` | Grava todos os erros dos coletores (inclusive os transitórios ou tolerados) no `wintop-debug.log`. |
@@ -39,7 +39,7 @@ O log de depuração (com `debug = true`) é gravado como `wintop-debug.log` na 
 | `cpu_temp_alert_c` | inteiro | `90` | `0` (desligado) ou `50` a `115` | Limiar de temperatura da CPU (°C) para alertas na aba **Eventos** (com histerese de 2 °C). Muda na hora no menu `F2`. |
 | `gpu_temp_alert_c` | inteiro | `85` | `0` (desligado) ou `50` a `115` | Limiar de temperatura da GPU (°C) para alertas na aba **Eventos** (com histerese de 2 °C). Muda na hora no menu `F2`. |
 | `fps_drop_alert_pct` | inteiro | `30` | `0` (desligado) ou `10` a `90` | Queda percentual abaixo da média móvel de FPS que gera alerta na aba **Eventos** (intervalo de 10 s). Muda na hora no menu `F2`. |
-| `[rtss] ignored` | lista de textos | 13 padrões | Nomes `.exe` em minúsculas | Executáveis com o hook do RTSS que nunca contam como o jogo ativo (navegadores, overlays, apps Electron). |
+| `[rtss] ignored` | lista de textos | 14 padrões | Nomes `.exe` em minúsculas | Executáveis com o hook do RTSS que nunca contam como o jogo ativo (navegadores, overlays, apps Electron, `windowsterminal.exe`). |
 | `[colors]` | tabela | vazia | Textos `"#rrggbb"` | Cores avulsas por cima do `theme` escolhido. |
 
 ### Exemplo completo de `config.toml`
@@ -81,6 +81,7 @@ ignored = [
     "gameoverlayui64.exe",
     "openlogi-overlay.exe",
     "yourphoneappproxyhost.exe",
+    "windowsterminal.exe",
 ]
 
 [colors]

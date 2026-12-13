@@ -40,6 +40,9 @@ param(
     [double]$MaxMemRiseMB = 8,
     [switch]$SkipTui,
     [switch]$Keep,
+    # Optional path to a staged portable `terminal\` folder (or auto-discovered under dist\) to
+    # measure the current build inside its bundled Windows Terminal instead of conhost.
+    [string]$TerminalDir,
     # Neutral reasons that follow the hardware, not the build: zero-RPM fans, a spun-down disk.
     [string[]]$HardwareStates = @('stopped', 'asleep')
 )
@@ -66,8 +69,9 @@ $baseTree = Join-Path $work 'baseline-src'
 New-Item -ItemType Directory -Force $work | Out-Null
 Write-Host "Baseline: $Baseline | current: $(git -C $root rev-parse --short HEAD) (working tree)"
 
-# Release build of a source tree, copied with its modules into a portable folder.
-function New-PortableCopy([string]$Name, [string]$Source) {
+# Release build of a source tree, copied with its modules (and optional portable terminal) into a
+# portable folder.
+function New-PortableCopy([string]$Name, [string]$Source, [string]$TermSrc = '') {
     Push-Location $Source
     try {
         cargo build --release --locked --quiet
@@ -77,6 +81,9 @@ function New-PortableCopy([string]$Name, [string]$Source) {
     New-Item -ItemType Directory -Force $dir | Out-Null
     Copy-Item (Join-Path $Source 'target\release\wintop.exe') $dir
     Copy-Item (Join-Path $Source 'modules') (Join-Path $dir 'modules') -Recurse
+    if ($TermSrc -and (Test-Path (Join-Path $TermSrc 'WindowsTerminal.exe'))) {
+        Copy-Item $TermSrc (Join-Path $dir 'terminal') -Recurse
+    }
     # Portable mode (config.toml next to the exe); no update offer and no maximized window.
     "check_updates = false`nstart_maximized = false`n" |
         Set-Content -Encoding utf8NoBOM (Join-Path $dir 'config.toml')
@@ -112,30 +119,55 @@ function Get-JsonStates([string]$Text) {
 }
 
 # CPU of a process tree over a window, as a share of all logical processors.
+# Supports both portable Windows Terminal (parent `WindowsTerminal.exe` -> child `OpenConsole.exe`
+# + child `wintop.exe`) and legacy `conhost.exe` (`wintop.exe` -> child `conhost.exe`).
 function Measure-Usage([string]$Exe) {
-    $p = Start-Process -FilePath $Exe -WorkingDirectory (Split-Path $Exe) -PassThru
+    $dir = Split-Path $Exe
+    $wtExe = Join-Path $dir 'terminal\WindowsTerminal.exe'
+    $useWt = Test-Path $wtExe
+    if ($useWt) {
+        $launcher = Start-Process -FilePath $wtExe -ArgumentList @(
+            '-w', 'new', '--title', 'wintop-reg', '--suppressApplicationTitle', '--', $Exe
+        ) -WorkingDirectory $dir -PassThru
+    } else {
+        $launcher = Start-Process -FilePath $Exe -WorkingDirectory $dir -PassThru
+    }
     try {
         Start-Sleep -Seconds $WarmupSec
-        if ($p.HasExited) { throw "$Exe exited during the warm-up (code $($p.ExitCode))" }
-        $hostProc = Get-CimInstance Win32_Process -Filter "ParentProcessId = $($p.Id)" |
-            Where-Object { $_.Name -in 'conhost.exe', 'OpenConsole.exe' } | Select-Object -First 1
-        $procs = @($p) + @(if ($hostProc) { Get-Process -Id $hostProc.ProcessId })
+        if ($launcher.HasExited) { throw "$Exe exited during the warm-up (code $($launcher.ExitCode))" }
+        if ($useWt) {
+            $children = @(Get-CimInstance Win32_Process -Filter "ParentProcessId = $($launcher.Id)")
+            $wInfo = $children | Where-Object { $_.Name -eq 'wintop.exe' } | Select-Object -First 1
+            if (-not $wInfo) { throw "wintop.exe child not found under WindowsTerminal PID $($launcher.Id)" }
+            $wProc = Get-Process -Id $wInfo.ProcessId
+            $ocInfo = $children | Where-Object { $_.Name -eq 'OpenConsole.exe' } | Select-Object -First 1
+            $procs = @($wProc, $launcher) + @(if ($ocInfo) { Get-Process -Id $ocInfo.ProcessId })
+            $hostLabel = if ($ocInfo) { 'WT+OpenConsole' } else { 'WT' }
+        } else {
+            $wProc = $launcher
+            $hostProc = Get-CimInstance Win32_Process -Filter "ParentProcessId = $($wProc.Id)" |
+                Where-Object { $_.Name -in 'conhost.exe', 'OpenConsole.exe' } | Select-Object -First 1
+            $procs = @($wProc) + @(if ($hostProc) { Get-Process -Id $hostProc.ProcessId })
+            $hostLabel = if ($hostProc) { $hostProc.Name } else { 'none found' }
+        }
         $cpu0 = ($procs | ForEach-Object { $_.Refresh(); $_.TotalProcessorTime.TotalSeconds } | Measure-Object -Sum).Sum
         $t0 = [Diagnostics.Stopwatch]::StartNew()
         Start-Sleep -Seconds $Seconds
-        if ($p.HasExited) { throw "$Exe exited during the measurement (code $($p.ExitCode))" }
+        if ($wProc.HasExited) { throw "$Exe exited during the measurement (code $($wProc.ExitCode))" }
         $cpu1 = ($procs | ForEach-Object { $_.Refresh(); $_.TotalProcessorTime.TotalSeconds } | Measure-Object -Sum).Sum
-        $p.Refresh()
+        $wProc.Refresh()
+        $totalPriv = ($procs | ForEach-Object { $_.Refresh(); $_.PrivateMemorySize64 } | Measure-Object -Sum).Sum / 1MB
         [pscustomobject]@{
-            CpuPct   = 100 * ($cpu1 - $cpu0) / ($t0.Elapsed.TotalSeconds * [Environment]::ProcessorCount)
-            PrivMB   = $p.PrivateMemorySize64 / 1MB
-            Host     = if ($hostProc) { $hostProc.Name } else { 'none found' }
+            CpuPct      = 100 * ($cpu1 - $cpu0) / ($t0.Elapsed.TotalSeconds * [Environment]::ProcessorCount)
+            PrivMB      = $wProc.PrivateMemorySize64 / 1MB
+            TotalPrivMB = $totalPriv
+            Host        = $hostLabel
         }
     } finally {
-        # Closing the console window sends CTRL_CLOSE_EVENT: the same clean stop as the user's.
-        if (-not $p.HasExited) {
-            $null = $p.CloseMainWindow()
-            if (-not $p.WaitForExit(8000)) { Stop-Process -Id $p.Id -Force }
+        # Closing the host window sends CTRL_CLOSE_EVENT: the same clean stop as the user's.
+        if (-not $launcher.HasExited) {
+            $null = $launcher.CloseMainWindow()
+            if (-not $launcher.WaitForExit(8000)) { Stop-Process -Id $launcher.Id -Force }
         }
     }
 }
@@ -175,7 +207,18 @@ try {
     git -C $root worktree add --quiet --detach $baseTree $Baseline
     if ($LASTEXITCODE -ne 0) { throw "git worktree add $Baseline failed" }
 
-    $exe = [ordered]@{ old = New-PortableCopy 'old' $baseTree; new = New-PortableCopy 'new' $root }
+    $termSrc = $TerminalDir
+    if (-not $termSrc) {
+        $cand = Get-ChildItem (Join-Path $root 'dist') -Directory -ErrorAction SilentlyContinue |
+            ForEach-Object { Join-Path $_.FullName 'terminal' } |
+            Where-Object { Test-Path (Join-Path $_ 'WindowsTerminal.exe') } |
+            Select-Object -First 1
+        if ($cand) { $termSrc = $cand }
+    }
+    $exe = [ordered]@{
+        old = New-PortableCopy 'old' $baseTree
+        new = New-PortableCopy 'new' $root $termSrc
+    }
 
     $r = @{}
     foreach ($side in 'old', 'new') {
@@ -213,9 +256,10 @@ try {
     else {
     Write-Host ''
     Write-Host ("TUI over {0} s ({1} s warm-up)      {2,12} {3,12}" -f $Seconds, $WarmupSec, $Baseline, 'current')
-    Write-Host ("  CPU, wintop + console host  {0,11:n3}% {1,11:n3}%" -f $o.CpuPct, $n.CpuPct)
+    Write-Host ("  CPU, wintop + terminal host {0,11:n3}% {1,11:n3}%" -f $o.CpuPct, $n.CpuPct)
     Write-Host ("  private memory of wintop    {0,9:n1} MB {1,9:n1} MB" -f $o.PrivMB, $n.PrivMB)
-    Write-Host ("  console host                {0,12} {1,12}" -f $o.Host, $n.Host)
+    Write-Host ("  private memory total (+host){0,9:n1} MB {1,9:n1} MB" -f $o.TotalPrivMB, $n.TotalPrivMB)
+    Write-Host ("  terminal host               {0,12} {1,12}" -f $o.Host, $n.Host)
     if ($n.CpuPct - $o.CpuPct -gt $MaxCpuRise) {
         $failures++; Write-Host "DIFFERENT  TUI CPU rose more than $MaxCpuRise points" -ForegroundColor Red
     }
