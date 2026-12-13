@@ -108,6 +108,7 @@ pub fn run(
             theme::no_color(),
         ));
     }
+    crate::terminal::vt::set_terminal_bg(theme::th().bg_rgb());
     if is_tty {
         use std::io::Write;
         let mut out = std::io::stdout();
@@ -138,6 +139,7 @@ pub fn run(
     std::panic::set_hook(Box::new(move |info| {
         if std::thread::current().id() == ui_thread {
             crate::terminal::vt::clear_taskbar_progress();
+            crate::terminal::vt::reset_terminal_bg();
             set_mouse(false);
             set_paste(false);
             ratatui_hook(info);
@@ -170,6 +172,7 @@ pub fn run(
     // Threads paradas (handles fechados, PawnIO e NVML liberados) antes de restaurar.
     drop(engine);
     crate::terminal::vt::clear_taskbar_progress();
+    crate::terminal::vt::reset_terminal_bg();
     set_mouse(false);
     set_paste(false);
     ratatui::restore();
@@ -273,6 +276,7 @@ impl LoopRuntime<'_> {
                 let forced_mono = honor_no_color && self.no_color;
                 let t = theme::build_with_no_color(&name, &colors, forced_mono);
                 theme::set(t);
+                crate::terminal::vt::set_terminal_bg(t.bg_rgb());
                 st.theme_name = if forced_mono {
                     "mono".to_string()
                 } else if name == theme::AUTO {
@@ -555,6 +559,7 @@ fn event_loop(
     let mut applying: Option<crate::update::ApplyHandle> = None;
     let mut sixel_enc = sixel::Encoder::default();
     let mut prev_sixel_rects: Vec<ratatui::layout::Rect> = Vec::new();
+    let mut resized = false;
     let mut rt = LoopRuntime {
         engine,
         cfg,
@@ -652,29 +657,49 @@ fn event_loop(
                 None
             };
             let use_sixel = sixel_cell.is_some();
-            // When leaving Sixel mode (e.g. opening a modal or switching to braille), force a full
-            // ratatui redraw inside the synchronized block so every old Sixel pixel is wiped.
-            let leaving_sixel = !use_sixel && !prev_sixel_rects.is_empty();
+            // When leaving Sixel mode or after a terminal resize with active Sixel rects, force a
+            // synchronized full redraw before drawing so no old Sixel pixels survive anywhere.
+            let need_clear_before = !prev_sixel_rects.is_empty() && (!use_sixel || resized);
+            resized = false;
 
             if caps.sync_update {
                 use ratatui::crossterm::terminal::BeginSynchronizedUpdate;
                 let _ = ratatui::crossterm::execute!(std::io::stdout(), BeginSynchronizedUpdate);
             }
-            if leaving_sixel {
+            if need_clear_before {
                 let _ = terminal.clear();
                 prev_sixel_rects.clear();
             }
             sixel::begin_frame(use_sixel);
-            let draw_res = terminal
+            let mut draw_res = terminal
                 .draw(|f| view::draw(f, &mut st))
                 .map(|f| f.area.height);
-            let plots = sixel::take_plots();
+            let mut items = sixel::take_items();
+            // If Sixel item rects shifted (e.g. zoom toggled, tab switched, or dynamic box height
+            // changed), clear and redraw once atomically inside the synchronized block so old
+            // Sixel pixels are wiped without erasing any text from the new layout.
+            if draw_res.is_ok()
+                && use_sixel
+                && !prev_sixel_rects.is_empty()
+                && (items.len() != prev_sixel_rects.len()
+                    || items
+                        .iter()
+                        .zip(prev_sixel_rects.iter())
+                        .any(|(it, &r)| it.rect() != r))
+            {
+                let _ = terminal.clear();
+                sixel::begin_frame(true);
+                draw_res = terminal
+                    .draw(|f| view::draw(f, &mut st))
+                    .map(|f| f.area.height);
+                items = sixel::take_items();
+            }
             if let Ok(term_h) = draw_res
                 && let Some(cell) = sixel_cell
             {
-                sixel_enc.flush_frame(&plots, &prev_sixel_rects, cell, term_h);
+                sixel_enc.flush_frame(&items, cell, term_h);
                 prev_sixel_rects.clear();
-                prev_sixel_rects.extend(plots.iter().map(|p| p.rect));
+                prev_sixel_rects.extend(items.iter().map(sixel::SixelItem::rect));
             }
             if caps.sync_update {
                 use ratatui::crossterm::terminal::EndSynchronizedUpdate;
@@ -707,6 +732,7 @@ fn event_loop(
                     }
                     Event::Resize(..) => {
                         only_moved = false;
+                        resized = true;
                         (true, Vec::new())
                     }
                     Event::Mouse(m) => {

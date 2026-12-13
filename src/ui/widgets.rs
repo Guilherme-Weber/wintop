@@ -209,7 +209,7 @@ impl Widget for Graph<'_> {
                     }
                 }
             }
-            super::sixel::record(&self, area);
+            super::sixel::record_graph(&self, area);
             return;
         }
         let w = usize::from(area.width);
@@ -428,6 +428,16 @@ impl Widget for Meter {
     fn render(self, area: Rect, buf: &mut Buffer) {
         let w = usize::from(area.width);
         if w == 0 || area.height == 0 {
+            return;
+        }
+        if super::sixel::is_recording() && w >= 2 {
+            let row = Rect::new(area.x, area.y, area.width, 1);
+            for x in row.left()..row.right() {
+                if let Some(cell) = buf.cell_mut((x, row.y)) {
+                    cell.set_char(' ').set_style(Style::default());
+                }
+            }
+            super::sixel::record_meter(self.value, row);
             return;
         }
         let v = if self.value.is_finite() {
@@ -672,6 +682,17 @@ impl Widget for VerticalBar {
         if w == 0 || h == 0 {
             return;
         }
+        if super::sixel::is_recording() {
+            for y in area.top()..area.bottom() {
+                for x in area.left()..area.right() {
+                    if let Some(cell) = buf.cell_mut((x, y)) {
+                        cell.set_char(' ').set_style(Style::default());
+                    }
+                }
+            }
+            super::sixel::record_vertical_bar(self.value, area);
+            return;
+        }
         let v = if self.value.is_finite() {
             self.value.clamp(0.0, 1.0)
         } else {
@@ -728,6 +749,16 @@ impl Widget for Segmented<'_> {
     fn render(self, area: Rect, buf: &mut Buffer) {
         let w = usize::from(area.width);
         if w == 0 || area.height == 0 || self.total == 0 {
+            return;
+        }
+        if super::sixel::is_recording() && w >= 2 {
+            let row = Rect::new(area.x, area.y, area.width, 1);
+            for x in row.left()..row.right() {
+                if let Some(cell) = buf.cell_mut((x, row.y)) {
+                    cell.set_char(' ').set_style(Style::default());
+                }
+            }
+            super::sixel::record_segmented(self.parts, self.total, row);
             return;
         }
         let dim = crate::ui::theme::th().dim;

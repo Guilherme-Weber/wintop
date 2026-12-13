@@ -13,6 +13,8 @@ use ratatui::style::Color;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Theme {
     pub name: &'static str,
+    /// Optional terminal viewport background (`OSC 11`); `None` keeps the terminal default.
+    pub bg: Option<Color>,
     pub border: Color,
     pub title: Color,
     pub text: Color,
@@ -62,6 +64,7 @@ const fn rgb(hex: u32) -> Color {
 
 pub const DEFAULT: Theme = Theme {
     name: "default",
+    bg: None,
     border: Color::Rgb(75, 82, 99),
     title: Color::Rgb(220, 224, 232),
     text: Color::Rgb(200, 204, 212),
@@ -104,6 +107,7 @@ pub const DEFAULT: Theme = Theme {
 
 const NORD: Theme = Theme {
     name: "nord",
+    bg: None,
     border: rgb(0x4c566a),
     title: rgb(0xeceff4),
     text: rgb(0xd8dee9),
@@ -142,6 +146,7 @@ const NORD: Theme = Theme {
 
 const GRUVBOX: Theme = Theme {
     name: "gruvbox",
+    bg: None,
     border: rgb(0x504945),
     title: rgb(0xfbf1c7),
     text: rgb(0xebdbb2),
@@ -180,6 +185,7 @@ const GRUVBOX: Theme = Theme {
 
 const DRACULA: Theme = Theme {
     name: "dracula",
+    bg: None,
     border: rgb(0x44475a),
     title: rgb(0xf8f8f2),
     text: rgb(0xe2e2dc),
@@ -219,6 +225,7 @@ const DRACULA: Theme = Theme {
 /// Tons de cinza; só a falha mantém a cor (vermelho).
 const MONO: Theme = Theme {
     name: "mono",
+    bg: None,
     border: rgb(0x555555),
     title: rgb(0xf0f0f0),
     text: rgb(0xd0d0d0),
@@ -257,6 +264,7 @@ const MONO: Theme = Theme {
 
 pub const LIGHT: Theme = Theme {
     name: "light",
+    bg: Some(rgb(0xF8FAFC)),
     border: rgb(0x9CA3AF),
     title: rgb(0x111827),
     text: rgb(0x1F2937),
@@ -267,7 +275,7 @@ pub const LIGHT: Theme = Theme {
     neutral: rgb(0x6B7280),
     fail: rgb(0xC82829),
     selected: rgb(0xDBEAFE),
-    dim: rgb(0xD1D5DB),
+    dim: rgb(0xE2E8F0),
     net_send: rgb(0x7E22CE),
     net_recv: rgb(0x0369A1),
     fps: rgb(0x0F766E),
@@ -336,6 +344,14 @@ impl Theme {
     /// Paleta monocromática (`mono` direto ou imposto por `NO_COLOR` na partida).
     pub fn is_mono(self) -> bool {
         self.name == "mono"
+    }
+
+    /// Optional `(r, g, b)` terminal background requested by this theme (`Some` for `light`).
+    pub fn bg_rgb(self) -> Option<(u8, u8, u8)> {
+        match self.bg {
+            Some(Color::Rgb(r, g, b)) => Some((r, g, b)),
+            _ => None,
+        }
     }
 }
 
