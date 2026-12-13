@@ -172,16 +172,21 @@ pub(super) fn is_ignored(list: &[String], name: &str) -> bool {
     list.iter().any(|s| s.eq_ignore_ascii_case(name))
 }
 
-/// Jogo atual: ativo, com API 3D e fora da lista de ignorados; o primeiro plano desempata,
-/// senão o de maior FPS (varredura única, sem alocar `Vec`).
+/// Jogo atual: ativo, com API 3D e fora da lista de ignorados (e nunca o próprio terminal host);
+/// o primeiro plano desempata, senão o de maior FPS (varredura única, sem alocar `Vec`).
 pub(super) fn select_game<'a>(
     apps: &'a [App],
     fg: Option<u32>,
     ignored: &[String],
+    host_pid: Option<u32>,
 ) -> Option<&'a App> {
     let mut best: Option<&'a App> = None;
     for a in apps {
-        if a.api == 0 || !a.age_ms.is_some_and(|m| m < ACTIVE_MS) || is_ignored(ignored, &a.name) {
+        if a.api == 0
+            || !a.age_ms.is_some_and(|m| m < ACTIVE_MS)
+            || host_pid == Some(a.pid)
+            || is_ignored(ignored, &a.name)
+        {
             continue;
         }
         if Some(a.pid) == fg {

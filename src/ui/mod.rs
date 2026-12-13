@@ -3,10 +3,6 @@
 //! Redesenha só quando há dado novo, tecla ou mudança de tamanho. `ratatui::init` liga o modo
 //! raw e a tela alternativa e instala um panic hook que restaura o terminal.
 
-#[expect(
-    unsafe_code,
-    reason = "console font swap for consoles without braille (GetCurrentConsoleFontEx)"
-)]
 pub mod glyphs;
 pub mod theme;
 mod view;
@@ -64,9 +60,7 @@ pub fn run(
     if stop.load(Ordering::Relaxed) {
         return Ok(Outcome::Quit);
     }
-    // Fonte do console antes de maximizar (a célula muda de tamanho) e da tela alternativa. A
-    // guarda devolve a fonte original na saída (inclusive nos retornos de erro abaixo).
-    let (symbols, _font_restore, why) = glyphs::prepare(cfg.config().graph_symbols);
+    let (symbols, why) = glyphs::prepare(cfg.config().graph_symbols);
     let auto_glyphs = if cfg.config().graph_symbols == glyphs::Symbols::Auto {
         symbols
     } else {

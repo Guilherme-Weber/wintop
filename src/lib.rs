@@ -181,6 +181,21 @@ pub fn run() {
             std::process::exit(1);
         }
     };
+    // Interactive TUI opened in `conhost` (e.g. double-clicking `wintop.exe`): hand off to our
+    // bundled portable Windows Terminal so the TUI never stays on `conhost` (ADR 0009).
+    let instance = if terminal::should_relaunch_here() {
+        drop(instance);
+        if terminal::relaunch_in_portable(&mode).is_ok() {
+            return;
+        }
+        // Relaunch failed: re-acquire instance lock and continue in the current console.
+        match instance::acquire() {
+            Ok(g) => g,
+            Err(_) => std::process::exit(1),
+        }
+    } else {
+        instance
+    };
     // Primeira abertura de uma cópia que não está instalada nem marcada como portátil: pergunta
     // (só com um console de verdade; com a entrada redirecionada, segue como antes, com o config
     // em %APPDATA%).

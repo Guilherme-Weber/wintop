@@ -557,6 +557,9 @@ struct FrameTracker {
     ignored: HashSet<u32>,
     /// Executáveis (minúsculos) que nunca viram o jogo (`config.toml`, `[rtss] ignored`).
     ignored_names: Vec<String>,
+    /// PID of our own portable `WindowsTerminal.exe` host (never treated as a 3D game even if
+    /// `[rtss] ignored` is empty).
+    host_pid: Option<u32>,
     /// Amostras aproximadas da Shared Memory por PID.
     approx: HashMap<u32, Ring>,
     frames: EtwFrames,
@@ -577,6 +580,7 @@ impl FrameTracker {
             known: HashSet::new(),
             ignored: HashSet::new(),
             ignored_names,
+            host_pid: None,
             approx: HashMap::new(),
             frames: EtwFrames::default(),
             last_game: None,
@@ -634,9 +638,9 @@ impl FrameTracker {
     ) -> (Option<usize>, Option<u32>) {
         // Só os índices de apps acompanhados (os ignorados, como navegadores, não guardam 60 s
         // de frames).
-        let (ign, ok): (Vec<&App>, Vec<&App>) = apps
-            .iter()
-            .partition(|a| is_ignored(&self.ignored_names, &a.name));
+        let (ign, ok): (Vec<&App>, Vec<&App>) = apps.iter().partition(|a| {
+            self.host_pid == Some(a.pid) || is_ignored(&self.ignored_names, &a.name)
+        });
         // Janela completa (60 s) só para os MAX_KNOWN apps 3D com frames mais recentes: a
         // tabela do RTSS guarda apps fechados e, com uma Shared Memory falsa, até 256 entradas
         // (256 × 60 mil frames). Um jogo travado continua entre os mais recentes.
@@ -661,7 +665,7 @@ impl FrameTracker {
         for r in self.exact.values_mut().chain(self.approx.values_mut()) {
             r.prune(now);
         }
-        let chosen = select_game(apps, fg, &self.ignored_names);
+        let chosen = select_game(apps, fg, &self.ignored_names, self.host_pid);
         let chosen_idx = chosen.and_then(|g| apps.iter().position(|a| std::ptr::eq(a, g)));
         if let Some(g) = chosen {
             self.last_game = Some((g.pid, now));
@@ -895,12 +899,16 @@ impl RtssCollector {
                 Err(None)
             },
             etw_error: None,
-            tracker: FrameTracker::new(
-                crate::config::DEFAULT_RTSS_IGNORED
-                    .iter()
-                    .map(ToString::to_string)
-                    .collect(),
-            ),
+            tracker: {
+                let mut t = FrameTracker::new(
+                    crate::config::DEFAULT_RTSS_IGNORED
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect(),
+                );
+                t.host_pid = crate::terminal::portable_host_pid();
+                t
+            },
         }
     }
 
@@ -1152,21 +1160,32 @@ mod tests {
             app(4, "semapi.exe", 0, 60.0, Some(10)),
         ];
         assert_eq!(
-            select_game(&apps, Some(101), &defaults()).map(|a| a.index),
+            select_game(&apps, Some(101), &defaults(), None).map(|a| a.index),
             Some(2)
         );
         assert_eq!(
-            select_game(&apps, None, &defaults()).map(|a| a.index),
+            select_game(&apps, None, &defaults(), None).map(|a| a.index),
             Some(2)
         );
         assert_eq!(
-            select_game(&apps[2..], None, &defaults()).map(|a| a.index),
+            select_game(&apps[2..], None, &defaults(), None).map(|a| a.index),
             None
         );
+        // Own portable Windows Terminal host PID is excluded even when the ignore list is empty.
+        let wt_apps = vec![
+            app(1, "WindowsTerminal.exe", 6, 120.0, Some(10)),
+            app(2, "deadlock.exe", 6, 60.0, Some(20)),
+        ];
+        assert_eq!(
+            select_game(&wt_apps, Some(101), &[], Some(101)).map(|a| a.index),
+            Some(2)
+        );
+        assert!(select_game(&wt_apps[..1], Some(101), &[], Some(101)).is_none());
         // Roda a cada 250 ms com jogo: varredura única, sem `Vec` nem `String`.
         let ignored = defaults();
-        let (chosen, n) =
-            crate::alloc_count::allocations(|| select_game(&apps, None, &ignored).map(|a| a.index));
+        let (chosen, n) = crate::alloc_count::allocations(|| {
+            select_game(&apps, None, &ignored, Some(999)).map(|a| a.index)
+        });
         assert_eq!((chosen, n), (Some(2), 0), "select_game alocou {n} vez(es)");
     }
 
@@ -1307,7 +1326,7 @@ mod tests {
                 assert!(ver >= V2_20 || a.res.is_none());
                 assert!(ver >= V2_21 || a.gpu.is_none());
             }
-            if let Some(g) = select_game(&apps, fg, &ignored) {
+            if let Some(g) = select_game(&apps, fg, &ignored, None) {
                 assert!(g.api != 0 && g.age_ms.is_some_and(|m| m < ACTIVE_MS));
                 assert!(!is_ignored(&ignored, &g.name));
             }
