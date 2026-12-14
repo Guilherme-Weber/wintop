@@ -259,15 +259,22 @@ $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
 # Installer (Inno Setup): extracts the package to a temporary folder and runs `--install`.
 $setup = Join-Path $dist "wintop-$version-setup.exe"
 if (-not $NoSetup) {
-    $iscc = @(
-        (Get-Command ISCC.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source),
+    # installer\wintop.iss uses SetupArchitecture, which only Inno Setup 7 compiles. Runner images
+    # can put an Inno Setup 6 ISCC on PATH (a Chocolatey shim), so the Inno Setup 7 folders come
+    # first and every candidate must report a 7.x engine through `--version` (new in 7).
+    $candidates = @(
         (Join-Path $env:ProgramFiles 'Inno Setup 7\ISCC.exe'),
-        (Join-Path $env:LOCALAPPDATA 'Programs\Inno Setup 7\ISCC.exe')
-    ) | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+        (Join-Path $env:LOCALAPPDATA 'Programs\Inno Setup 7\ISCC.exe'),
+        (Get-Command ISCC.exe -All -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source)
+    ) | Where-Object { $_ -and (Test-Path $_) } | Select-Object -Unique
+    $iscc = $null
+    foreach ($c in $candidates) {
+        $isccVersion = "$(& $c --version 2>$null | Select-Object -First 1)".Trim()
+        if ($isccVersion -match '^7\.\d+\.\d+') { $iscc = $c; break }
+        Write-Host "skipping $c (--version: '$isccVersion')"
+    }
     if (-not $iscc) { throw 'Inno Setup 7 not found (pwsh -File scripts/ensure-inno.ps1), or use -NoSetup' }
-    # installer\wintop.iss uses SetupArchitecture (Inno Setup 7): an ISCC 6 found first on PATH fails.
-    $isccVersion = "$(& $iscc --version 2>$null | Select-Object -First 1)".Trim()
-    if (-not $isccVersion.StartsWith('7.')) { throw "$iscc is not Inno Setup 7 (--version: '$isccVersion')" }
+    Write-Host "ISCC: $iscc ($isccVersion)"
     if (Test-Path $setup) { Remove-Item $setup -Force }
     & $iscc /Q "/DAppVersion=$version" "/DPayload=$stage" installer\wintop.iss
     if ($LASTEXITCODE -ne 0) { throw 'ISCC failed' }
