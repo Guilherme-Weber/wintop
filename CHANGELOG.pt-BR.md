@@ -8,6 +8,12 @@ Todas as mudanças relevantes do projeto. Formato baseado em
 
 ## [Não lançado]
 
+## [1.9.2] - 2026-12-14
+
+O programa em si não mudou desde a 1.9.1; esta versão traz o instalador gerado pelo Inno Setup 7.
+A atualização de dentro do wintop a partir da 1.9.x leva tudo; o setup só é necessário em
+instalações novas e em atualizações a partir da 1.7.x ou anterior.
+
 ### Alterado
 
 - **Instalador gerado com o Inno Setup 7.1.1, como setup nativo de 64 bits:**
