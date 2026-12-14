@@ -19,9 +19,15 @@ Todas as mudanças relevantes do projeto. Formato baseado em
 
 ## [1.9.1] - 2026-12-13
 
-As versões 1.8.0 e 1.9.0 não foram publicadas (as tags existem, sem release): esta versão inclui
-tudo o que estava nelas, mais a atualização do compilador Inno Setup 6.7.4, ferramentas de CI e
-lockfile.
+A versão 1.8.0 não foi publicada (a tag existe, sem release), e a 1.9.0 foi publicada poucas
+horas antes desta: estas notas cobrem tudo desde a 1.7.2, mais a atualização do compilador Inno
+Setup 6.7.4, ferramentas de CI e lockfile.
+
+**Atualizando a partir da 1.7.x ou anterior pelo próprio wintop**, só o `wintop.exe` e a pasta
+`modules\` são trocados: o atualizador antigo é anterior ao terminal embutido, então o wintop
+continua no `conhost`. Rode o `wintop-1.9.1-setup.exe` uma vez para ter o Windows Terminal
+portátil; as atualizações a partir da 1.9.x levam a pasta `terminal\` e passam a tarefa agendada
+para ele.
 
 ### Adicionado
 
@@ -40,9 +46,9 @@ lockfile.
     células vazias desocupadas.
 - **Recursos de protocolo e acabamento vetorial do Windows Terminal 1.25:**
   - Sondagem de capacidades na abertura (`DECRQM ?2026`, teclado Kitty `CSI ? u`, `OSC 11`,
-    `CSI 16 t`, `DA1`), `theme = "auto"` (sincroniza com o fundo claro/escuro via `OSC 11` /
-    `OSC 10`), progresso do auto-update na barra de tarefas (`OSC 9;4`), fallback de clipboard via
-    `OSC 52`, suporte a teclado Kitty e conectores vetoriais (`├─`/`╰─` nas árvores, junções
+    `CSI 16 t`, `DA1`), `theme = "auto"` (sincroniza com o fundo claro/escuro via `OSC 11`),
+    progresso do auto-update na barra de tarefas (`OSC 9;4`), fallback de clipboard via `OSC 52` e
+    conectores vetoriais (`├─`/`╰─` nas árvores, junções
     `├`/`┤` nos divisores de seção e divisores internos tracejados `┆`/`┄`).
 - **Painéis inferiores acoplados de detalhe (`Enter` em `2 Processos` e `3 GPU`):**
   - Layout em duas colunas (métricas à esquerda + divisor vertical + gráficos altos à direita) com
