@@ -8,23 +8,17 @@ Todas as mudanças relevantes do projeto. Formato baseado em
 
 ## [Não lançado]
 
-### Alterado
+## [1.9.1] - 2026-12-13
 
-- **Atualização do instalador e ferramentas de build:**
-  - Inno Setup fixado atualizado para `6.7.4` (verificado por SHA-256 e Authenticode `CN=Pyrsys B.V.`)
-    e `scripts/ensure-inno.ps1` ajustado para atualizar versões pré-instaladas mais antigas no runner
-    (como a `6.7.1`), trazendo a correção do `RedirectionGuard` em processos filhos
-    `postinstall`/`runasoriginaluser`.
-  - `cargo-llvm-cov` na CI atualizado para `0.9.4` (SHA-256 fixo) e dependências transitivas
-    elegíveis do `Cargo.lock` fora do cooldown de 7 dias atualizadas (`cc`, `console`,
-    `find-msvc-tools`, `memchr`, `signal-hook-registry`).
+As versões 1.8.0 e 1.9.0 não foram publicadas (as tags existem, sem release): esta versão inclui
+tudo o que estava nelas, mais a atualização do compilador Inno Setup 6.7.4, ferramentas de CI e
+lockfile.
+
+### Adicionado
+
 - **Script de auditoria pré-release (`scripts/check-deps.ps1`):** checagem somente leitura de
   `cargo audit`, atualizações elegíveis do lockfile, toolchain Rust, Windows Terminal / PawnIO /
   Inno Setup fixados, ferramentas da CI e GitHub Actions por SHA respeitando o cooldown de 7 dias.
-
-## [1.9.0] - 2026-12-13
-
-### Adicionado
 
 - **Gráficos e barras de alta resolução em Sixel nativo (padrão via `graph_symbols = "auto"`):**
   - Renderiza séries temporais, medidores horizontais, termômetros verticais e barras segmentadas
@@ -78,6 +72,13 @@ Todas as mudanças relevantes do projeto. Formato baseado em
   cache/livre), taxas da caixa `net` em colunas fixas (`↑` sobre `↓` com `scale` inline), padding
   simétrico com `temp` alinhado à direita em `disks` e refinamento de alinhamento em `2 Processos`
   e `3 GPU`.
+- **Atualização do instalador e ferramentas de build:** Inno Setup fixado atualizado para `6.7.4`
+  (verificado por SHA-256 e Authenticode `CN=Pyrsys B.V.`; `scripts/ensure-inno.ps1` agora atualiza
+  versões pré-instaladas mais antigas no runner como a `6.7.1`, trazendo a correção do
+  `RedirectionGuard` em processos filhos `postinstall`/`runasoriginaluser`), `cargo-llvm-cov` na CI
+  atualizado para `0.9.4` (SHA-256 fixo) e dependências transitivas elegíveis do `Cargo.lock` fora
+  do cooldown de 7 dias atualizadas (`cc`, `console`, `find-msvc-tools`, `memchr`,
+  `signal-hook-registry`).
 
 ### Corrigido
 

@@ -8,24 +8,17 @@ All notable changes to this project. The format is based on
 
 ## [Unreleased]
 
-### Changed
+## [1.9.1] - 2026-12-13
 
-- **Installer & build tooling updates:**
-  - Updated pinned Inno Setup to `6.7.4` (verified by SHA-256 and `CN=Pyrsys B.V.` Authenticode)
-    and updated `scripts/ensure-inno.ps1` to upgrade older preinstalled runner versions (such as
-    `6.7.1`), picking up the Inno Setup `RedirectionGuard` fix for `postinstall`/`runasoriginaluser`
-    child processes.
-  - Updated `cargo-llvm-cov` in CI to `0.9.4` (pinned SHA-256) and refreshed eligible `Cargo.lock`
-    transitive dependencies outside the 7-day cooldown (`cc`, `console`, `find-msvc-tools`,
-    `memchr`, `signal-hook-registry`).
+1.8.0 and 1.9.0 were not published (the tags exist, without releases): this version includes
+everything in them, plus the updated Inno Setup 6.7.4 installer compiler, CI tooling, and lockfile.
+
+### Added
+
 - **Pre-release supply-chain audit script (`scripts/check-deps.ps1`):** read-only check verifying
   `cargo audit`, eligible lockfile updates, Rust toolchain, pinned Windows Terminal / PawnIO / Inno
   Setup, CI tools, and SHA-pinned GitHub Actions against upstream stable releases with 7-day
   cooldown awareness.
-
-## [1.9.0] - 2026-12-13
-
-### Added
 
 - **Native Sixel pixel-resolution graphs & precision bars (default via `graph_symbols = "auto"`):**
   - Renders time-series graphs, horizontal meters, vertical thermometers, and segmented RAM/VRAM bars
@@ -75,6 +68,12 @@ All notable changes to this project. The format is based on
 - **Overview layout & table alignment polish:** balanced 2-line RAM legend (active vs cached/free),
   fixed-width `net` speed columns (`↑` stacked over `↓` with inline `scale`), symmetric right-aligned
   `temp` column padding in `disks`, and refined column alignment on `2 Processes` and `3 GPU`.
+- **Installer & build tooling updates:** updated pinned Inno Setup to `6.7.4` (verified by SHA-256
+  and `CN=Pyrsys B.V.` Authenticode; `scripts/ensure-inno.ps1` now upgrades older preinstalled
+  runner versions such as `6.7.1`, picking up the `RedirectionGuard` fix for
+  `postinstall`/`runasoriginaluser` child processes), updated `cargo-llvm-cov` in CI to `0.9.4`
+  (pinned SHA-256), and refreshed eligible `Cargo.lock` transitive dependencies outside the 7-day
+  cooldown (`cc`, `console`, `find-msvc-tools`, `memchr`, `signal-hook-registry`).
 
 ### Fixed
 
