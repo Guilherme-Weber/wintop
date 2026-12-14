@@ -8,6 +8,12 @@ All notable changes to this project. The format is based on
 
 ## [Unreleased]
 
+## [1.9.2] - 2026-12-14
+
+The program itself is unchanged from 1.9.1; this version ships the installer built by Inno Setup 7.
+Updating inside wintop from 1.9.x carries everything; the setup is only needed by new installs and
+by updates from 1.7.x or older.
+
 ### Changed
 
 - **Installer built with Inno Setup 7.1.1 as a native 64-bit setup:** `wintop-<version>-setup.exe`
