@@ -10,8 +10,14 @@ All notable changes to this project. The format is based on
 
 ## [1.9.1] - 2026-12-13
 
-1.8.0 and 1.9.0 were not published (the tags exist, without releases): this version includes
-everything in them, plus the updated Inno Setup 6.7.4 installer compiler, CI tooling, and lockfile.
+1.8.0 was not published (the tag exists, without a release), and 1.9.0 was published a few hours
+before this version: these notes cover everything since 1.7.2, plus the updated Inno Setup 6.7.4
+installer compiler, CI tooling, and lockfile.
+
+**Updating from 1.7.x or older inside wintop** replaces only `wintop.exe` and `modules\`: the
+older updater predates the bundled terminal, so wintop keeps running in `conhost`. Run
+`wintop-1.9.1-setup.exe` once to get the portable Windows Terminal; updates from 1.9.x on carry
+`terminal\` and move the scheduled task to it.
 
 ### Added
 
@@ -30,8 +36,8 @@ everything in them, plus the updated Inno Setup 6.7.4 installer compiler, CI too
     opaque `#0` background redraws, per-item diffing, and surgical vacated-cell erasure.
 - **Windows Terminal 1.25 protocol & visual upgrades:**
   - Startup VT capability probe (`DECRQM ?2026`, Kitty keyboard `CSI ? u`, `OSC 11`, `CSI 16 t`,
-    `DA1`) with `theme = "auto"` (syncs with light/dark terminal background via `OSC 11` / `OSC 10`),
-    taskbar update progress (`OSC 9;4`), `OSC 52` clipboard fallback, Kitty keyboard support, and
+    `DA1`) with `theme = "auto"` (syncs with the light/dark terminal background via `OSC 11`),
+    taskbar update progress (`OSC 9;4`), `OSC 52` clipboard fallback, and
     vector box-drawing polish (`├─`/`╰─` tree branches, `├`/`┤` section T-junctions, `┆`/`┄` subtle
     internal dividers).
 - **Docked bottom detail drawers (`Enter` on `2 Processes` & `3 GPU`):**
