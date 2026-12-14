@@ -6,7 +6,9 @@
 
 .DESCRIPTION
     1. Runs the ignored test `capturas_da_documentacao`, which draws each tab on a test terminal
-       and writes the HTML (Cascadia Mono, default theme colors) to a temporary folder.
+       and writes the HTML (Cascadia Mono, default theme colors) to a temporary folder. Graphs
+       and bars are encoded by the Sixel renderer (the default in the portable Windows Terminal)
+       and decoded to BMP images laid over the cells; modal screens keep braille, as in the app.
     2. Opens each HTML in headless Chrome (or Edge) at 2x DPI and saves the PNG in docs/images.
 
     Run at each release, after the version bump (the title bar and the footer show the version).

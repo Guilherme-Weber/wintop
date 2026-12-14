@@ -3431,7 +3431,11 @@ fn capturas_da_documentacao() {
         ("gpu", view::Tab::Gpu, 160, 20),
         ("sensors", view::Tab::Sensors, 160, 30),
     ] {
-        let mut st = tab_state(tab);
+        let mut st = if tab == view::Tab::Sensors {
+            sensors_shot_state()
+        } else {
+            tab_state(tab)
+        };
         st.clock = "20:15:42".into();
         if tab == view::Tab::Gpu {
             st.runtimes.insert(
@@ -3480,22 +3484,198 @@ fn capturas_da_documentacao() {
     }
     for (name, mut st, w, h) in shots {
         let mut t = Terminal::new(TestBackend::new(w, h)).expect("terminal de teste");
-        t.draw(|f| view::draw(f, &mut st)).expect("desenho");
-        let (html, size) = shot_html(t.backend().buffer(), w, h);
+        // Sixel is the default renderer in the portable Windows Terminal; like the event loop,
+        // it is off while a modal is open (the modal screens keep braille).
+        super::sixel::begin_frame(matches!(st.modal, view::Modal::None));
+        let mut items = Vec::new();
+        t.draw(|f| {
+            view::draw(f, &mut st);
+            items = super::sixel::take_items();
+        })
+        .expect("desenho");
+        let mut enc = super::sixel::Encoder::default();
+        let mut overlays = Vec::new();
+        for (i, item) in items.iter().enumerate() {
+            let rect = item.rect();
+            // The event loop never paints the bottom row (footer) either.
+            if rect.bottom() >= h || rect.width == 0 || rect.height == 0 {
+                continue;
+            }
+            let Some((bmp, w_px, h_px)) = sixel_to_bmp(enc.encode_single(item, SHOT_CELL)) else {
+                continue;
+            };
+            let file = format!("{name}-{i}.bmp");
+            std::fs::write(dir.join(&file), bmp).expect("bmp");
+            overlays.push((rect.x, rect.y, w_px, h_px, file));
+        }
+        let (html, size) = shot_html(t.backend().buffer(), w, h, &overlays);
         std::fs::write(dir.join(format!("{name}.html")), html).expect("html");
         std::fs::write(dir.join(format!("{name}.size")), size).expect("tamanho");
     }
 }
 
+/// Sensors tab for the screenshots: five minutes of smoothly varying temperatures, so the
+/// temperature graphs have a history to show (the snapshot fixture holds a single bucket).
+fn sensors_shot_state() -> State {
+    let wave = |i: u32, period: f64, phase: f64| {
+        (0.5 + 0.5 * (f64::from(i) / period * std::f64::consts::TAU + phase).sin()).clamp(0.0, 1.0)
+    };
+    let mut st = State::new(1000);
+    st.set_tab(view::Tab::Sensors);
+    for i in 0..300u32 {
+        let mut f = fast(i);
+        let tctl = 52.0 + 14.0 * wave(i, 97.0, 0.0);
+        if let Ok(c) = &mut f.cpu_sensors {
+            c.tctl = Ok(tctl);
+            c.ccds = Ok(vec![("CCD1".into(), tctl - 3.0)]);
+        }
+        if let Ok(gpus) = &mut f.gpus {
+            gpus[0].temp = Ok((44.0 + 14.0 * wave(i, 131.0, 1.0)).round() as u32);
+        }
+        st.push_fast(f);
+        if i % 5 == 0 {
+            let mut sl = slow();
+            if let Ok(list) = &mut sl.disk_temps {
+                let deg = |base: f64, amp: f64, period: f64, phase: f64| {
+                    Ok((base + amp * wave(i, period, phase)).round() as i16)
+                };
+                list[0].celsius = deg(36.0, 5.0, 157.0, 0.5);
+                list[2].celsius = deg(43.0, 8.0, 113.0, 2.0);
+                list[3].celsius = deg(38.0, 4.0, 199.0, 3.0);
+            }
+            st.push_slow(sl);
+        }
+    }
+    st
+}
+
+/// Cell size, in device pixels, that the screenshots encode the Sixel graphs at: about the
+/// HTML cell (8.203125 x 16.27 CSS px) at the 2x device scale factor of `scripts/screenshots.ps1`.
+const SHOT_CELL: crate::terminal::caps::CellPx = crate::terminal::caps::CellPx {
+    width: 16,
+    height: 32,
+};
+
+/// Decodes the Sixel image that `sixel::Encoder` writes (`DCS P1;1;0 q`, raster attributes,
+/// `#reg;2;r;g;b` palette, `!n` repeats, `$` and `-`) into a 24-bit BMP, the format the browser
+/// can show without an image crate. Pixels the image leaves unset keep the window background.
+/// Returns the file and its size in pixels.
+fn sixel_to_bmp(data: &[u8]) -> Option<(Vec<u8>, usize, usize)> {
+    let start = data.iter().position(|&b| b == b'q')? + 1;
+    let data = &data[start..];
+    let mut i = 0;
+    let num = |i: &mut usize| -> usize {
+        let mut v = 0usize;
+        while *i < data.len() && data[*i].is_ascii_digit() {
+            v = v * 10 + usize::from(data[*i] - b'0');
+            *i += 1;
+        }
+        v
+    };
+    if data.first() != Some(&b'"') {
+        return None;
+    }
+    i += 1;
+    let mut raster = [0usize; 4];
+    for (k, r) in raster.iter_mut().enumerate() {
+        *r = num(&mut i);
+        if k < 3 {
+            i += 1;
+        }
+    }
+    let (w, h) = (raster[2], raster[3]);
+    if w == 0 || h == 0 {
+        return None;
+    }
+    let mut px = vec![[0x0cu8, 0x0c, 0x0c]; w * h];
+    let mut palette = [[0u8; 3]; 256];
+    let (mut reg, mut x, mut y) = (0usize, 0usize, 0usize);
+    let pct = |v: usize| u8::try_from((v.min(100) * 255 + 50) / 100).unwrap_or(255);
+    while i < data.len() {
+        let c = data[i];
+        match c {
+            0x1b => break,
+            b'#' => {
+                i += 1;
+                let mut args = vec![num(&mut i)];
+                while i < data.len() && data[i] == b';' {
+                    i += 1;
+                    args.push(num(&mut i));
+                }
+                reg = args[0].min(255);
+                if args.len() == 5 {
+                    palette[reg] = [pct(args[2]), pct(args[3]), pct(args[4])];
+                }
+                continue;
+            }
+            b'$' => x = 0,
+            b'-' => {
+                x = 0;
+                y += 6;
+            }
+            b'!' | b'?'..=b'~' => {
+                let mut count = 1;
+                if c == b'!' {
+                    i += 1;
+                    count = num(&mut i);
+                }
+                let bits = data.get(i).copied().unwrap_or(b'?').wrapping_sub(63);
+                for dx in 0..count {
+                    for k in 0..6 {
+                        if bits & (1 << k) != 0 && x + dx < w && y + k < h {
+                            px[(y + k) * w + x + dx] = palette[reg];
+                        }
+                    }
+                }
+                x += count;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    let row = (w * 3).div_ceil(4) * 4;
+    let size = 54 + row * h;
+    let mut bmp = Vec::with_capacity(size);
+    let le32 = |v: usize| u32::try_from(v).unwrap_or(u32::MAX).to_le_bytes();
+    bmp.extend_from_slice(b"BM");
+    bmp.extend_from_slice(&le32(size));
+    bmp.extend_from_slice(&[0; 4]);
+    bmp.extend_from_slice(&le32(54));
+    bmp.extend_from_slice(&le32(40));
+    bmp.extend_from_slice(&le32(w));
+    bmp.extend_from_slice(&le32(h));
+    bmp.extend_from_slice(&[1, 0, 24, 0]);
+    bmp.extend_from_slice(&[0; 4]);
+    bmp.extend_from_slice(&le32(row * h));
+    bmp.extend_from_slice(&[0; 16]);
+    for yy in (0..h).rev() {
+        let line = bmp.len();
+        for p in &px[yy * w..(yy + 1) * w] {
+            bmp.extend_from_slice(&[p[2], p[1], p[0]]);
+        }
+        bmp.resize(line + row, 0);
+    }
+    Some((bmp, w, h))
+}
+
 /// HTML de uma tela: janela escura com barra de título e a grade de células na Cascadia Mono
-/// (avanço de 0.5859375 em: 8.203125 px a 14 px). Devolve também o tamanho da janela ("L,A").
-fn shot_html(buf: &ratatui::buffer::Buffer, w: u16, h: u16) -> (String, String) {
+/// (avanço de 0.5859375 em: 8.203125 px a 14 px), com as imagens Sixel (`overlays`: coluna,
+/// linha, largura e altura em pixels e arquivo) por cima das células que elas cobrem. Devolve
+/// também o tamanho da janela ("L,A").
+fn shot_html(
+    buf: &ratatui::buffer::Buffer,
+    w: u16,
+    h: u16,
+    overlays: &[(u16, u16, usize, usize, String)],
+) -> (String, String) {
     use ratatui::style::{Color, Modifier};
     const FONT_PX: f64 = 14.0;
     const LINE: f64 = 1.162_109_375;
     const PAD: f64 = 14.0;
     const BAR: f64 = 34.0;
-    const BG: &str = "#11121a";
+    // Background of the portable Windows Terminal (default scheme), the same one the Sixel
+    // images paint (`sixel::active_bg_rgb` without a theme background).
+    const BG: &str = "#0c0c0c";
     let th = super::theme::th();
     let hex = |c: Color, fallback: Color| -> String {
         let c = if c == Color::Reset { fallback } else { c };
@@ -3533,7 +3713,7 @@ fn shot_html(buf: &ratatui::buffer::Buffer, w: u16, h: u16) -> (String, String) 
             cover = ratatui::text::Span::raw(c.symbol())
                 .width()
                 .saturating_sub(1);
-            let (mut fg, mut bg) = (hex(c.fg, th.text), hex(c.bg, Color::Rgb(0x11, 0x12, 0x1a)));
+            let (mut fg, mut bg) = (hex(c.fg, th.text), hex(c.bg, Color::Rgb(0x0c, 0x0c, 0x0c)));
             if c.modifier.contains(Modifier::REVERSED) {
                 std::mem::swap(&mut fg, &mut bg);
             }
@@ -3565,8 +3745,21 @@ fn shot_html(buf: &ratatui::buffer::Buffer, w: u16, h: u16) -> (String, String) 
         }
         body.push('\n');
     }
-    let width = (f64::from(w) * FONT_PX * 0.585_937_5 + 2.0 * PAD).ceil();
-    let height = (f64::from(h) * FONT_PX * LINE + 2.0 * PAD + BAR).ceil();
+    let cell_w = FONT_PX * 0.585_937_5;
+    let cell_h = FONT_PX * LINE;
+    let mut images = String::new();
+    for (x, y, w_px, h_px, file) in overlays {
+        let left = PAD + f64::from(*x) * cell_w;
+        let top = BAR + PAD + f64::from(*y) * cell_h;
+        let iw = *w_px as f64 * cell_w / f64::from(SHOT_CELL.width);
+        let ih = *h_px as f64 * cell_h / f64::from(SHOT_CELL.height);
+        images.push_str(&format!(
+            "<img src=\"{file}\" style=\"position:absolute;left:{left:.3}px;top:{top:.3}px;\
+             width:{iw:.3}px;height:{ih:.3}px\">"
+        ));
+    }
+    let width = (f64::from(w) * cell_w + 2.0 * PAD).ceil();
+    let height = (f64::from(h) * cell_h + 2.0 * PAD + BAR).ceil();
     let html = format!(
         r#"<!doctype html><html><head><meta charset="utf-8"><style>
 html,body{{margin:0;background:{BG};overflow:hidden}}
@@ -3577,7 +3770,7 @@ pre{{margin:0;padding:{PAD}px;font:{FONT_PX}px/{LINE} "Cascadia Mono",monospace;
 font-variant-ligatures:none}}
 </style></head><body><div class="bar"><span class="d" style="background:#ff5f57"></span>
 <span class="d" style="background:#febc2e"></span><span class="d" style="background:#28c840"></span>
-<span style="margin-left:10px">wintop v{}</span></div><pre>{body}</pre></body></html>"#,
+<span style="margin-left:10px">wintop v{}</span></div><pre>{body}</pre>{images}</body></html>"#,
         env!("CARGO_PKG_VERSION")
     );
     (html, format!("{width},{height}"))
