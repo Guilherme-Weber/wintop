@@ -8,6 +8,14 @@ All notable changes to this project. The format is based on
 
 ## [Unreleased]
 
+### Changed
+
+- **Installer built with Inno Setup 7.1.1 as a native 64-bit setup:** `wintop-<version>-setup.exe`
+  is now an x64 executable (`SetupArchitecture=x64`, high-entropy ASLR) compiled by the 64-bit
+  Inno Setup 7 edition, pinned in `scripts/ensure-inno.ps1` (SHA-256 and the `Pyrsys B.V.`
+  Authenticode signer checked before it runs). `scripts/package.ps1` refuses an older ISCC, and
+  `scripts/check-deps.ps1` tracks the Inno Setup 7 line. What the setup installs is unchanged.
+
 ## [1.9.1] - 2026-12-13
 
 1.8.0 and 1.9.0 were not published (the tags exist, without releases): this version includes

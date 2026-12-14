@@ -122,8 +122,8 @@ $pawnModRel = Get-LatestStableRelease 'namazso/PawnIO.Modules'
 Add-Check 'PawnIO.Modules' $pawnModPinned ($pawnModRel ? (Normalize-Version $pawnModRel.tagName) : $null) ($pawnModRel ? [datetime]$pawnModRel.publishedAt : $null) 'keep LGPL source/ in sync'
 
 $innoPinned = Read-Pin 'scripts/ensure-inno.ps1' '\$version\s*=\s*''([^'']+)'''
-$inno6Rel = Get-LatestStableRelease 'jrsoftware/issrc' '^is-6_'
-Add-Check 'Inno Setup 6' $innoPinned ($inno6Rel ? (Normalize-Version $inno6Rel.tagName) : $null) ($inno6Rel ? [datetime]$inno6Rel.publishedAt : $null) 'verify SHA-256 + CN=Pyrsys B.V.'
+$innoRel = Get-LatestStableRelease 'jrsoftware/issrc' '^is-7_'
+Add-Check 'Inno Setup 7' $innoPinned ($innoRel ? (Normalize-Version $innoRel.tagName) : $null) ($innoRel ? [datetime]$innoRel.publishedAt : $null) 'verify SHA-256 + CN=Pyrsys B.V.'
 
 $llvmCovPinned = Read-Pin '.github/workflows/ci.yml' "CARGO_LLVM_COV_VERSION:\s*'([^']+)'"
 $llvmCovRel = Get-LatestStableRelease 'taiki-e/cargo-llvm-cov'

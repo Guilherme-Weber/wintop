@@ -15,7 +15,7 @@
     exe gives the same zip). -RequireNotes (a release) fails if either CHANGELOG lacks the
     version's section.
     Next to the zip, wintop-<version>-windows-x64.zip.sha256 (sha256sum format).
-    Then the installer wintop-<version>-setup.exe (Inno Setup 6, installer\wintop.iss) with its
+    Then the installer wintop-<version>-setup.exe (Inno Setup 7, installer\wintop.iss) with its
     .sha256; -NoSetup skips it (without Inno Setup installed, the script fails).
     dist\notes.md: the version's section of CHANGELOG.md, with a link to CHANGELOG.pt-BR.md.
 
@@ -259,12 +259,22 @@ $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
 # Installer (Inno Setup): extracts the package to a temporary folder and runs `--install`.
 $setup = Join-Path $dist "wintop-$version-setup.exe"
 if (-not $NoSetup) {
-    $iscc = @(
-        (Get-Command ISCC.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source),
-        (Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'),
-        (Join-Path $env:LOCALAPPDATA 'Programs\Inno Setup 6\ISCC.exe')
-    ) | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
-    if (-not $iscc) { throw 'Inno Setup 6 not found (winget install JRSoftware.InnoSetup), or use -NoSetup' }
+    # installer\wintop.iss uses SetupArchitecture, which only Inno Setup 7 compiles. Runner images
+    # can put an Inno Setup 6 ISCC on PATH (a Chocolatey shim), so the Inno Setup 7 folders come
+    # first and every candidate must report a 7.x engine through `--version` (new in 7).
+    $candidates = @(
+        (Join-Path $env:ProgramFiles 'Inno Setup 7\ISCC.exe'),
+        (Join-Path $env:LOCALAPPDATA 'Programs\Inno Setup 7\ISCC.exe'),
+        (Get-Command ISCC.exe -All -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source)
+    ) | Where-Object { $_ -and (Test-Path $_) } | Select-Object -Unique
+    $iscc = $null
+    foreach ($c in $candidates) {
+        $isccVersion = "$(& $c --version 2>$null | Select-Object -First 1)".Trim()
+        if ($isccVersion -match '^7\.\d+\.\d+') { $iscc = $c; break }
+        Write-Host "skipping $c (--version: '$isccVersion')"
+    }
+    if (-not $iscc) { throw 'Inno Setup 7 not found (pwsh -File scripts/ensure-inno.ps1), or use -NoSetup' }
+    Write-Host "ISCC: $iscc ($isccVersion)"
     if (Test-Path $setup) { Remove-Item $setup -Force }
     & $iscc /Q "/DAppVersion=$version" "/DPayload=$stage" installer\wintop.iss
     if ($LASTEXITCODE -ne 0) { throw 'ISCC failed' }

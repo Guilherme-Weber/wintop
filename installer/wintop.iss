@@ -1,11 +1,11 @@
-; Instalador do wintop (Inno Setup 6). Gerado por scripts\package.ps1 a partir da pasta do pacote:
+; wintop installer (Inno Setup 7, 64-bit setup). Built by scripts\package.ps1 from the package folder:
 ;   ISCC /DAppVersion=1.4.6 /DPayload=<dist\wintop-1.4.6-windows-x64> installer\wintop.iss
 ;
-; O assistente não copia nada para Program Files por conta própria: extrai o exe, os módulos e o
-; terminal portátil numa pasta temporária e roda `wintop.exe --install`, o mesmo caminho endurecido
-; de sempre (pasta com dono Administradores e ACL protegida, tarefa agendada sem UAC, atalho no Menu
-; Iniciar e a entrada em "Aplicativos instalados", cuja desinstalação é o `--uninstall`).
-; Também instala o PawnIO (download do release oficial, SHA-256 conferido) e oferece o RTSS.
+; The wizard copies nothing into Program Files on its own: it extracts the exe, the modules and the
+; portable terminal to a temporary folder and runs `wintop.exe --install`, the same hardened path as
+; always (folder owned by Administrators with a protected ACL, no-UAC scheduled task, Start menu
+; shortcut and the "Installed apps" entry, whose uninstall is `--uninstall`).
+; It also installs PawnIO (official release download, SHA-256 checked) and offers RTSS.
 
 #ifndef AppVersion
   #error Defina AppVersion (/DAppVersion=x.y.z)
@@ -14,7 +14,7 @@
   #error Defina Payload (/DPayload=<pasta do pacote>)
 #endif
 
-; PawnIO fixado numa versão: o hash é conferido antes de executar o instalador dele.
+; PawnIO pinned to one version: the hash is checked before its installer runs.
 #define PawnIOVersion "2.2.0"
 #define PawnIOUrl "https://github.com/namazso/PawnIO.Setup/releases/download/" + PawnIOVersion + "/PawnIO_setup.exe"
 #define PawnIOSha256 "1f519a22e47187f70a1379a48ca604981c4fcf694f4e65b734aaa74a9fba3032"
@@ -30,12 +30,14 @@ AppPublisherURL=https://github.com/Guilherme-Weber/wintop
 AppSupportURL=https://github.com/Guilherme-Weber/wintop/issues
 VersionInfoVersion={#AppVersion}
 VersionInfoDescription=wintop setup
-; A pasta é a fixa do wintop (C:\Program Files\wintop), criada pelo --install.
+; The folder is wintop's fixed one (C:\Program Files\wintop), created by --install.
 CreateAppDir=no
 DisableProgramGroupPage=yes
-; A desinstalação é a do próprio wintop (entrada gravada pelo --install).
+; Uninstall is wintop's own (entry written by --install).
 Uninstallable=no
 PrivilegesRequired=admin
+; Native x64 setup (Inno Setup 7): wintop is x64 only. It also makes the next two lines the default.
+SetupArchitecture=x64
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0
@@ -81,8 +83,8 @@ Source: "{#Payload}\terminal\*"; DestDir: "{tmp}\wintop\terminal"; Flags: ignore
 
 [Run]
 Filename: "{#RtssUrl}"; Flags: shellexec nowait runasoriginaluser; Tasks: rtss
-; Pela tarefa agendada, como o atalho do Menu Iniciar: a caixa da tela final roda como o usuário
-; original (sem elevação) e o exe direto falharia com o erro 740 (requireAdministrator).
+; Through the scheduled task, like the Start menu shortcut: the final page's checkbox runs as the
+; original user (not elevated), and the exe itself would fail with error 740 (requireAdministrator).
 Filename: "{sys}\schtasks.exe"; Parameters: "/run /tn ""wintop"""; Description: "{cm:RunWintop}"; Flags: postinstall nowait skipifsilent runhidden; Check: WintopInstalled
 
 [Code]
@@ -110,7 +112,7 @@ begin
   DownloadPage := CreateDownloadPage(SetupMessage(msgWizardPreparing), SetupMessage(msgPreparingDesc), nil);
 end;
 
-{ O PawnIO é baixado antes da instalação (com o hash conferido); falha aqui volta ao assistente. }
+{ PawnIO is downloaded before installing (hash checked); a failure here returns to the wizard. }
 function NextButtonClick(CurPageID: Integer): Boolean;
 begin
   Result := True;
@@ -124,7 +126,7 @@ begin
         DownloadPage.Download;
       except
         if DownloadPage.AbortedByUser then
-          Log('PawnIO: download cancelado')
+          Log('PawnIO: download canceled')
         else
           SuppressibleMsgBox(AddPeriod(GetExceptionMessage), mbCriticalError, MB_OK, IDOK);
         Result := False;
@@ -135,7 +137,7 @@ begin
   end;
 end;
 
-{ Saída do --install (stdout e stderr), para mostrar a causa se falhar. }
+{ Output of --install (stdout and stderr), to show the cause if it fails. }
 function ReadLog(const Path: String): String;
 var
   Lines: TArrayOfString;
@@ -183,7 +185,7 @@ procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep = ssPostInstall then
   begin
-    { PawnIO antes: o wintop aberto no fim já encontra o driver. }
+    { PawnIO first: the wintop opened at the end already finds the driver. }
     if WizardIsTaskSelected('pawnio') then
       RunPawnIO;
     RunInstall;
