@@ -15,7 +15,7 @@
     exe gives the same zip). -RequireNotes (a release) fails if either CHANGELOG lacks the
     version's section.
     Next to the zip, wintop-<version>-windows-x64.zip.sha256 (sha256sum format).
-    Then the installer wintop-<version>-setup.exe (Inno Setup 6, installer\wintop.iss) with its
+    Then the installer wintop-<version>-setup.exe (Inno Setup 7, installer\wintop.iss) with its
     .sha256; -NoSetup skips it (without Inno Setup installed, the script fails).
     dist\notes.md: the version's section of CHANGELOG.md, with a link to CHANGELOG.pt-BR.md.
 
@@ -261,10 +261,13 @@ $setup = Join-Path $dist "wintop-$version-setup.exe"
 if (-not $NoSetup) {
     $iscc = @(
         (Get-Command ISCC.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source),
-        (Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'),
-        (Join-Path $env:LOCALAPPDATA 'Programs\Inno Setup 6\ISCC.exe')
+        (Join-Path $env:ProgramFiles 'Inno Setup 7\ISCC.exe'),
+        (Join-Path $env:LOCALAPPDATA 'Programs\Inno Setup 7\ISCC.exe')
     ) | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
-    if (-not $iscc) { throw 'Inno Setup 6 not found (winget install JRSoftware.InnoSetup), or use -NoSetup' }
+    if (-not $iscc) { throw 'Inno Setup 7 not found (pwsh -File scripts/ensure-inno.ps1), or use -NoSetup' }
+    # installer\wintop.iss uses SetupArchitecture (Inno Setup 7): an ISCC 6 found first on PATH fails.
+    $isccVersion = "$(& $iscc --version 2>$null | Select-Object -First 1)".Trim()
+    if (-not $isccVersion.StartsWith('7.')) { throw "$iscc is not Inno Setup 7 (--version: '$isccVersion')" }
     if (Test-Path $setup) { Remove-Item $setup -Force }
     & $iscc /Q "/DAppVersion=$version" "/DPayload=$stage" installer\wintop.iss
     if ($LASTEXITCODE -ne 0) { throw 'ISCC failed' }
