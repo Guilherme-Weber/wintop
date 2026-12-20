@@ -4,3 +4,8 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    # Same 7-day window as the crates (.cargo/config.toml) and scripts/check-deps.ps1: a new
+    # release is proposed only after it has been public for a week. Security updates are not
+    # delayed (Dependabot does not apply cooldown to them).
+    cooldown:
+      default-days: 7
