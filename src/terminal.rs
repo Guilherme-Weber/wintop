@@ -272,12 +272,16 @@ fn json_escape(s: &str) -> String {
     out
 }
 
-/// Generates the hardened `terminal\settings\settings.json` for `wintop_exe`.
+/// Generates the hardened `terminal\settings\settings.json`.
 ///
-/// The scheduled task still passes `wintop_exe` explicitly on the command line so launch never
-/// relies on `defaultProfile`, while this file locks down every UI and keybinding surface.
-pub fn settings_json(wintop_exe: &Path) -> String {
-    let cmd = json_escape(&format!("\"{}\"", wintop_exe.to_string_lossy()));
+/// Every wintop launch (the scheduled task, the conhost relaunch) passes `wintop.exe` explicitly
+/// on the command line, so `defaultProfile` only runs when the terminal is started bare: an old
+/// taskbar pin of `WindowsTerminal.exe`, or a double-click on it. That terminal is not elevated
+/// and cannot start the `requireAdministrator` exe (0x800702E4), so `profile_cmd` is a launcher
+/// that elevates it instead (`install::bare_terminal_command`). This file also locks down every
+/// UI and keybinding surface.
+pub fn settings_json(profile_cmd: &str) -> String {
+    let cmd = json_escape(profile_cmd);
     let sources = DISABLED_PROFILE_SOURCES
         .iter()
         .map(|s| format!("    \"{s}\""))
@@ -810,11 +814,12 @@ mod tests {
 
     #[test]
     fn settings_json_escapes_path_and_disables_all_escape_vectors() {
-        let exe = Path::new(r#"C:\Program Files\wintop\wintop.exe"#);
-        let json = settings_json(exe);
+        let json = settings_json(r#""C:\Windows\System32\schtasks.exe" /run /tn "wintop""#);
 
-        // Path escaped properly for JSON.
-        assert!(json.contains(r#"\"C:\\Program Files\\wintop\\wintop.exe\""#));
+        // Command escaped properly for JSON.
+        assert!(json.contains(
+            r#""commandline": "\"C:\\Windows\\System32\\schtasks.exe\" /run /tn \"wintop\"""#
+        ));
         // Tab bar, URL detection, context menu, animations, and close confirmation off.
         for required in [
             r#""showTabsInTitlebar": false"#,

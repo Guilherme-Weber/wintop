@@ -180,6 +180,18 @@ pub fn install() -> Result<(), String> {
 /// following links or redirections of the user's folder. Also called by an in-app update, so an
 /// existing shortcut picks up changes such as the taskbar identity without the setup.
 pub(crate) fn write_start_shortcut(dir: &Path, exe: &Path) -> Result<PathBuf, String> {
+    let bytes = shortcut_bytes(dir, exe)?;
+    let (base, name) = programs()?;
+    let menu = crate::userfile::UserDir::open(&base, &name, false)?
+        .ok_or("Start menu folder not found")?;
+    menu.write_bytes(LNK, &bytes)?;
+    // Best effort: the Start menu shortcut is what matters for the install itself.
+    let _ = repair_pins_with(dir, || Ok(bytes));
+    Ok(menu.file(LNK))
+}
+
+/// The Start menu shortcut's bytes, built in the protected install folder.
+fn shortcut_bytes(dir: &Path, exe: &Path) -> Result<Vec<u8>, String> {
     let tmp = dir.join("wintop.lnk.tmp");
     if tmp.exists() || is_link(&tmp) {
         std::fs::remove_file(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
@@ -190,22 +202,105 @@ pub(crate) fn write_start_shortcut(dir: &Path, exe: &Path) -> Result<PathBuf, St
     }
     let bytes = std::fs::read(&tmp).map_err(|e| format!("{}: {e}", tmp.display()));
     let _ = std::fs::remove_file(&tmp);
-    let (base, name) = programs()?;
-    let menu = crate::userfile::UserDir::open(&base, &name, false)?
-        .ok_or("Start menu folder not found")?;
-    menu.write_bytes(LNK, &bytes?)?;
-    Ok(menu.file(LNK))
+    bytes
+}
+
+/// Rewrites taskbar pins that start wintop's own files directly as the Start menu shortcut (the
+/// no-UAC task, wintop's taskbar identity). A pin of the bare portable `WindowsTerminal.exe`
+/// starts an unelevated terminal, which cannot launch wintop (0x800702E4), and shows as a second
+/// button next to the running window. Installed copy only; returns how many pins were repaired.
+pub fn repair_taskbar_pins() -> Result<usize, String> {
+    if mode() != Mode::Installed {
+        return Ok(0);
+    }
+    let dir = install_dir()?;
+    let exe = dir.join("wintop.exe");
+    repair_pins_with(&dir, || shortcut_bytes(&dir, &exe))
+}
+
+fn repair_pins_with(
+    dir: &Path,
+    shortcut: impl FnOnce() -> Result<Vec<u8>, String>,
+) -> Result<usize, String> {
+    let ours = [
+        canon(
+            &dir.join(crate::terminal::TERMINAL_DIR)
+                .join(crate::terminal::TERMINAL_EXE),
+        ),
+        canon(&dir.join("wintop.exe")),
+    ];
+    let quick = known_folder(&windows::Win32::UI::Shell::FOLDERID_QuickLaunch)?;
+    let (Some(parent), Some(name)) = (quick.parent(), quick.file_name()) else {
+        return Ok(0);
+    };
+    let Some(quick_dir) = crate::userfile::UserDir::open(parent, &name.to_string_lossy(), false)?
+    else {
+        return Ok(0);
+    };
+    let Some(pinned) = quick_dir.sub("User Pinned", false)? else {
+        return Ok(0);
+    };
+    let Some(bar) = pinned.sub("TaskBar", false)? else {
+        return Ok(0);
+    };
+    let Ok(entries) = std::fs::read_dir(quick.join("User Pinned").join("TaskBar")) else {
+        return Ok(0);
+    };
+    let stale: Vec<String> = entries
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|n| n.to_lowercase().ends_with(".lnk"))
+        .filter(|n| {
+            bar.read_bytes(n, 64 * 1024)
+                .ok()
+                .flatten()
+                .and_then(|b| task::shortcut_target(&b))
+                .is_some_and(|t| ours.contains(&canon(Path::new(&t))))
+        })
+        .collect();
+    if stale.is_empty() {
+        return Ok(0);
+    }
+    let bytes = shortcut()?;
+    for n in &stale {
+        bar.write_bytes(n, &bytes)?;
+        task::notify_updated(&bar.file(n));
+    }
+    Ok(stale.len())
 }
 
 /// Command the taskbar stores when the running wintop window is pinned: the no-UAC `wintop` task
 /// for the installed copy, the exe itself (UAC prompt) for a portable one.
 pub fn relaunch_command() -> Option<String> {
     if mode() == Mode::Installed {
-        let schtasks = crate::win::system_dir()?.join("schtasks.exe");
-        Some(format!("\"{}\" /run /tn \"{TASK}\"", schtasks.display()))
+        Some(task_command(&crate::win::system_dir()?))
     } else {
         let exe = std::env::current_exe().ok()?;
         Some(format!("\"{}\"", exe.display()))
+    }
+}
+
+/// `schtasks /run` of the `wintop` task: starts the installed copy elevated without UAC.
+fn task_command(system: &Path) -> String {
+    format!(
+        "\"{}\" /run /tn \"{TASK}\"",
+        system.join("schtasks.exe").display()
+    )
+}
+
+/// Default-profile command of the portable terminal, run only when the terminal is started bare
+/// and unelevated (`terminal::settings_json`): the task for the installed copy, a UAC prompt
+/// (`start` goes through ShellExecute) for a portable one.
+pub(crate) fn bare_terminal_command(exe: &Path, installed: bool) -> String {
+    let quoted = format!("\"{}\"", exe.display());
+    match crate::win::system_dir() {
+        Some(sys) if installed => task_command(&sys),
+        Some(sys) => format!(
+            "\"{}\" /c start \"\" {quoted}",
+            sys.join("cmd.exe").display()
+        ),
+        None => quoted,
     }
 }
 
@@ -236,6 +331,43 @@ mod tests {
         let id = super::task::shortcut_app_id(&lnk);
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(id.as_deref(), Some(crate::terminal::APP_USER_MODEL_ID));
+    }
+
+    /// A pin is recognized by its target, read from the bytes (the shell never opens the path):
+    /// the task shortcut targets schtasks; anything that is not a shortcut has no target.
+    #[test]
+    fn shortcut_target_is_read_from_the_bytes() {
+        let dir = std::env::temp_dir().join(format!("wintop-pin-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("folder");
+        let lnk = dir.join("pin.lnk");
+        let exe = std::env::current_exe().expect("exe");
+        create_shortcut(&lnk, &exe).expect("shortcut");
+        let bytes = std::fs::read(&lnk).expect("bytes");
+        let _ = std::fs::remove_dir_all(&dir);
+        let schtasks = crate::win::system_dir()
+            .expect("System32")
+            .join("schtasks.exe");
+        let target = super::task::shortcut_target(&bytes).expect("target");
+        assert_eq!(canon(Path::new(&target)), canon(&schtasks));
+        assert_eq!(super::task::shortcut_target(b"not a shortcut"), None);
+        assert_eq!(super::task::shortcut_target(&bytes[..40]), None);
+    }
+
+    /// The bare terminal's profile never runs the elevated exe directly: the task when
+    /// installed, a ShellExecute (UAC) when portable.
+    #[test]
+    fn bare_terminal_command_elevates() {
+        let exe = Path::new(r"C:\Program Files\wintop\wintop.exe");
+        let installed = bare_terminal_command(exe, true);
+        assert!(
+            installed.ends_with(r#"schtasks.exe" /run /tn "wintop""#),
+            "{installed}"
+        );
+        let portable = bare_terminal_command(exe, false);
+        assert!(
+            portable.ends_with(r#"cmd.exe" /c start "" "C:\Program Files\wintop\wintop.exe""#),
+            "{portable}"
+        );
     }
 
     /// Outro processo rodando o exe da pasta (uma cópia do ping.exe como wintop.exe) aparece

@@ -215,6 +215,37 @@ pub(super) fn create_shortcut(lnk: &Path, exe: &Path) -> Result<(), String> {
     r.map_err(|e| format!("shortcut {}: {e}", lnk.display()))
 }
 
+/// Tells the shell (the taskbar) that the file at `path` changed.
+pub(super) fn notify_updated(path: &Path) {
+    use windows::Win32::UI::Shell::{SHCNE_UPDATEITEM, SHCNF_PATHW, SHChangeNotify};
+    let p = wide(&path.to_string_lossy());
+    // SAFETY: `p` is a NUL-terminated UTF-16 path alive across the call.
+    unsafe { SHChangeNotify(SHCNE_UPDATEITEM, SHCNF_PATHW, Some(p.as_ptr().cast()), None) };
+}
+
+/// Target path of a shortcut given as bytes (read through `userfile`, so the shell never opens
+/// a path the user controls). `None` when the bytes are not a shortcut.
+pub(super) fn shortcut_target(bytes: &[u8]) -> Option<String> {
+    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, IPersistStream};
+    use windows::Win32::UI::Shell::{IShellLinkW, SHCreateMemStream, SLGP_RAWPATH, ShellLink};
+    use windows::core::Interface;
+
+    let _com = ComGuard::init().ok()?;
+    let mut buf = [0u16; 1024];
+    // SAFETY: COM initialized; the stream owns a copy of `bytes`; `buf` outlives `GetPath`, which
+    // writes at most `buf.len()` characters including the terminator.
+    unsafe {
+        let stream = SHCreateMemStream(Some(bytes))?;
+        let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
+        let persist: IPersistStream = link.cast().ok()?;
+        persist.Load(&stream).ok()?;
+        link.GetPath(&mut buf, std::ptr::null_mut(), SLGP_RAWPATH.0 as u32)
+            .ok()?;
+    }
+    let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    (len > 0).then(|| String::from_utf16_lossy(&buf[..len]))
+}
+
 /// AppUserModelID stored in a shortcut file (tests).
 #[cfg(test)]
 pub(super) fn shortcut_app_id(lnk: &Path) -> Option<String> {
