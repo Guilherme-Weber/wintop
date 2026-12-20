@@ -8,6 +8,11 @@ All notable changes to this project. The format is based on
 
 ## [Unreleased]
 
+## [1.10.0] - 2026-12-20
+
+Updating inside wintop from 1.9.x carries everything; the setup is only needed by new installs and
+by updates from 1.7.x or older.
+
 ### Added
 
 - **Hardware box over the Processes and GPU tables:** the **Processes** tab shows the Overview
