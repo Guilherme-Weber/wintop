@@ -2188,7 +2188,7 @@ fn pt_br_sem_texto_esquecido() {
                     recv: Ok(250_000.0),
                     errors: Ok((0, 0)),
                     wifi: Some(WifiInfo {
-                        ssid: "Weber".into(),
+                        ssid: "HomeNet".into(),
                         standard: "Wi-Fi 6",
                         band: Some("5 GHz"),
                         channel: Some(149),
