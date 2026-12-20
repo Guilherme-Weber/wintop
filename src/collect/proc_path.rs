@@ -347,11 +347,11 @@ mod tests {
         );
         assert_eq!(
             dos_path(
-                r"\Device\Mup\;LanmanRedirector\;Z:00000000000defb4\100.0.0.130\sun-share\tool.exe",
+                r"\Device\Mup\;LanmanRedirector\;Z:00000000000defb4\192.0.2.10\public\tool.exe",
                 &d
             )
             .as_deref(),
-            Some(r"\\100.0.0.130\sun-share\tool.exe")
+            Some(r"\\192.0.2.10\public\tool.exe")
         );
         assert_eq!(
             dos_path(r"\??\C:\Tools\x.exe", &d).as_deref(),
