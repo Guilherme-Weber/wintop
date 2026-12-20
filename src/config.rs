@@ -188,6 +188,11 @@ pub struct Config {
     pub gpu_temp_alert_c: u32,
     /// FPS drop percentage threshold below rolling average for the Events tab (`0` = disabled, else `10..=90`).
     pub fps_drop_alert_pct: u32,
+    /// Reopen on the monitor and at the position of the last session (portable Windows Terminal).
+    pub remember_window: bool,
+    /// Last restored-window rectangle (left, top, right, bottom; workspace coordinates), saved by
+    /// wintop while it runs.
+    pub window_rect: Option<[i32; 4]>,
 }
 
 /// Faixa aceita do limite de alerta do frametime (ms).
@@ -228,6 +233,8 @@ impl Default for Config {
             cpu_temp_alert_c: DEFAULT_CPU_TEMP_ALERT_C,
             gpu_temp_alert_c: DEFAULT_GPU_TEMP_ALERT_C,
             fps_drop_alert_pct: DEFAULT_FPS_DROP_ALERT_PCT,
+            remember_window: true,
+            window_rect: None,
         }
     }
 }
@@ -274,6 +281,10 @@ fn template(c: &Config) -> String {
          # Maximize the wintop terminal window on start (portable Windows Terminal or classic\n\
          # console fallback). An unrelated installed Windows Terminal window is not touched.\n\
          start_maximized = {}\n\
+         \n\
+         # Reopen on the monitor and at the position wintop had when it closed (with\n\
+         # start_maximized, maximized on that monitor). wintop keeps window_rect up to date.\n\
+         remember_window = {}\n\
          \n\
          # Graph and bar symbols: \"auto\" (sixel when supported, else braille), \"sixel\",\n\
          # \"braille\" (like btop), or \"block\" (eighth-blocks).\n\
@@ -326,6 +337,7 @@ fn template(c: &Config) -> String {
         if c.net_bytes { "bytes" } else { "bits" },
         c.mouse,
         c.start_maximized,
+        c.remember_window,
         c.graph_symbols.name(),
         c.color_usage_pct,
         c.language.code(),
@@ -630,6 +642,18 @@ fn from_doc(doc: &DocumentMut, warn: &mut Vec<String>) -> Config {
             None => warn.push("config: start_maximized must be true or false".into()),
         }
     }
+    if let Some(v) = doc.get("remember_window") {
+        match v.as_bool() {
+            Some(b) => c.remember_window = b,
+            None => warn.push("config: remember_window must be true or false".into()),
+        }
+    }
+    if let Some(v) = doc.get("window_rect") {
+        match parse_window_rect(v) {
+            Some(r) => c.window_rect = Some(r),
+            None => warn.push("config: window_rect must be [left, top, right, bottom]".into()),
+        }
+    }
     if let Some(v) = doc.get("check_updates") {
         match v.as_bool() {
             Some(b) => c.check_updates = b,
@@ -747,6 +771,19 @@ fn from_doc(doc: &DocumentMut, warn: &mut Vec<String>) -> Config {
 
 /// Values editable from the UI (Options menu and +/-), written in place while keeping user
 /// comments, `[rtss]` and `[colors]` intact.
+/// `[left, top, right, bottom]` with a positive width and height.
+fn parse_window_rect(v: &Item) -> Option<[i32; 4]> {
+    let a = v.as_array()?;
+    if a.len() != 4 {
+        return None;
+    }
+    let mut r = [0i32; 4];
+    for (slot, x) in r.iter_mut().zip(a.iter()) {
+        *slot = i32::try_from(x.as_integer()?).ok()?;
+    }
+    (r[2] > r[0] && r[3] > r[1]).then_some(r)
+}
+
 fn update_doc(doc: &mut DocumentMut, c: &Config) {
     doc["interval_ms"] = value(c.interval_ms as i64);
     doc["theme"] = value(c.theme.as_str());
@@ -769,6 +806,10 @@ fn update_doc(doc: &mut DocumentMut, c: &Config) {
     doc["cpu_temp_alert_c"] = value(i64::from(c.cpu_temp_alert_c));
     doc["gpu_temp_alert_c"] = value(i64::from(c.gpu_temp_alert_c));
     doc["fps_drop_alert_pct"] = value(i64::from(c.fps_drop_alert_pct));
+    doc["remember_window"] = value(c.remember_window);
+    if let Some(r) = c.window_rect {
+        doc["window_rect"] = value(r.iter().map(|&n| i64::from(n)).collect::<Array>());
+    }
     // A lista do RTSS só entra se a tabela não existe (um `rtss` que não é tabela fica como
     // o usuário deixou: indexar nele derrubaria o programa).
     if doc.get("rtss").is_none() {
@@ -1050,6 +1091,20 @@ impl Drop for Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `window_rect` takes four integers with a positive size; anything else is refused.
+    #[test]
+    fn window_rect_parses_only_a_real_rectangle() {
+        let get = |t: &str| {
+            let doc: DocumentMut = t.parse().expect("toml");
+            parse_window_rect(&doc["r"])
+        };
+        assert_eq!(get("r = [-1920, 0, 0, 1040]"), Some([-1920, 0, 0, 1040]));
+        assert_eq!(get("r = [10, 10, 10, 500]"), None);
+        assert_eq!(get("r = [0, 0, 800]"), None);
+        assert_eq!(get("r = [0, 0, 800, 99999999999]"), None);
+        assert_eq!(get("r = \"0,0,800,600\""), None);
+    }
 
     /// Pasta de teste dentro da Roaming real, removida automaticamente no `Drop`.
     struct TestDir {

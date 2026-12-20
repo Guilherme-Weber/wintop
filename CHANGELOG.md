@@ -8,6 +8,14 @@ All notable changes to this project. The format is based on
 
 ## [Unreleased]
 
+### Added
+
+- **Remembered window position:** wintop reopens on the monitor and at the position its window
+  had when it closed, maximized on that monitor with `start_maximized` (the default). The
+  position is saved every 2 s while wintop runs, so closing the window with its X button keeps it
+  too; a monitor that is no longer connected falls back to the normal start. `remember_window =
+  false` in `config.toml` turns it off.
+
 ### Fixed
 
 - **Taskbar pin:** pinning the open wintop window pinned the bare portable Windows Terminal, which

@@ -27,6 +27,8 @@ O log de depuração (com `debug = true`) é gravado como `wintop-debug.log` na 
 | `net_unit` | texto | `"bits"` | `"bits"`, `"bytes"` | Unidade da rede (`bits` como no Gerenciador de Tarefas; `bytes` mostra B/s, KB/s, MB/s). |
 | `mouse` | booleano | `true` | `true`, `false` | Liga cliques nas abas, linhas e cabeçalhos de ordenação, e a rodinha. Segure `Shift` ao arrastar para selecionar texto. |
 | `start_maximized` | booleano | `true` | `true`, `false` | Maximiza a janela do Windows Terminal portátil próprio do `wintop` (ou fallback no `conhost`) na abertura (`ShowWindowAsync`). Não redimensiona outras janelas do Windows Terminal. |
+| `remember_window` | booleano | `true` | `true`, `false` | Reabre a janela do Windows Terminal portátil no monitor e na posição que ela tinha quando o `wintop` fechou (maximizada nesse monitor com `start_maximized`). Uma posição num monitor que não está mais conectado é ignorada. |
+| `window_rect` | lista | (nenhum) | `[esquerda, topo, direita, base]` | Último retângulo da janela restaurada, atualizado pelo `wintop` a cada 2 s enquanto ele roda (também quando a janela é fechada pelo X). |
 | `graph_symbols` | texto | `"auto"` | `"auto"`, `"braille"`, `"block"` | Símbolos dos gráficos. `auto` e `braille` desenham em braille (suportado nativamente pelo Windows Terminal portátil e pela Cascadia Mono); `block` usa blocos em oitavos para outros terminais. |
 | `language` | texto | `"en-US"` | `"en-US"`, `"pt-BR"` | Idioma da interface (`pt-BR` usa vírgula decimal). Mensagens de erro do sistema e dos drivers ficam como o Windows as dá. |
 | `check_updates` | booleano | `true` | `true`, `false` | Consulta as releases do GitHub uma vez na abertura e oferece a atualização, conferida por Ed25519, quando há versão nova. |
@@ -53,6 +55,7 @@ frametime_alert_ms = 33.3
 net_unit = "bits"
 mouse = true
 start_maximized = true
+remember_window = true
 graph_symbols = "auto"
 language = "pt-BR"
 check_updates = true

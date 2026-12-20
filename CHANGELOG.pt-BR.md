@@ -8,6 +8,14 @@ Todas as mudanças relevantes do projeto. Formato baseado em
 
 ## [Não lançado]
 
+### Adicionado
+
+- **Posição da janela lembrada:** o wintop reabre no monitor e na posição que a janela tinha ao
+  fechar, maximizado nesse monitor com `start_maximized` (o padrão). A posição é gravada a cada
+  2 s enquanto o wintop roda, então fechar a janela pelo X também a guarda; um monitor que não
+  está mais conectado volta à abertura normal. `remember_window = false` no `config.toml`
+  desliga.
+
 ### Corrigido
 
 - **Fixar na barra de tarefas:** fixar a janela aberta do wintop fixava o Windows Terminal

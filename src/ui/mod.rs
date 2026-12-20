@@ -89,6 +89,12 @@ pub fn run(
         );
         icon
     });
+    // The remembered monitor and position first, so `start_maximized` maximizes there.
+    if let (Some(host), Some(rect)) = (wt_host, cfg.config().window_rect)
+        && cfg.config().remember_window
+    {
+        host.place(rect);
+    }
     if cfg.config().start_maximized {
         if let Some(host) = wt_host {
             host.maximize();
@@ -171,7 +177,7 @@ pub fn run(
         &mut cfg,
         updates,
         auto_glyphs,
-        caps,
+        (caps, wt_host),
     );
     // Threads paradas (handles fechados, PawnIO e NVML liberados) antes de restaurar.
     drop(engine);
@@ -540,7 +546,11 @@ fn event_loop(
     cfg: &mut crate::config::Store,
     updates: Option<&UpdateCtx>,
     auto_glyphs: glyphs::Glyphs,
-    caps: crate::terminal::caps::TerminalCaps,
+    // The terminal's capabilities and, inside the portable Windows Terminal, its window.
+    (caps, wt_host): (
+        crate::terminal::caps::TerminalCaps,
+        Option<crate::terminal::HostWindow>,
+    ),
 ) -> std::io::Result<Outcome> {
     let no_color = theme::no_color();
     let mut st = view::State::new(engine.interval_ms());
@@ -557,6 +567,9 @@ fn event_loop(
     crate::i18n::set(cfg.config().language);
     // Config editado com o wintop aberto: a data do arquivo é conferida a cada 2 s.
     let mut cfg_checked = Instant::now();
+    // Window placement read every 2 s (one cheap user32 call) and saved when it moves, so closing
+    // the terminal window with its X button keeps the last position too.
+    let mut placement_checked = Instant::now();
     let (jobs_tx, jobs_rx) = std::sync::mpsc::channel::<BgJob>();
     let mut seen = Seen::default();
     let mut dirty = true;
@@ -657,6 +670,10 @@ fn event_loop(
         let (ing_dirty, _ing_graphs) = st.ingest(rt.engine, &mut seen);
         dirty |= ing_dirty;
         dirty |= tick_clock(&mut st, &mut last_second);
+        if placement_checked.elapsed() >= PLACEMENT_CHECK {
+            placement_checked = Instant::now();
+            remember_placement(wt_host, rt.cfg, &mut st);
+        }
         // Expira a mensagem curta mesmo com a tela pausada (mantém `view::draw` puro).
         if st.expire_toast(Instant::now()) {
             dirty = true;
@@ -880,6 +897,27 @@ fn poll_apply(
 
 /// Relógio da barra de abas: o tick da coleta já redesenha a cada segundo; só com um intervalo
 /// maior o relógio pede redesenho próprio.
+const PLACEMENT_CHECK: Duration = Duration::from_secs(2);
+
+/// Saves the portable terminal window's placement when `remember_window` is on and it moved.
+fn remember_placement(
+    host: Option<crate::terminal::HostWindow>,
+    cfg: &mut crate::config::Store,
+    st: &mut view::State,
+) {
+    let Some(rect) = host.and_then(|h| h.placement()) else {
+        return;
+    };
+    if !cfg.config().remember_window || cfg.config().window_rect == Some(rect) {
+        return;
+    }
+    let mut c = cfg.config().clone();
+    c.window_rect = Some(rect);
+    if let Some(ev) = cfg.save(&c) {
+        handle_store_event(ev, cfg, st);
+    }
+}
+
 fn tick_clock(st: &mut view::State, last_second: &mut (u16, u16, u16)) -> bool {
     let now = clock();
     if now == *last_second {

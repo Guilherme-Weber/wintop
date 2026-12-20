@@ -17,16 +17,24 @@ pub mod vt;
 use std::path::{Path, PathBuf};
 
 use windows::Wdk::System::Threading::{NtQueryInformationProcess, ProcessBasicInformation};
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, PROPERTYKEY, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, PROPERTYKEY, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, MONITOR_DEFAULTTONULL, MONITOR_DEFAULTTOPRIMARY, MONITORINFO,
+    MonitorFromPoint, MonitorFromRect,
+};
 use windows::Win32::System::Com::StructuredStorage::{PROPVARIANT, PropVariantClear};
 use windows::Win32::System::Threading::GetCurrentProcess;
 use windows::Win32::System::Variant::VT_LPWSTR;
+use windows::Win32::UI::HiDpi::{
+    DPI_AWARENESS_CONTEXT, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext,
+};
 use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow};
 use windows::Win32::UI::Shell::{ExtractIconExW, SHStrDupW};
 use windows::Win32::UI::WindowsAndMessaging::{
-    DeleteMenu, DestroyIcon, EnumWindows, GetClassNameW, GetSystemMenu, GetWindowThreadProcessId,
-    HICON, ICON_BIG, ICON_SMALL, IsIconic, IsWindowVisible, MF_BYCOMMAND, SW_MAXIMIZE, SW_RESTORE,
-    SendMessageW, SetForegroundWindow, ShowWindowAsync, WM_SETICON,
+    DeleteMenu, DestroyIcon, EnumWindows, GetClassNameW, GetSystemMenu, GetWindowPlacement,
+    GetWindowThreadProcessId, HICON, ICON_BIG, ICON_SMALL, IsIconic, IsWindowVisible, MF_BYCOMMAND,
+    SW_MAXIMIZE, SW_RESTORE, SW_SHOWMINIMIZED, SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW,
+    SetForegroundWindow, SetWindowPos, ShowWindowAsync, WINDOWPLACEMENT, WM_SETICON,
 };
 use windows::core::{BOOL, GUID, PCWSTR};
 
@@ -67,6 +75,49 @@ pub const PKEY_APP_USER_MODEL_ID: PROPERTYKEY = app_user_model_key(5);
 const PKEY_RELAUNCH_COMMAND: PROPERTYKEY = app_user_model_key(2);
 const PKEY_RELAUNCH_ICON: PROPERTYKEY = app_user_model_key(3);
 const PKEY_RELAUNCH_NAME: PROPERTYKEY = app_user_model_key(4);
+
+/// Per-monitor DPI awareness for the current thread while alive: window rectangles in physical
+/// pixels, the same on every monitor. Without it (wintop is a DPI-unaware console app) Windows
+/// scales them by the monitor's DPI and a saved size shrank on every start (measured: 800x480
+/// came back as 640x384 at 125%).
+struct PhysicalPixels(DPI_AWARENESS_CONTEXT);
+
+impl PhysicalPixels {
+    fn enter() -> Self {
+        // SAFETY: plain thread-state change, undone in `drop`.
+        Self(unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) })
+    }
+}
+
+impl Drop for PhysicalPixels {
+    fn drop(&mut self) {
+        if !self.0.is_invalid() {
+            // SAFETY: restores the context `enter` replaced.
+            unsafe { SetThreadDpiAwarenessContext(self.0) };
+        }
+    }
+}
+
+/// Top-left of the primary monitor's work area relative to its origin (workspace offset).
+fn primary_work_origin() -> (i32, i32) {
+    let mut mi = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: plain value query; `mi` is a valid out structure with its size set.
+    let ok = unsafe {
+        let m = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
+        GetMonitorInfoW(m, &raw mut mi).as_bool()
+    };
+    if ok {
+        (
+            mi.rcWork.left - mi.rcMonitor.left,
+            mi.rcWork.top - mi.rcMonitor.top,
+        )
+    } else {
+        (0, 0)
+    }
+}
 
 /// Sets a string property (`VT_LPWSTR`) on a shell property store.
 pub fn set_string_property(
@@ -352,6 +403,64 @@ impl HostWindow {
             set_string_property(&store, &PKEY_RELAUNCH_ICON, icon)
         };
         set().is_ok()
+    }
+
+    /// Restored-window rectangle (left, top, right, bottom) while the window is not minimized.
+    pub fn placement(&self) -> Option<[i32; 4]> {
+        let hwnd = HWND(std::ptr::without_provenance_mut(self.hwnd as usize));
+        let mut wp = WINDOWPLACEMENT {
+            length: size_of::<WINDOWPLACEMENT>() as u32,
+            ..Default::default()
+        };
+        let _dpi = PhysicalPixels::enter();
+        // SAFETY: `wp` is a valid out structure with its `length` set.
+        unsafe { GetWindowPlacement(hwnd, &raw mut wp) }.ok()?;
+        if wp.showCmd == SW_SHOWMINIMIZED.0 as u32 {
+            return None;
+        }
+        let r = wp.rcNormalPosition;
+        Some([r.left, r.top, r.right, r.bottom])
+    }
+
+    /// Moves the window to `rect` (a remembered placement, workspace coordinates as
+    /// `placement` gives them). A rectangle on no current monitor (one was unplugged) is refused.
+    /// `SetWindowPos`, not `SetWindowPlacement`: Windows Terminal ignores the latter (checked
+    /// live: it returned success and the window stayed put).
+    pub fn place(&self, rect: [i32; 4]) -> bool {
+        let _dpi = PhysicalPixels::enter();
+        // Workspace coordinates are offset by the primary monitor's work area (a taskbar on the
+        // top or left edge); screen coordinates are what `SetWindowPos` takes.
+        let (dx, dy) = primary_work_origin();
+        let [left, top, right, bottom] = rect;
+        let rc = RECT {
+            left: left + dx,
+            top: top + dy,
+            right: right + dx,
+            bottom: bottom + dy,
+        };
+        // SAFETY: plain value query.
+        if unsafe { MonitorFromRect(&raw const rc, MONITOR_DEFAULTTONULL) }.is_invalid() {
+            return false;
+        }
+        let hwnd = HWND(std::ptr::without_provenance_mut(self.hwnd as usize));
+        // Twice: a move onto a monitor with another DPI makes Windows Terminal rescale itself
+        // (`WM_DPICHANGED`, measured 0.8x from 125% to 100%), so the second call, on the
+        // target monitor already, sets the exact size.
+        (0..2).all(|_| {
+            // SAFETY: `hwnd` is our verified parent WT window; plain values.
+            unsafe {
+                SetWindowPos(
+                    hwnd,
+                    None,
+                    rc.left,
+                    rc.top,
+                    rc.right - rc.left,
+                    rc.bottom - rc.top,
+                    SWP_NOZORDER | SWP_NOACTIVATE,
+                )
+            }
+            .is_ok()
+        })
     }
 
     /// Maximizes the portable Windows Terminal host window (`start_maximized = true`).
