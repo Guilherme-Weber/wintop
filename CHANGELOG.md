@@ -8,6 +8,8 @@ All notable changes to this project. The format is based on
 
 ## [Unreleased]
 
+## [1.11.0] - 2026-12-20
+
 ### Added
 
 - **Remembered window position:** wintop reopens on the monitor and at the position its window
