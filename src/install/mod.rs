@@ -168,13 +168,23 @@ pub fn install() -> Result<(), String> {
         "scheduled task \"{TASK}\" created (runs {} elevated via portable Windows Terminal)",
         exe.display()
     );
-    // O atalho é gerado na pasta protegida e copiado para o Menu Iniciar pelo `userfile`
-    // (sem seguir links nem redirecionamentos da pasta do usuário).
+    let lnk = write_start_shortcut(&dir, &exe)?;
+    println!("Start menu shortcut: {}", lnk.display());
+    register_uninstall(&dir, &exe)?;
+    println!("listed in Installed apps (uninstall from there or with --uninstall)");
+    Ok(())
+}
+
+/// Writes the Start menu shortcut (the no-UAC `wintop` task, with wintop's taskbar identity). It
+/// is built in the protected install folder and copied into the Start menu by `userfile`, without
+/// following links or redirections of the user's folder. Also called by an in-app update, so an
+/// existing shortcut picks up changes such as the taskbar identity without the setup.
+pub(crate) fn write_start_shortcut(dir: &Path, exe: &Path) -> Result<PathBuf, String> {
     let tmp = dir.join("wintop.lnk.tmp");
     if tmp.exists() || is_link(&tmp) {
         std::fs::remove_file(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
     }
-    if let Err(e) = create_shortcut(&tmp, &exe) {
+    if let Err(e) = create_shortcut(&tmp, exe) {
         let _ = std::fs::remove_file(&tmp);
         return Err(e);
     }
@@ -184,10 +194,19 @@ pub fn install() -> Result<(), String> {
     let menu = crate::userfile::UserDir::open(&base, &name, false)?
         .ok_or("Start menu folder not found")?;
     menu.write_bytes(LNK, &bytes?)?;
-    println!("Start menu shortcut: {}", menu.file(LNK).display());
-    register_uninstall(&dir, &exe)?;
-    println!("listed in Installed apps (uninstall from there or with --uninstall)");
-    Ok(())
+    Ok(menu.file(LNK))
+}
+
+/// Command the taskbar stores when the running wintop window is pinned: the no-UAC `wintop` task
+/// for the installed copy, the exe itself (UAC prompt) for a portable one.
+pub fn relaunch_command() -> Option<String> {
+    if mode() == Mode::Installed {
+        let schtasks = crate::win::system_dir()?.join("schtasks.exe");
+        Some(format!("\"{}\" /run /tn \"{TASK}\"", schtasks.display()))
+    } else {
+        let exe = std::env::current_exe().ok()?;
+        Some(format!("\"{}\"", exe.display()))
+    }
 }
 
 fn same_file(a: &Path, b: &Path) -> bool {
@@ -204,6 +223,20 @@ mod tests {
     use super::task::{task_xml, with_task_folder};
     use super::uninstall::other_instances;
     use super::*;
+
+    /// The Start menu shortcut carries wintop's taskbar identity, the same one the running
+    /// window gets, so a pinned shortcut and the open window are one taskbar button.
+    #[test]
+    fn shortcut_has_the_taskbar_identity() {
+        let dir = std::env::temp_dir().join(format!("wintop-lnk-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("folder");
+        let lnk = dir.join("wintop.lnk");
+        let exe = std::env::current_exe().expect("exe");
+        create_shortcut(&lnk, &exe).expect("shortcut");
+        let id = super::task::shortcut_app_id(&lnk);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(id.as_deref(), Some(crate::terminal::APP_USER_MODEL_ID));
+    }
 
     /// Outro processo rodando o exe da pasta (uma cópia do ping.exe como wintop.exe) aparece
     /// em `other_instances`; o próprio processo e outro caminho, não.

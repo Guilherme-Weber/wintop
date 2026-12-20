@@ -75,10 +75,14 @@ pub fn run(
     let _host_icon = wt_host.and_then(|host| {
         let locked = host.harden();
         let icon = host.apply_app_icon();
+        let taskbar = crate::install::relaunch_command().is_some_and(|cmd| {
+            let exe = std::env::current_exe().unwrap_or_default();
+            host.set_taskbar_identity(&cmd, &format!("{},0", exe.display()))
+        });
         crate::debug::log(
             "ui",
             &format!(
-                "portable WT host pid={} hardened={locked} icon={}",
+                "portable WT host pid={} hardened={locked} icon={} taskbar={taskbar}",
                 host.pid,
                 icon.is_some()
             ),

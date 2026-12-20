@@ -8,6 +8,17 @@ Todas as mudanças relevantes do projeto. Formato baseado em
 
 ## [Não lançado]
 
+### Corrigido
+
+- **Fixar na barra de tarefas:** fixar a janela aberta do wintop fixava o Windows Terminal
+  portátil puro, que abre sem elevação e falhava com "The requested operation requires
+  elevation" (0x800702E4); um atalho fixado pelo Menu Iniciar também aparecia como um segundo
+  botão ao lado da janela aberta. Agora a janela do terminal e o atalho do Menu Iniciar têm a mesma
+  identidade na barra de tarefas, então dividem um botão, e fixar a janela aberta guarda a tarefa
+  `wintop` (sem pedido do UAC; o próprio exe numa cópia portátil). A atualização de dentro do
+  wintop também regrava o atalho do Menu Iniciar. Um fixado antigo feito pela janela precisa ser
+  desafixado e fixado de novo uma vez.
+
 ## [1.10.0] - 2026-12-20
 
 A atualização de dentro do wintop a partir da 1.9.x leva tudo; o setup só é necessário em
