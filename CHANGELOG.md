@@ -8,6 +8,8 @@ All notable changes to this project. The format is based on
 
 ## [Unreleased]
 
+## [1.11.1] - 2026-12-20
+
 ### Fixed
 
 - **Taskbar pin made before 1.11.0, or pinned from a window that had not taken wintop's

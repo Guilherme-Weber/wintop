@@ -8,6 +8,8 @@ Todas as mudanças relevantes do projeto. Formato baseado em
 
 ## [Não lançado]
 
+## [1.11.1] - 2026-12-20
+
 ### Corrigido
 
 - **Atalho fixado na barra de tarefas antes da 1.11.0, ou fixado a partir de uma janela que
