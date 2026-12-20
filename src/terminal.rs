@@ -346,11 +346,12 @@ impl HostWindow {
         let set = || -> windows::core::Result<()> {
             // SAFETY: `hwnd` is our verified parent WT window; the store is released on drop.
             let store: IPropertyStore = unsafe { SHGetPropertyStoreForWindow(hwnd)? };
+            // The ID first: the shell keeps a RelaunchCommand only on a window that already has
+            // one (set before it, the command was dropped while the name and icon stayed).
+            set_string_property(&store, &PKEY_APP_USER_MODEL_ID, APP_USER_MODEL_ID)?;
             set_string_property(&store, &PKEY_RELAUNCH_COMMAND, relaunch)?;
             set_string_property(&store, &PKEY_RELAUNCH_NAME, "wintop")?;
-            set_string_property(&store, &PKEY_RELAUNCH_ICON, icon)?;
-            // The relaunch properties count only with an explicit ID, so it goes last.
-            set_string_property(&store, &PKEY_APP_USER_MODEL_ID, APP_USER_MODEL_ID)
+            set_string_property(&store, &PKEY_RELAUNCH_ICON, icon)
         };
         set().is_ok()
     }
