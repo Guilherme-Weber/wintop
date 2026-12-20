@@ -27,6 +27,8 @@ Debug logs (when `debug = true`) are written as `wintop-debug.log` in the same d
 | `net_unit` | string | `"bits"` | `"bits"`, `"bytes"` | Network throughput display unit (`bits` matches Task Manager; `bytes` displays B/s, KB/s, MB/s). |
 | `mouse` | bool | `true` | `true`, `false` | Enables mouse clicks on tabs, rows, and sort headers plus scroll wheel. Hold `Shift` while dragging to select text when enabled. |
 | `start_maximized` | bool | `true` | `true`, `false` | Maximizes `wintop`'s own portable Windows Terminal window (or `conhost` fallback) on startup via `ShowWindowAsync`. Does not resize unrelated Windows Terminal windows. |
+| `remember_window` | bool | `true` | `true`, `false` | Reopens the portable Windows Terminal window on the monitor and at the position it had when `wintop` closed (maximized on that monitor with `start_maximized`). A position on a monitor that is no longer connected is ignored. |
+| `window_rect` | array | (none) | `[left, top, right, bottom]` | Last restored-window rectangle, kept up to date by `wintop` every 2 s while it runs (also when the window is closed with its X button). |
 | `graph_symbols` | string | `"auto"` | `"auto"`, `"braille"`, `"block"` | Graph glyph mode. `auto` and `braille` draw braille (natively rendered by the bundled portable Windows Terminal and Cascadia Mono); `block` draws eighth-blocks for other terminals. |
 | `language` | string | `"en-US"` | `"en-US"`, `"pt-BR"` | Interface language (`pt-BR` uses comma decimal separators). System and driver error strings remain as reported by Windows. |
 | `check_updates` | bool | `true` | `true`, `false` | Checks GitHub Releases once on startup and offers an Ed25519-verified in-place update when a newer version exists. |
@@ -53,6 +55,7 @@ frametime_alert_ms = 33.3
 net_unit = "bits"
 mouse = true
 start_maximized = true
+remember_window = true
 graph_symbols = "auto"
 language = "en-US"
 check_updates = true

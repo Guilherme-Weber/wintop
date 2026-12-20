@@ -17,16 +17,18 @@ pub mod vt;
 use std::path::{Path, PathBuf};
 
 use windows::Wdk::System::Threading::{NtQueryInformationProcess, ProcessBasicInformation};
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, PROPERTYKEY, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, PROPERTYKEY, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONULL, MonitorFromRect};
 use windows::Win32::System::Com::StructuredStorage::{PROPVARIANT, PropVariantClear};
 use windows::Win32::System::Threading::GetCurrentProcess;
 use windows::Win32::System::Variant::VT_LPWSTR;
 use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow};
 use windows::Win32::UI::Shell::{ExtractIconExW, SHStrDupW};
 use windows::Win32::UI::WindowsAndMessaging::{
-    DeleteMenu, DestroyIcon, EnumWindows, GetClassNameW, GetSystemMenu, GetWindowThreadProcessId,
-    HICON, ICON_BIG, ICON_SMALL, IsIconic, IsWindowVisible, MF_BYCOMMAND, SW_MAXIMIZE, SW_RESTORE,
-    SendMessageW, SetForegroundWindow, ShowWindowAsync, WM_SETICON,
+    DeleteMenu, DestroyIcon, EnumWindows, GetClassNameW, GetSystemMenu, GetWindowPlacement,
+    GetWindowThreadProcessId, HICON, ICON_BIG, ICON_SMALL, IsIconic, IsWindowVisible, MF_BYCOMMAND,
+    SW_MAXIMIZE, SW_RESTORE, SW_SHOWMAXIMIZED, SW_SHOWMINIMIZED, SW_SHOWNORMAL, SendMessageW,
+    SetForegroundWindow, SetWindowPlacement, ShowWindowAsync, WINDOWPLACEMENT, WM_SETICON,
 };
 use windows::core::{BOOL, GUID, PCWSTR};
 
@@ -351,6 +353,52 @@ impl HostWindow {
             set_string_property(&store, &PKEY_APP_USER_MODEL_ID, APP_USER_MODEL_ID)
         };
         set().is_ok()
+    }
+
+    /// Restored-window rectangle (left, top, right, bottom) while the window is not minimized.
+    pub fn placement(&self) -> Option<[i32; 4]> {
+        let hwnd = HWND(std::ptr::without_provenance_mut(self.hwnd as usize));
+        let mut wp = WINDOWPLACEMENT {
+            length: size_of::<WINDOWPLACEMENT>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: `wp` is a valid out structure with its `length` set.
+        unsafe { GetWindowPlacement(hwnd, &raw mut wp) }.ok()?;
+        if wp.showCmd == SW_SHOWMINIMIZED.0 as u32 {
+            return None;
+        }
+        let r = wp.rcNormalPosition;
+        Some([r.left, r.top, r.right, r.bottom])
+    }
+
+    /// Moves the window to `rect` (a remembered placement), maximized on that monitor when
+    /// `maximized`. A rectangle on no current monitor (one was unplugged) is refused.
+    pub fn place(&self, rect: [i32; 4], maximized: bool) -> bool {
+        let [left, top, right, bottom] = rect;
+        let rc = RECT {
+            left,
+            top,
+            right,
+            bottom,
+        };
+        // SAFETY: plain value query.
+        if unsafe { MonitorFromRect(&raw const rc, MONITOR_DEFAULTTONULL) }.is_invalid() {
+            return false;
+        }
+        let hwnd = HWND(std::ptr::without_provenance_mut(self.hwnd as usize));
+        let wp = WINDOWPLACEMENT {
+            length: size_of::<WINDOWPLACEMENT>() as u32,
+            showCmd: if maximized {
+                SW_SHOWMAXIMIZED
+            } else {
+                SW_SHOWNORMAL
+            }
+            .0 as u32,
+            rcNormalPosition: rc,
+            ..Default::default()
+        };
+        // SAFETY: `hwnd` is our verified parent WT window; `wp` is fully initialized.
+        unsafe { SetWindowPlacement(hwnd, &raw const wp) }.is_ok()
     }
 
     /// Maximizes the portable Windows Terminal host window (`start_maximized = true`).
