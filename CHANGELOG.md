@@ -8,6 +8,15 @@ All notable changes to this project. The format is based on
 
 ## [Unreleased]
 
+### Fixed
+
+- **Taskbar pin made before 1.11.0, or pinned from a window that had not taken wintop's
+  identity yet:** it still started the portable Windows Terminal on its own, unelevated, which
+  failed with 0x800702E4 ("requires elevation"). wintop now rewrites such a pin in place as its
+  no-UAC Start menu shortcut when it starts and when it is installed or updated, so the pin
+  opens wintop and shares one taskbar button with its window. A terminal started on its own also
+  runs the `wintop` task (UAC prompt for a portable copy) instead of failing.
+
 ## [1.11.0] - 2026-12-20
 
 ### Added

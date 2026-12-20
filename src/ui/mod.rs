@@ -79,6 +79,14 @@ pub fn run(
             let exe = std::env::current_exe().unwrap_or_default();
             host.set_taskbar_identity(&cmd, &format!("{},0", exe.display()))
         });
+        // A pin of the bare terminal (made before wintop set its identity, or by an older
+        // version) fails to start wintop: fix it in place, off the UI thread.
+        let _ = std::thread::Builder::new()
+            .name("taskbar-pins".into())
+            .spawn(|| {
+                let r = crate::install::repair_taskbar_pins();
+                crate::debug::log("ui", &format!("taskbar pins repaired: {r:?}"));
+            });
         crate::debug::log(
             "ui",
             &format!(

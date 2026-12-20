@@ -759,7 +759,7 @@ pub(super) fn write_protected_terminal(
         write_protected_file_swapping(&tdir.join(crate::terminal::PORTABLE_MARKER), b"")?;
     }
     let settings_dst = ensure_nonlink_parent(tdir, "settings/settings.json")?;
-    let settings = crate::terminal::settings_json(exe);
+    let settings = crate::terminal::settings_json(&super::bare_terminal_command(exe, true));
     write_protected_file_swapping(&settings_dst, settings.as_bytes())
 }
 
@@ -793,7 +793,8 @@ fn write_portable_terminal(
     let settings_dir = tdir
         .sub("settings", true)?
         .ok_or("terminal/settings folder not created")?;
-    settings_dir.write("settings.json", &crate::terminal::settings_json(exe))
+    let settings = crate::terminal::settings_json(&super::bare_terminal_command(exe, false));
+    settings_dir.write("settings.json", &settings)
 }
 
 /// Writes `name` inside a `UserDir`, falling back to `.new` / `.old` swap if the file is locked

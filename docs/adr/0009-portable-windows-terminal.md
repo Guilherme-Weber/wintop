@@ -82,7 +82,12 @@ Defense in depth for the elevated host window:
   `terminal\WindowsTerminal.exe -w new --title wintop --suppressApplicationTitle -- "<exe>"`
   directly (not `wt.exe`), so the process stays alive for the lifetime of `wintop`,
   `MultipleInstancesPolicy = IgnoreNew` works natively, and the launched binary never depends on
-  `defaultProfile` or JSON fragments.
+  `defaultProfile` or JSON fragments. The default profile runs only when the terminal is started
+  on its own (an old taskbar pin, a double-click), unelevated: its command line is
+  `schtasks /run /tn "wintop"` for the installed copy (`cmd /c start` with a UAC prompt for a
+  portable one), never the `requireAdministrator` exe, which an unelevated terminal cannot start
+  (0x800702E4). Taskbar pins whose target is the terminal or `wintop.exe` are rewritten as the
+  Start menu shortcut at install, update and TUI start (`install::repair_taskbar_pins`).
 - **Hardened `terminal\settings\settings.json` (Administrators-only ACL):** `showTabsInTitlebar:
   false`, `alwaysShowTabs: false`, `showTabsFullscreen: false`, `experimental.detectURLs: false`,
   `experimental.rightClickContextMenu: false`, `disableAnimations: true`,

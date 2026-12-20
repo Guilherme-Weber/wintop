@@ -8,6 +8,15 @@ Todas as mudanças relevantes do projeto. Formato baseado em
 
 ## [Não lançado]
 
+### Corrigido
+
+- **Atalho fixado na barra de tarefas antes da 1.11.0, ou fixado a partir de uma janela que
+  ainda não tinha a identidade do wintop:** ele continuava abrindo o Windows Terminal portátil
+  sozinho, sem elevação, que falhava com 0x800702E4 ("requer elevação"). Agora o wintop regrava
+  esse atalho no lugar como o seu atalho do Menu Iniciar sem UAC ao abrir e ao ser instalado ou
+  atualizado, então o atalho abre o wintop e divide um botão com a janela. Um terminal aberto
+  sozinho também dispara a tarefa `wintop` (pedido do UAC numa cópia portátil) em vez de falhar.
+
 ## [1.11.0] - 2026-12-20
 
 ### Adicionado
