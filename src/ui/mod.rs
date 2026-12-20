@@ -89,14 +89,13 @@ pub fn run(
         );
         icon
     });
-    // The remembered monitor and position first; maximized there with `start_maximized`.
-    let placed = match (wt_host, cfg.config().window_rect) {
-        (Some(host), Some(rect)) if cfg.config().remember_window => {
-            host.place(rect, cfg.config().start_maximized)
-        }
-        _ => false,
-    };
-    if cfg.config().start_maximized && !placed {
+    // The remembered monitor and position first, so `start_maximized` maximizes there.
+    if let (Some(host), Some(rect)) = (wt_host, cfg.config().window_rect)
+        && cfg.config().remember_window
+    {
+        host.place(rect);
+    }
+    if cfg.config().start_maximized {
         if let Some(host) = wt_host {
             host.maximize();
         } else {
