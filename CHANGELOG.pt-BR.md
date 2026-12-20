@@ -18,6 +18,13 @@ Todas as mudanças relevantes do projeto. Formato baseado em
   Sob a caixa da GPU, a tabela não repete mais a barra de VRAM e a linha do adaptador. Os dados já
   eram coletados: só o desenho é novo.
 
+### Alterado
+
+- **Codificação Sixel dos gráficos mais rápida:** cerca de 35% menos tempo por quadro para
+  codificar os gráficos em pixels, com a mesma saída byte a byte (um teste fixa os bytes de um
+  quadro completo da aba Geral). Os números são escritos sem a maquinaria de formatação, e a parte
+  vazia de cada coluna do gráfico é pulada em vez de testada pixel a pixel.
+
 ## [1.9.2] - 2026-12-14
 
 O programa em si não mudou desde a 1.9.1; esta versão traz o instalador gerado pelo Inno Setup 7.

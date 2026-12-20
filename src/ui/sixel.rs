@@ -561,6 +561,19 @@ impl Encoder {
                 let yb = self.y_b[x];
                 let yu = self.y_under[x];
                 let val = self.col_val[x];
+                // A band wholly on the empty side of the line paints nothing but the baseline
+                // (coverage 0 in every row), so skip the per-pixel loop for it.
+                let band_end = (y0 + 6).min(h_px);
+                let band_empty = is_zero
+                    || if plot.invert {
+                        y0 as f64 >= yb
+                    } else {
+                        band_end as f64 <= ya
+                    };
+                let base_in_band = has_baseline && (y0..band_end).contains(&(base_y as usize));
+                if band_empty && !base_in_band {
+                    continue;
+                }
 
                 for dy in 0..6 {
                     let y = y0 + dy;
@@ -642,7 +655,7 @@ impl Encoder {
                 if idx > 0 {
                     self.band_buf.push(b'$');
                 }
-                let _ = write!(self.band_buf, "#{reg}");
+                push_select(&mut self.band_buf, reg);
                 emit_rle_row(&mut self.band_buf, &self.masks[reg]);
                 self.masks[reg].fill(0);
             }
@@ -714,7 +727,7 @@ impl Encoder {
                 if idx > 0 {
                     self.band_buf.push(b'$');
                 }
-                let _ = write!(self.band_buf, "#{reg}");
+                push_select(&mut self.band_buf, reg);
                 emit_rle_row(&mut self.band_buf, &self.masks[reg]);
                 self.masks[reg].fill(0);
             }
@@ -801,7 +814,7 @@ impl Encoder {
                 if idx > 0 {
                     self.band_buf.push(b'$');
                 }
-                let _ = write!(self.band_buf, "#{reg}");
+                push_select(&mut self.band_buf, reg);
                 emit_rle_row(&mut self.band_buf, &self.masks[reg]);
                 self.masks[reg].fill(0);
             }
@@ -889,7 +902,7 @@ impl Encoder {
                 if idx > 0 {
                     self.band_buf.push(b'$');
                 }
-                let _ = write!(self.band_buf, "#{reg}");
+                push_select(&mut self.band_buf, reg);
                 emit_rle_row(&mut self.band_buf, &self.masks[reg]);
                 self.masks[reg].fill(0);
             }
@@ -1125,11 +1138,39 @@ fn aa_register(color: GraphColor, val: f64, v_stop: usize, level: usize) -> usiz
     }
 }
 
+/// Appends the decimal digits of `n` (the hot Sixel paths call this tens of thousands of times a
+/// frame; `write!` goes through the formatting machinery for each one).
+fn push_num(out: &mut Vec<u8>, mut n: usize) {
+    let mut buf = [0u8; 20];
+    let mut i = buf.len();
+    loop {
+        i -= 1;
+        buf[i] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    out.extend_from_slice(&buf[i..]);
+}
+
+/// Appends a Sixel color select (`#reg`).
+fn push_select(out: &mut Vec<u8>, reg: usize) {
+    out.push(b'#');
+    push_num(out, reg);
+}
+
 fn emit_palette_reg(out: &mut Vec<u8>, reg: usize, (r, g, b): (u8, u8, u8)) {
     let sr = (u16::from(r) * 100 + 127) / 255;
     let sg = (u16::from(g) * 100 + 127) / 255;
     let sb = (u16::from(b) * 100 + 127) / 255;
-    let _ = write!(out, "#{reg};2;{sr};{sg};{sb}");
+    push_select(out, reg);
+    out.extend_from_slice(b";2;");
+    push_num(out, usize::from(sr));
+    out.push(b';');
+    push_num(out, usize::from(sg));
+    out.push(b';');
+    push_num(out, usize::from(sb));
 }
 
 fn emit_rle_row(out: &mut Vec<u8>, mask: &[u8]) {
@@ -1145,7 +1186,8 @@ fn emit_rle_row(out: &mut Vec<u8>, mask: &[u8]) {
         let run = j - i;
         let ch = v + 63;
         if run >= 4 {
-            let _ = write!(out, "!{run}");
+            out.push(b'!');
+            push_num(out, run);
             out.push(ch);
         } else {
             for _ in 0..run {

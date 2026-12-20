@@ -18,6 +18,13 @@ All notable changes to this project. The format is based on
   the table no longer repeats the VRAM bar and adapter line. The data were already collected:
   only the drawing is added.
 
+### Changed
+
+- **Faster Sixel graph encoding:** about 35% less time per frame encoding the pixel graphs, with
+  the same output byte for byte (a test pins the bytes of a full Overview frame). Numbers are
+  written without the formatting machinery, and the empty part of each graph column is skipped
+  instead of tested pixel by pixel.
+
 ## [1.9.2] - 2026-12-14
 
 The program itself is unchanged from 1.9.1; this version ships the installer built by Inno Setup 7.

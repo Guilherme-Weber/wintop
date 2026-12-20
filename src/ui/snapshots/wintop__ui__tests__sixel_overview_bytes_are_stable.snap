@@ -1,0 +1,5 @@
+---
+source: src/ui/tests.rs
+expression: "format!(\"{} items, {len} bytes, fnv1a {hash:016x}\", items.len())"
+---
+37 items, 198622 bytes, fnv1a 89bbf746662726b7
