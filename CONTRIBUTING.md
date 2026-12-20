@@ -27,10 +27,11 @@ cargo test --locked
 cargo audit
 ```
 
-CI runs the same checks, plus coverage, the release package and the control-character check. For a change in behavior, also run the regression script against the previous release (elevated PowerShell 7, wintop closed) and explain any difference in the pull request:
+CI runs the same checks, plus coverage, the release package and the control-character check. For a change in behavior, also run the regression script against the previous release (elevated PowerShell 7, wintop closed or `-RestartInstalled`) and explain any difference in the pull request:
 
 ```powershell
 pwsh -File scripts/regression.ps1                   # --check, --json and TUI usage vs the latest tag
+pwsh -File scripts/regression.ps1 -RestartInstalled # same, closing and reopening an open installed wintop
 ```
 
 ## Other test commands
