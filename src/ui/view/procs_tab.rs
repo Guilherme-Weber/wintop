@@ -1,5 +1,6 @@
-//! Aba Processos: tabela no estilo do btop (ordem por coluna com ←→, `i` inverte, `/` filtra,
-//! `e` mostra árvore pai → filhos), com dados de `SystemProcessInformation`.
+//! Processes tab: the CPU + memory box on top when there is room, then a btop-style table (sort
+//! by column with ←→, `i` inverts, `/` filters, `e` shows the parent → children tree) from
+//! `SystemProcessInformation`.
 
 use std::collections::HashMap;
 
@@ -19,7 +20,7 @@ use crate::model::Proc;
 use crate::ui::theme::th;
 use crate::win::printable;
 
-/// Coluna da ordem da aba Processos (←→ percorre na ordem da tabela).
+/// Sort column of the Processes tab (←→ walks the table order).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ProcSort {
     Pid,
@@ -94,7 +95,7 @@ fn proc_cols(show_user: bool, show_disk: bool, show_conns: bool, show_path: bool
     ]
 }
 
-/// Lista filtrada e ordenada (separada do desenho para teste).
+/// Filtered and sorted list (apart from the drawing, for tests).
 pub(super) fn sorted_procs<'a>(
     list: &'a [Proc],
     sort: ProcSort,
@@ -128,15 +129,15 @@ pub(super) fn sorted_procs<'a>(
                 b.path.as_deref().unwrap_or(""),
             ),
         };
-        // Desempate estável pelo PID (a lista não "pula" entre coletas iguais).
+        // Stable tie-break by PID (the list does not "jump" between equal samples).
         let o = if desc { o.reverse() } else { o };
         o.then(a.pid.cmp(&b.pid))
     });
     v
 }
 
-/// Linhas da aba Processos: a lista plana ordenada, ou a árvore (tecla `e`) com o prefixo de
-/// cada nome. Com filtro, sempre plana (a árvore esconderia quem casa sob quem não casa).
+/// Rows of the Processes tab: the sorted flat list, or the tree (`e`) with each name's prefix.
+/// With a filter, always flat (the tree would hide matches under parents that do not match).
 pub(in crate::ui) fn proc_rows<'a>(st: &State, list: &'a [Proc]) -> Vec<(&'a Proc, String)> {
     if !st.proc_tree || !st.filter.is_empty() {
         return sorted_procs(list, st.proc_table.sort, st.proc_table.reverse, &st.filter)
@@ -147,9 +148,9 @@ pub(in crate::ui) fn proc_rows<'a>(st: &State, list: &'a [Proc]) -> Vec<(&'a Pro
     tree(list, st.proc_table.sort, st.proc_table.reverse)
 }
 
-/// Árvore pai → filhos; irmãos na ordem da coluna. Um pai só vale se foi criado antes do filho
-/// (o PID do pai pode ter sido reaproveitado por um processo mais novo); sem pai válido, o
-/// processo é raiz.
+/// Parent → children tree; siblings in column order. A parent counts only if it was created
+/// before the child (its PID may have been reused by a newer process); without a valid parent,
+/// the process is a root.
 pub(in crate::ui) fn tree(list: &[Proc], sort: ProcSort, reverse: bool) -> Vec<(&Proc, String)> {
     let ordered = sorted_procs(list, sort, reverse, "");
     let by_pid: HashMap<u32, &Proc> = list.iter().map(|p| (p.pid, p)).collect();
@@ -168,8 +169,8 @@ pub(in crate::ui) fn tree(list: &[Proc], sort: ProcSort, reverse: bool) -> Vec<(
         }
     }
     let mut out = Vec::with_capacity(list.len());
-    // Pilha explícita (árvores fundas não estouram a pilha): (processo, recuo dos ancestrais,
-    // é o último irmão).
+    // Explicit stack (deep trees do not overflow the call stack): (process, ancestors' indent,
+    // is the last sibling).
     let mut stack: Vec<(&Proc, String, bool, bool)> = roots
         .iter()
         .rev()
@@ -197,6 +198,7 @@ pub(in crate::ui) fn tree(list: &[Proc], sort: ProcSort, reverse: bool) -> Vec<(
 }
 
 pub(super) fn draw_processes(frame: &mut Frame<'_>, area: Rect, st: &mut State) {
+    let area = super::cpu_pane(frame, area, st);
     let (table_area, detail_area) = match &st.proc_detail {
         Some(ui) if area.height >= 10 => {
             let dh = proc_detail::drawer_height(ui, area.width, area.height);

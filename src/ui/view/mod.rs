@@ -776,6 +776,50 @@ fn draw_help(frame: &mut Frame<'_>, area: Rect, offset: &mut usize, max: &mut us
     );
 }
 
+/// Rows the CPU + memory and GPU + VRAM boxes need to show every detail line (the graphs are
+/// what shrinks).
+const OVERVIEW_TOP_MIN: u16 = 23;
+
+/// Rows the table keeps under the hardware pane of the Processes and GPU tabs: box borders,
+/// header and nine process rows.
+const PANE_TABLE_MIN: u16 = 12;
+
+/// Splits a Processes or GPU tab into the Overview box on top (CPU + memory, or GPU + VRAM) and
+/// the table below, when the tab has room for the box's full detail and the table minimum;
+/// otherwise the whole area stays with the table (`None`). `want` is the preferred pane height,
+/// `snap` adjusts it within the allowed range.
+fn pane_split(area: Rect, want: u16, snap: impl FnOnce(u16, u16) -> u16) -> (Option<Rect>, Rect) {
+    if area.height < OVERVIEW_TOP_MIN + PANE_TABLE_MIN {
+        return (None, area);
+    }
+    let max = area.height - PANE_TABLE_MIN;
+    let h = snap(want.clamp(OVERVIEW_TOP_MIN, max), max).clamp(OVERVIEW_TOP_MIN, max);
+    let [top, rest] = Layout::vertical([Constraint::Length(h), Constraint::Min(0)]).areas(area);
+    (Some(top), rest)
+}
+
+/// The CPU + memory box over the Processes table (about 40% of the tab).
+pub(super) fn cpu_pane(frame: &mut Frame<'_>, area: Rect, st: &State) -> Rect {
+    let (pane, rest) = pane_split(area, area.height * 2 / 5, |h, _| h);
+    if let Some(p) = pane {
+        draw_cpu(frame, p, st);
+    }
+    rest
+}
+
+/// The GPU + VRAM box over the GPU tab table (about 40% of the tab, snapped like the Overview so
+/// the engine graphs split evenly). Returns the table area and whether the box was drawn.
+pub(super) fn gpu_pane(frame: &mut Frame<'_>, area: Rect, st: &State) -> (Rect, bool) {
+    let prep = prepare_gpu(st, area.width);
+    let (pane, rest) = pane_split(area, area.height * 2 / 5, |h, max| {
+        snap_top_height(prep.as_ref(), h, OVERVIEW_TOP_MIN, max)
+    });
+    if let Some(p) = pane {
+        draw_gpu(frame, p, st, None, prep);
+    }
+    (rest, pane.is_some())
+}
+
 fn draw_overview(frame: &mut Frame<'_>, body: Rect, st: &mut State) {
     // Uma caixa ampliada ocupa a aba inteira.
     if let Some(z) = st.zoom()
@@ -796,7 +840,7 @@ fn draw_overview(frame: &mut Frame<'_>, body: Rect, st: &mut State) {
     // discos sobre o jogo à direita (ou discos ocupando toda a direita quando o jogo está oculto).
     // Em cima, pelo menos o que CPU + memória e GPU + VRAM precisam para mostrar todas as
     // linhas de detalhe (o conhost do atalho abre com 30 linhas); os gráficos é que encolhem.
-    const TOP_MIN: u16 = 23;
+    const TOP_MIN: u16 = OVERVIEW_TOP_MIN;
     let [cpu_col, gpu_col] =
         Layout::horizontal([Constraint::Percentage(56), Constraint::Percentage(44)]).areas(body);
     let [net_col, right_col] =

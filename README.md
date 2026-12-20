@@ -27,13 +27,13 @@ Every metric follows one rule: when running elevated, nothing fails silently. A 
 <details>
 <summary><strong>More screenshots: Processes, Process Detail, GPU per-process, Sensors, Events, and Options</strong></summary>
 
-<p><strong>Processes tab:</strong> zero-handle listing via <code>SystemFullProcessInformation</code> (class 148) with <code>User</code>, real <code>Disk</code>, and executable <code>Path</code> columns, process tree (<code>e</code>), live filter (<code>/</code>), process detail modal with live CPU/RAM mini-graphs and on-demand command line (<code>Enter</code>), CPU affinity grid (<code>a</code>) and priority picker (<code>n</code>) for a single process or full subtree, executable's folder in Explorer (<code>o</code>), and termination modal (<code>Del</code>).</p>
+<p><strong>Processes tab:</strong> the Overview CPU + memory box over the table (graphs, per-core grid, clocks, temperatures, power and the full memory breakdown) when the window has at least 37 rows, zero-handle listing via <code>SystemFullProcessInformation</code> (class 148) with <code>User</code>, real <code>Disk</code>, and executable <code>Path</code> columns, process tree (<code>e</code>), live filter (<code>/</code>), process detail modal with live CPU/RAM mini-graphs and on-demand command line (<code>Enter</code>), CPU affinity grid (<code>a</code>) and priority picker (<code>n</code>) for a single process or full subtree, executable's folder in Explorer (<code>o</code>), and termination modal (<code>Del</code>).</p>
 <p><img src="docs/images/processes.png" alt="wintop Processes tab" width="100%" /></p>
 
 <p><strong>Process Detail (<code>Enter</code>):</strong> path, user, session, parent, start time, CPU and memory with live mini-graphs, real disk I/O, and the process's TCP and UDP sockets, all without opening the process; the command line is read only when you press <code>c</code>, and never on the running game or an RTSS-hooked app.</p>
 <p><img src="docs/images/process-detail.png" alt="wintop Process Detail modal" width="100%" /></p>
 
-<p><strong>GPU tab:</strong> per-process local, shared, and paged VRAM, per-engine load, and on-demand runtime detection (<code>Enter</code>, skipped on RTSS-hooked games).</p>
+<p><strong>GPU tab:</strong> the Overview GPU + VRAM box over the table (usage graph, engines, clocks, temperature and thermal margin, power, fans, PCIe and VRAM by category) when the window has at least 37 rows, per-process local, shared, and paged VRAM, per-engine load, and on-demand runtime detection (<code>Enter</code>, skipped on RTSS-hooked games).</p>
 <p><img src="docs/images/gpu.png" alt="wintop GPU tab" width="100%" /></p>
 
 <p><strong>Sensors tab:</strong> session current, min, and max across CPU, all GPUs, and every disk (including SMART status), plus 1-hour over-time graphs for all measured temperatures (<code>z</code> zooms).</p>

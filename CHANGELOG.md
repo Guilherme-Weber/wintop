@@ -8,6 +8,16 @@ All notable changes to this project. The format is based on
 
 ## [Unreleased]
 
+### Added
+
+- **Hardware box over the Processes and GPU tables:** the **Processes** tab shows the Overview
+  CPU + memory box above the table, and the **GPU** tab shows the full GPU + VRAM box (usage graph,
+  engines, clocks, temperature and thermal margin, power, fans, PCIe), not only VRAM. The box
+  takes about 40% of the tab, never less than the 23 rows its full detail needs, and the table
+  keeps at least 12; a window under 37 rows shows the table alone, as before. Under the GPU box
+  the table no longer repeats the VRAM bar and adapter line. The data were already collected:
+  only the drawing is added.
+
 ## [1.9.2] - 2026-12-14
 
 The program itself is unchanged from 1.9.1; this version ships the installer built by Inno Setup 7.

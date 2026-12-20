@@ -27,13 +27,13 @@ Todas as métricas seguem uma regra direta: aberto como administrador, nada falh
 <details>
 <summary><strong>Mais capturas de tela: Processos, detalhe do processo, GPU por processo, Sensores, Eventos e Opções</strong></summary>
 
-<p><strong>Aba Processos:</strong> listagem sem abrir handles via <code>SystemFullProcessInformation</code> (classe 148) com colunas <code>User</code>, <code>Disk</code> real e <code>Caminho</code> do executável, árvore de processos (<code>e</code>), filtro ao vivo (<code>/</code>), painel de detalhe com minigráficos de CPU/RAM e linha de comando sob demanda (<code>Enter</code>), balões de afinidade de CPU em grade (<code>a</code>) e prioridade (<code>n</code>) para o processo ou toda a árvore, pasta do executável no Explorer (<code>o</code>) e encerramento com confirmação (<code>Del</code>).</p>
+<p><strong>Aba Processos:</strong> a caixa CPU + memória da aba Geral sobre a tabela (gráficos, grade por núcleo, clocks, temperaturas, potência e a memória detalhada) quando a janela tem pelo menos 37 linhas, listagem sem abrir handles via <code>SystemFullProcessInformation</code> (classe 148) com colunas <code>User</code>, <code>Disk</code> real e <code>Caminho</code> do executável, árvore de processos (<code>e</code>), filtro ao vivo (<code>/</code>), painel de detalhe com minigráficos de CPU/RAM e linha de comando sob demanda (<code>Enter</code>), balões de afinidade de CPU em grade (<code>a</code>) e prioridade (<code>n</code>) para o processo ou toda a árvore, pasta do executável no Explorer (<code>o</code>) e encerramento com confirmação (<code>Del</code>).</p>
 <p><img src="docs/images/processes.png" alt="Aba Processos do wintop" width="100%" /></p>
 
 <p><strong>Detalhe do processo (<code>Enter</code>):</strong> caminho, usuário, sessão, processo pai, horário de início, CPU e memória com minigráficos ao vivo, I/O real de disco e os sockets TCP e UDP do processo, tudo sem abrir o processo; a linha de comando só é lida ao apertar <code>c</code>, e nunca no jogo em execução ou num app com hook do RTSS.</p>
 <p><img src="docs/images/process-detail.png" alt="Detalhe do processo no wintop" width="100%" /></p>
 
-<p><strong>Aba GPU:</strong> VRAM local, compartilhada e paginada por processo, carga por engine e detecção sob demanda de runtimes (<code>Enter</code>, ignorada em jogos com hook do RTSS).</p>
+<p><strong>Aba GPU:</strong> a caixa GPU + VRAM da aba Geral sobre a tabela (gráfico de uso, engines, clocks, temperatura e margem térmica, potência, fans, PCIe e VRAM por categoria) quando a janela tem pelo menos 37 linhas, VRAM local, compartilhada e paginada por processo, carga por engine e detecção sob demanda de runtimes (<code>Enter</code>, ignorada em jogos com hook do RTSS).</p>
 <p><img src="docs/images/gpu.png" alt="Aba GPU do wintop" width="100%" /></p>
 
 <p><strong>Aba Sensores:</strong> atual, mínimo e máximo da sessão para CPU, todas as GPUs e todos os discos (incluindo status SMART), além de gráficos temporais de até 1 hora para todas as temperaturas medidas (<code>z</code> amplia).</p>
