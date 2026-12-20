@@ -22,13 +22,17 @@
         a regression. -SkipTui leaves this case out (for example, with wintop open).
 
     Needs an elevated PowerShell 7 (wintop.exe carries the requireAdministrator manifest) and,
-    for the TUI case, no wintop open (single instance per session). The working folder and the worktree are deleted at the end
-    (-Keep keeps them). Exit 0 = no regression; an error lists what differs.
+    for the TUI case, no wintop open (single instance per session). -RestartInstalled lifts that:
+    an open installed wintop (C:\Program Files\wintop) is closed through its window right before
+    the TUI case and started again through its `wintop` scheduled task at the end, even when the
+    run fails; only its session min/max history is lost. The working folder and the worktree are
+    deleted at the end (-Keep keeps them). Exit 0 = no regression; an error lists what differs.
 
 .EXAMPLE
     pwsh -File scripts/regression.ps1                      # against the latest tag before HEAD
     pwsh -File scripts/regression.ps1 -Baseline v1.6.1 -Seconds 120 -Keep
     pwsh -File scripts/regression.ps1 -SkipTui             # with wintop open
+    pwsh -File scripts/regression.ps1 -RestartInstalled    # closes and reopens the installed wintop
 #>
 #Requires -Version 7.0
 [CmdletBinding()]
@@ -39,9 +43,11 @@ param(
     [double]$MaxCpuRise = 0.1,
     [double]$MaxMemRiseMB = 8,
     [switch]$SkipTui,
+    [switch]$RestartInstalled,
     [switch]$Keep,
-    # Optional path to a staged portable `terminal\` folder (or auto-discovered under dist\) to
-    # measure the current build inside its bundled Windows Terminal instead of conhost.
+    # Optional path to a staged portable `terminal\` folder (or auto-discovered under dist\): both
+    # builds are measured inside that same Windows Terminal instead of conhost, so the TUI case
+    # compares the builds, not their hosts.
     [string]$TerminalDir,
     # Neutral reasons that follow the hardware, not the build: zero-RPM fans, a spun-down disk.
     [string[]]$HardwareStates = @('stopped', 'asleep')
@@ -53,8 +59,38 @@ $root = Split-Path -Parent $PSScriptRoot
 $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
     [Security.Principal.WindowsBuiltInRole]::Administrator)
 if (-not $admin) { throw 'run from an elevated PowerShell 7 (wintop.exe requires administrator)' }
-if (-not $SkipTui -and (Get-Process wintop -ErrorAction SilentlyContinue)) {
-    throw 'close wintop first (single instance), or pass -SkipTui'
+$installedExe = Join-Path $env:ProgramFiles 'wintop\wintop.exe'
+$openWintop = if ($SkipTui) { @() } else { @(Get-Process wintop -ErrorAction SilentlyContinue) }
+if ($openWintop) {
+    if (-not $RestartInstalled) {
+        throw 'close wintop first (single instance), or pass -RestartInstalled or -SkipTui'
+    }
+    $foreign = $openWintop | Where-Object { $_.Path -ne $installedExe }
+    if ($foreign) {
+        throw "-RestartInstalled only closes the installed copy; close this one first: $($foreign[0].Path)"
+    }
+    if (-not (Get-ScheduledTask -TaskName wintop -ErrorAction SilentlyContinue)) {
+        throw '-RestartInstalled needs the wintop scheduled task to start it again; close wintop first'
+    }
+}
+$closedInstalled = $false
+
+# Closes the open installed wintop the first time the TUI case needs the single instance: its
+# terminal window is asked to close (wintop gets the console close event and exits cleanly), and
+# only a copy still alive after 15 s is stopped.
+function Close-InstalledWintop {
+    if (-not $openWintop -or $script:closedInstalled) { return }
+    foreach ($w in $openWintop) {
+        $parent = (Get-CimInstance Win32_Process -Filter "ProcessId = $($w.Id)").ParentProcessId
+        $wt = Get-Process -Id $parent -ErrorAction SilentlyContinue
+        if ($wt -and $wt.Name -eq 'WindowsTerminal') { [void]$wt.CloseMainWindow() }
+        else { [void]$w.CloseMainWindow() }
+    }
+    $script:closedInstalled = $true
+    foreach ($w in $openWintop) {
+        if (-not $w.WaitForExit(15000)) { Stop-Process -Id $w.Id -Force }
+    }
+    Write-Host 'closed     installed wintop (started again at the end)' -ForegroundColor Yellow
 }
 
 if (-not $Baseline) {
@@ -216,7 +252,7 @@ try {
         if ($cand) { $termSrc = $cand }
     }
     $exe = [ordered]@{
-        old = New-PortableCopy 'old' $baseTree
+        old = New-PortableCopy 'old' $baseTree $termSrc
         new = New-PortableCopy 'new' $root $termSrc
     }
 
@@ -230,7 +266,7 @@ try {
         $checkExit = $LASTEXITCODE
         $json = & $exe[$side] --check --json
         $jsonExit = $LASTEXITCODE
-        $usage = if ($SkipTui) { $null } else { Measure-Usage $exe[$side] }
+        $usage = if ($SkipTui) { $null } else { Close-InstalledWintop; Measure-Usage $exe[$side] }
         $r[$side] = @{
             version = $version
             help    = $help
@@ -268,6 +304,10 @@ try {
     }
     }
 } finally {
+    if ($closedInstalled) {
+        Start-ScheduledTask -TaskName wintop
+        Write-Host 'started    installed wintop again (scheduled task wintop)' -ForegroundColor Yellow
+    }
     git -C $root worktree remove --force $baseTree 2>$null
     if ($Keep) { Write-Host "Folder kept: $work" } else { Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue }
 }
