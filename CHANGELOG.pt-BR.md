@@ -8,6 +8,11 @@ Todas as mudanças relevantes do projeto. Formato baseado em
 
 ## [Não lançado]
 
+## [1.10.0] - 2026-12-20
+
+A atualização de dentro do wintop a partir da 1.9.x leva tudo; o setup só é necessário em
+instalações novas e em atualizações a partir da 1.7.x ou anterior.
+
 ### Adicionado
 
 - **Caixa de hardware sobre as tabelas de Processos e GPU:** a aba **Processos** mostra a caixa
