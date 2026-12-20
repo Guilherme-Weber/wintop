@@ -1,5 +1,6 @@
-//! Aba GPU: VRAM por categoria, engines do adaptador e uma linha por processo (engines, VRAM
-//! local/não local/paginada, CPU e RAM) com runtimes sob demanda (Enter).
+//! GPU tab: the GPU + VRAM box on top when there is room (otherwise VRAM by category and the
+//! adapter engines), then one row per process (engines, local/non-local/paged VRAM, CPU and RAM)
+//! with runtimes on demand (Enter).
 
 use std::collections::HashMap;
 
@@ -25,7 +26,7 @@ use crate::model::{GpuProc, Metric, Missing, Proc};
 use crate::ui::theme::th;
 use crate::win::printable;
 
-/// Uso de um tipo de engine (0 se o processo não o usa).
+/// Usage of one engine type (0 when the process does not use it).
 fn engine(p: &GpuProc, pred: impl Fn(&str) -> bool) -> Option<f64> {
     p.engines.as_ref().ok().map(|e| {
         e.iter()
@@ -35,7 +36,7 @@ fn engine(p: &GpuProc, pred: impl Fn(&str) -> bool) -> Option<f64> {
     })
 }
 
-/// "GPU" do Task Manager: a engine mais usada pelo processo.
+/// Task Manager "GPU": the engine the process uses most.
 fn gpu_pct(p: &GpuProc) -> Option<f64> {
     engine(p, |_| true)
 }
@@ -71,8 +72,8 @@ fn gpu_cols(unified_video: bool, show_path: bool) -> [Col; 14] {
     ]
 }
 
-/// Coluna da ordem da aba GPU (←→ percorre na ordem da tabela; `CPU% · RAM` vem da lista de
-/// processos e não ordena).
+/// Sort column of the GPU tab (←→ walks the table order; `CPU% · RAM` comes from the process
+/// list and does not sort).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum GpuSort {
     Pid,
@@ -90,7 +91,7 @@ pub enum GpuSort {
 }
 
 impl GpuSort {
-    /// Valor numérico da coluna (engine sem taxa = 0).
+    /// Numeric value of the column (an engine without a rate = 0).
     fn key(self, p: &GpuProc, unified_video: bool) -> f64 {
         let e = |pred: fn(&str) -> bool| engine(p, pred).unwrap_or(0.0);
         match self {
@@ -129,8 +130,8 @@ impl SortCol for GpuSort {
     }
 }
 
-/// Lista filtrada (nome ou PID, como na aba Processos) e ordenada pela coluna; empate pela
-/// VRAM local e depois pelo PID (a lista não pula entre coletas iguais).
+/// Filtered list (name or PID, as in the Processes tab) sorted by the column; ties by local VRAM
+/// and then by PID (the list does not jump between equal samples).
 #[cfg(test)]
 pub(in crate::ui) fn sorted_gpu<'a>(
     list: &'a [GpuProc],
@@ -167,6 +168,9 @@ pub(in crate::ui) fn sorted_gpu_with<'a>(
 }
 
 pub(super) fn draw_gpu_tab(frame: &mut Frame<'_>, area: Rect, st: &mut State) {
+    // With the GPU box on top, VRAM and the adapter engines are already there: the table box
+    // starts with the process table.
+    let (area, pane) = super::gpu_pane(frame, area, st);
     let (top_area, detail_area) = match &st.gpu_detail {
         Some(_) if area.height >= 12 => {
             let dh = gpu_detail::drawer_height(area.width, area.height);
@@ -183,7 +187,7 @@ pub(super) fn draw_gpu_tab(frame: &mut Frame<'_>, area: Rect, st: &mut State) {
         .as_ref()
         .and_then(|f| f.gpus.as_ref().ok())
         .and_then(|l| l.get(sel));
-    // Com mais de uma GPU, a posição da exibida (tecla `g` troca).
+    // With more than one GPU, the position of the one shown (`g` switches).
     let head = if n > 1 {
         format!("gpu {}/{n} processes", sel + 1)
     } else {
@@ -236,91 +240,100 @@ pub(super) fn draw_gpu_tab(frame: &mut Frame<'_>, area: Rect, st: &mut State) {
         }
         return;
     }
-    // Linha 0: VRAM por categoria; linha 1: engines do adaptador (NVML).
     let game = game_pid(st);
-    let vram = st
-        .slow
-        .as_ref()
-        .and_then(|s| s.gpus.as_ref().ok())
-        // Pela lista lenta, como a tabela (`push_slow`): a rápida pode ter falhado no ciclo.
-        .and_then(|l| st.slow_gpu(l))
-        .map(|g| &g.vram);
-    let r0 = Rect::new(inner.x, inner.y, inner.width, 1);
-    let fast_gpu_err = st.fast.as_ref().and_then(|f| f.gpus.as_ref().err());
-    let unified_vram = gpu.and_then(|g| match (&g.dedicated, &g.shared) {
-        (Ok(ded), Ok(shr)) if g.power_is_apu => Some((*ded, *shr)),
-        _ => None,
-    });
-    let mut head_lines = if let Some((ded, shr)) = unified_vram {
-        super::draw_unified_vram_bar(frame, r0, "VRAM  ", None, ded, shr);
-        super::unified_vram_legend(ded, shr, inner.width, 6)
+    // Without the box on top, VRAM by category on the first row and the adapter engines below.
+    let mut head_lines = if pane {
+        Vec::new()
     } else {
-        match (vram, gpu, fast_gpu_err) {
-            (Some(Ok(b)), Some(g), _) => vram_bar(frame, r0, "VRAM  ", (b, game), &g.dedicated, 0),
-            (Some(Err(e)), _, _) | (_, _, Some(e)) => {
-                note(frame, r0, label("VRAM "));
-                note(
-                    frame,
-                    Rect::new(inner.x + 5, inner.y, inner.width.saturating_sub(5), 1),
-                    missing(e),
-                );
-            }
-            _ => note(frame, r0, label("VRAM: waiting")),
-        }
-        // Embaixo da barra: a legenda das cores da VRAM (a mesma da aba Geral) e as engines do
-        // adaptador, quebradas em quantas linhas precisarem; a tabela começa depois delas.
-        super::vram_legend(vram, game, inner.width)
-    };
-    if let Some(g) = gpu {
-        let pctm = |m: &Metric<u32>| metric(m, |v| format!("{v}%"));
-        // Sem NVML o uso é a engine mais ocupada (como o Gerenciador de Tarefas), e a atividade
-        // da memória não existe.
-        let mut spans = vec![
-            label(if g.no_nvml.is_some() {
-                "adapter  busiest engine "
-            } else {
-                "adapter  3D/compute "
-            }),
-            pctm(&g.usage),
-        ];
-        if g.unified_video {
-            spans.extend([
-                bar_sep(),
-                Span::styled(tr("codec ").into_owned(), Style::new().fg(th().encode)),
-                pctm(&g.encoder),
-            ]);
+        let vram = st
+            .slow
+            .as_ref()
+            .and_then(|s| s.gpus.as_ref().ok())
+            // From the slow list, like the table (`push_slow`): the fast one may have failed this cycle.
+            .and_then(|l| st.slow_gpu(l))
+            .map(|g| &g.vram);
+        let r0 = Rect::new(inner.x, inner.y, inner.width, 1);
+        let fast_gpu_err = st.fast.as_ref().and_then(|f| f.gpus.as_ref().err());
+        let unified_vram = gpu.and_then(|g| match (&g.dedicated, &g.shared) {
+            (Ok(ded), Ok(shr)) if g.power_is_apu => Some((*ded, *shr)),
+            _ => None,
+        });
+        let mut head_lines = if let Some((ded, shr)) = unified_vram {
+            super::draw_unified_vram_bar(frame, r0, "VRAM  ", None, ded, shr);
+            super::unified_vram_legend(ded, shr, inner.width, 6)
         } else {
+            match (vram, gpu, fast_gpu_err) {
+                (Some(Ok(b)), Some(g), _) => {
+                    vram_bar(frame, r0, "VRAM  ", (b, game), &g.dedicated, 0)
+                }
+                (Some(Err(e)), _, _) | (_, _, Some(e)) => {
+                    note(frame, r0, label("VRAM "));
+                    note(
+                        frame,
+                        Rect::new(inner.x + 5, inner.y, inner.width.saturating_sub(5), 1),
+                        missing(e),
+                    );
+                }
+                _ => note(frame, r0, label("VRAM: waiting")),
+            }
+            // Under the bar: the VRAM color legend (the same as the Overview) and the adapter engines,
+            // wrapped over as many rows as they need; the table starts after them.
+            super::vram_legend(vram, game, inner.width)
+        };
+        if let Some(g) = gpu {
+            let pctm = |m: &Metric<u32>| metric(m, |v| format!("{v}%"));
+            // Without NVML the usage is the busiest engine (like the Task Manager), and memory
+            // activity does not exist.
+            let mut spans = vec![
+                label(if g.no_nvml.is_some() {
+                    "adapter  busiest engine "
+                } else {
+                    "adapter  3D/compute "
+                }),
+                pctm(&g.usage),
+            ];
+            if g.unified_video {
+                spans.extend([
+                    bar_sep(),
+                    Span::styled(tr("codec ").into_owned(), Style::new().fg(th().encode)),
+                    pctm(&g.encoder),
+                ]);
+            } else {
+                spans.extend([
+                    bar_sep(),
+                    Span::styled(tr("encoder ").into_owned(), Style::new().fg(th().encode)),
+                    pctm(&g.encoder),
+                    bar_sep(),
+                    Span::styled(tr("decoder ").into_owned(), Style::new().fg(th().decode)),
+                    pctm(&g.decoder),
+                ]);
+            }
+            if g.no_nvml.is_none() && !matches!(g.mem_activity, Err(Missing::Neutral(_))) {
+                spans.extend([bar_sep(), label("memory activity "), pctm(&g.mem_activity)]);
+            }
             spans.extend([
                 bar_sep(),
-                Span::styled(tr("encoder ").into_owned(), Style::new().fg(th().encode)),
-                pctm(&g.encoder),
-                bar_sep(),
-                Span::styled(tr("decoder ").into_owned(), Style::new().fg(th().decode)),
-                pctm(&g.decoder),
+                label("other engine "),
+                metric(&g.other_engine, |(t, v)| {
+                    format!("{} {v}%", super::engine_label(t))
+                }),
             ]);
+            if g.unified_video
+                && let Ok((t, v)) = &g.other_engine_2
+            {
+                spans.extend([bar_sep(), text(format!("{} {v}%", super::engine_label(t)))]);
+            }
+            head_lines.extend(super::wrap(spans, inner.width, 0, 9));
         }
-        if g.no_nvml.is_none() && !matches!(g.mem_activity, Err(Missing::Neutral(_))) {
-            spans.extend([bar_sep(), label("memory activity "), pctm(&g.mem_activity)]);
-        }
-        spans.extend([
-            bar_sep(),
-            label("other engine "),
-            metric(&g.other_engine, |(t, v)| {
-                format!("{} {v}%", super::engine_label(t))
-            }),
-        ]);
-        if g.unified_video
-            && let Ok((t, v)) = &g.other_engine_2
-        {
-            spans.extend([bar_sep(), text(format!("{} {v}%", super::engine_label(t)))]);
-        }
-        head_lines.extend(super::wrap(spans, inner.width, 0, 9));
-    }
-    // Sem altura, a tabela fica com pelo menos o cabeçalho e 2–3 linhas.
+        head_lines
+    };
+    // Short on height, the table keeps at least its header and 2-3 rows.
+    // The VRAM bar row (absent under the GPU box).
+    let vram_row = u16::from(!pane);
     let head_reserve = if detail_area.is_some() {
-        1 + 2
+        vram_row + 2
     } else {
-        1 + 4 + 3
+        vram_row + 4 + 3
     };
     let head_max = usize::from(inner.height.saturating_sub(head_reserve));
     head_lines.truncate(head_max.max(1));
@@ -329,13 +342,13 @@ pub(super) fn draw_gpu_tab(frame: &mut Frame<'_>, area: Rect, st: &mut State) {
         put(
             frame,
             Paragraph::new(l),
-            Rect::new(inner.x, inner.y + 1 + k as u16, inner.width, 1),
+            Rect::new(inner.x, inner.y + vram_row + k as u16, inner.width, 1),
             inner,
         );
     }
-    // Detalhe do selecionado embaixo (ou painel inferior ancorado quando aberto).
-    let table_y = inner.y + 1 + head_count;
-    let head_h = 1 + head_count;
+    // Detail of the selected process at the bottom (or the docked drawer when open).
+    let table_y = inner.y + vram_row + head_count;
+    let head_h = vram_row + head_count;
     let (detail, detail_h, table_h) = if detail_area.is_some() {
         (Vec::new(), 0u16, inner.height.saturating_sub(head_h))
     } else {
@@ -348,7 +361,7 @@ pub(super) fn draw_gpu_tab(frame: &mut Frame<'_>, area: Rect, st: &mut State) {
                 .and_then(|i| rows.get(i).copied()),
             inner.width,
         );
-        // Pelo menos uma linha de processo fica (cabeçalho + 1 + divisória).
+        // At least one process row stays (header + 1 + divider).
         let detail_h =
             (detail.len() as u16).clamp(2, inner.height.saturating_sub(head_h + 3).max(2));
         let table_h = inner.height.saturating_sub(head_h + 1 + detail_h);
@@ -438,7 +451,7 @@ pub(super) fn draw_gpu_tab(frame: &mut Frame<'_>, area: Rect, st: &mut State) {
                 inner,
             );
         }
-        // Linha divisória acima do detalhe.
+        // Divider above the detail.
         put(
             frame,
             Paragraph::new(Span::styled(
@@ -454,8 +467,8 @@ pub(super) fn draw_gpu_tab(frame: &mut Frame<'_>, area: Rect, st: &mut State) {
     }
 }
 
-/// Detalhe da aba GPU: engines do selecionado (todas), runtimes e a falha da lista de
-/// processos (sem ela, a coluna "CPU% · RAM" fica com "-"), quebrados em `width`.
+/// GPU tab detail: every engine of the selected process, runtimes and the process list failure
+/// (without the list the "CPU% · RAM" column shows "-"), wrapped to `width`.
 fn gpu_detail(st: &State, sel: Option<&GpuProc>, width: u16) -> Vec<Line<'static>> {
     let mut out = Vec::new();
     if let Some(p) = sel {

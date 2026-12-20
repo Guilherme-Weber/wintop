@@ -8,6 +8,16 @@ Todas as mudanças relevantes do projeto. Formato baseado em
 
 ## [Não lançado]
 
+### Adicionado
+
+- **Caixa de hardware sobre as tabelas de Processos e GPU:** a aba **Processos** mostra a caixa
+  CPU + memória da aba Geral acima da tabela, e a aba **GPU** mostra a caixa GPU + VRAM completa
+  (gráfico de uso, engines, clocks, temperatura e margem térmica, potência, fans, PCIe), não só a
+  VRAM. A caixa ocupa cerca de 40% da aba, nunca menos que as 23 linhas do detalhe completo, e a
+  tabela fica com pelo menos 12; uma janela com menos de 37 linhas mostra só a tabela, como antes.
+  Sob a caixa da GPU, a tabela não repete mais a barra de VRAM e a linha do adaptador. Os dados já
+  eram coletados: só o desenho é novo.
+
 ## [1.9.2] - 2026-12-14
 
 O programa em si não mudou desde a 1.9.1; esta versão traz o instalador gerado pelo Inno Setup 7.

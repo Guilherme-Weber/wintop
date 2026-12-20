@@ -861,6 +861,37 @@ fn aba_processos() {
 }
 
 #[test]
+fn processes_tab_with_cpu_box() {
+    let mut st = tab_state(view::Tab::Processes);
+    insta::assert_snapshot!(render(&mut st, 140, 40));
+}
+
+#[test]
+fn gpu_tab_with_gpu_box() {
+    let mut st = tab_state(view::Tab::Gpu);
+    insta::assert_snapshot!(render(&mut st, 160, 40));
+}
+
+/// The hardware box goes over the Processes and GPU tables from 35 body rows (23 for the box's
+/// full detail plus 12 for the table); below that the tab is the table alone, as before.
+#[test]
+fn hardware_box_needs_35_body_rows() {
+    for (tab, title) in [(view::Tab::Processes, "cpu · "), (view::Tab::Gpu, "gpu · ")] {
+        let mut st = tab_state(tab);
+        // Body = height - tab row - footer.
+        assert!(
+            render(&mut st, 160, 37).contains(title),
+            "{tab:?} at 35 body rows"
+        );
+        let mut st = tab_state(tab);
+        assert!(
+            !render(&mut st, 160, 36).contains(title),
+            "{tab:?} at 34 body rows"
+        );
+    }
+}
+
+#[test]
 fn aba_gpu() {
     let mut st = tab_state(view::Tab::Gpu);
     st.runtimes.insert(
@@ -3354,23 +3385,9 @@ fn juncao_rapida_lenta_por_indice_e_modelo() {
     assert!(readings.contains(&(0, false)), "{readings:?}");
 }
 
-/// Capturas da documentação (`docs/images/*.png`): escreve o HTML de cada aba, com os dados
-/// fixos destes testes, em `WINTOP_SHOTS_DIR`; `scripts/screenshots.ps1` passa pelo navegador
-/// headless em 2× DPI. Rodar a cada release (o rodapé mostra a versão).
-#[test]
-#[ignore = "gera as capturas da documentação (scripts/screenshots.ps1)"]
-fn capturas_da_documentacao() {
-    let dir = std::path::PathBuf::from(
-        std::env::var("WINTOP_SHOTS_DIR").expect("WINTOP_SHOTS_DIR com a pasta de saída"),
-    );
-    std::fs::create_dir_all(&dir).expect("pasta das capturas");
-    // Com NO_COLOR a interface cai no modo monocromático (seleção invertida): captura errada.
-    assert!(
-        !super::theme::no_color(),
-        "NO_COLOR definido: limpe a variável antes (scripts/screenshots.ps1 já limpa)"
-    );
-    // Jogo D3D12 pelo ETW com DLSS Frame Generation 4x (o que a Geral tem de mais completo),
-    // com curvas suaves de carga (o fixture dos snapshots usa rampas, ruins de ver).
+/// Overview screenshot state: a D3D12 game through ETW with DLSS Frame Generation 4x (the most
+/// complete Overview) and smooth load curves (the snapshot fixture uses ramps, poor to look at).
+fn overview_shot_state() -> State {
     let mut st = State::new(1000);
     let wave = |i: u32, period: f64, phase: f64| {
         (0.5 + 0.5 * (f64::from(i) / period * std::f64::consts::TAU + phase).sin()).clamp(0.0, 1.0)
@@ -3424,17 +3441,45 @@ fn capturas_da_documentacao() {
         st.push_fps(s);
     }
     st.slow = Some(slow().into());
+    st
+}
+
+/// Capturas da documentação (`docs/images/*.png`): escreve o HTML de cada aba, com os dados
+/// fixos destes testes, em `WINTOP_SHOTS_DIR`; `scripts/screenshots.ps1` passa pelo navegador
+/// headless em 2× DPI. Rodar a cada release (o rodapé mostra a versão).
+#[test]
+#[ignore = "gera as capturas da documentação (scripts/screenshots.ps1)"]
+fn capturas_da_documentacao() {
+    let dir = std::path::PathBuf::from(
+        std::env::var("WINTOP_SHOTS_DIR").expect("WINTOP_SHOTS_DIR com a pasta de saída"),
+    );
+    std::fs::create_dir_all(&dir).expect("pasta das capturas");
+    // Com NO_COLOR a interface cai no modo monocromático (seleção invertida): captura errada.
+    assert!(
+        !super::theme::no_color(),
+        "NO_COLOR definido: limpe a variável antes (scripts/screenshots.ps1 já limpa)"
+    );
+    let mut st = overview_shot_state();
     st.clock = "20:15:42".into();
     let mut shots = vec![("overview", st, 160u16, 48u16)];
     for (name, tab, w, h) in [
-        ("processes", view::Tab::Processes, 190, 16),
-        ("gpu", view::Tab::Gpu, 160, 20),
+        ("processes", view::Tab::Processes, 190, 44),
+        ("gpu", view::Tab::Gpu, 160, 44),
         ("sensors", view::Tab::Sensors, 160, 30),
     ] {
         let mut st = if tab == view::Tab::Sensors {
             sensors_shot_state()
         } else {
-            tab_state(tab)
+            // The Overview history, so the CPU and GPU boxes over the tables show real curves.
+            let mut st = overview_shot_state();
+            st.set_tab(tab);
+            let mut s = slow();
+            s.procs = Some(Ok(proc_list()));
+            if let Ok(g) = &mut s.gpus {
+                g[0].procs = Some(Ok(gpu_list()));
+            }
+            st.push_slow(s);
+            st
         };
         st.clock = "20:15:42".into();
         if tab == view::Tab::Gpu {
