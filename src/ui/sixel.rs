@@ -177,24 +177,11 @@ pub fn record_graph(graph: &Graph<'_>, area: Rect) {
     } else {
         1.0
     };
-    let tail = tail_slice(graph.samples, slots);
-    let samples: Vec<f64> = tail
-        .iter()
-        .map(|&v| {
-            let scaled = v / scale;
-            if scaled.is_finite() {
-                scaled.max(0.0)
-            } else {
-                0.0
-            }
-        })
-        .collect();
-    let under = graph.under.map(|u| {
-        let u_tail = tail_slice(u, slots);
-        u_tail
+    let scaled = |s: crate::ui::widgets::Samples<'_>| -> Vec<f64> {
+        s.tail(slots)
             .iter()
-            .map(|&v| {
-                let scaled = v / scale;
+            .map(|v| {
+                let scaled = f64::from(v) / scale;
                 if scaled.is_finite() {
                     scaled.max(0.0)
                 } else {
@@ -202,7 +189,9 @@ pub fn record_graph(graph: &Graph<'_>, area: Rect) {
                 }
             })
             .collect()
-    });
+    };
+    let samples = scaled(graph.samples);
+    let under = graph.under.map(scaled);
     QUEUE.with(|q| {
         q.borrow_mut().items.push(SixelItem::Graph(SixelPlot {
             rect: area,
@@ -273,14 +262,6 @@ pub fn take_items() -> Vec<SixelItem> {
         q.keep = false;
         std::mem::take(&mut q.items)
     })
-}
-
-fn tail_slice(s: &[f64], max: usize) -> &[f64] {
-    if s.len() > max {
-        &s[s.len() - max..]
-    } else {
-        s
-    }
 }
 
 fn rgb_u8(c: Color) -> (u8, u8, u8) {

@@ -538,7 +538,10 @@ pub(super) fn draw_gpu_detail_drawer(
             );
             let g_rect = Rect::new(col.x + lw, col.y, col.width - lw, col.height);
             let cap = max_v.max(1.0);
-            let norm: Vec<f64> = data.iter().map(|&v| (v / cap).clamp(0.0, 1.0)).collect();
+            let norm: Vec<f32> = data
+                .iter()
+                .map(|&v| (v / cap).clamp(0.0, 1.0) as f32)
+                .collect();
             frame.render_widget(Graph::new(&norm, color), g_rect);
         };
 

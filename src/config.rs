@@ -9,9 +9,9 @@
 //! - Arquivo com erro de sintaxe: o wintop abre com os padrões, avisa e **não grava** por cima
 //!   (a edição do usuário não se perde).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, mpsc};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use toml_edit::{Array, DocumentMut, Item, Value, value};
 
@@ -359,27 +359,48 @@ fn template(c: &Config) -> String {
 const DIR: &str = "wintop";
 const FILE: &str = "config.toml";
 
-/// Onde mora o `config.toml`: subpasta em `AppData\Roaming` ou a própria pasta do exe (portátil).
+/// Where `config.toml` lives, with its full path computed once (the reload check reads its date
+/// every 2 s without building a path).
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum ConfigDir {
-    /// `<base>\<dir>` (ex.: `AppData\Roaming\wintop`, ou pasta de teste dentro de `Roaming`).
+struct ConfigDir {
+    place: Place,
+    file: PathBuf,
+}
+
+/// A subfolder of `AppData\Roaming` or the exe's own folder (portable).
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Place {
+    /// `<base>\<dir>` (e.g. `AppData\Roaming\wintop`, or a test folder inside `Roaming`).
     Roaming { base: PathBuf, dir: String },
-    /// Pasta do próprio exe no modo portátil (inclusive raiz de unidade, ex.: `D:\`).
+    /// The exe's own folder in portable mode (a drive root too, e.g. `D:\`).
     Portable(PathBuf),
 }
 
 impl ConfigDir {
-    fn file_path(&self) -> PathBuf {
-        match self {
-            Self::Roaming { base, dir } => base.join(dir).join(FILE),
-            Self::Portable(d) => d.join(FILE),
+    fn roaming(base: PathBuf, dir: String) -> Self {
+        let file = base.join(&dir).join(FILE);
+        Self {
+            place: Place::Roaming { base, dir },
+            file,
         }
     }
 
+    fn portable(dir: PathBuf) -> Self {
+        let file = dir.join(FILE);
+        Self {
+            place: Place::Portable(dir),
+            file,
+        }
+    }
+
+    fn file_path(&self) -> &Path {
+        &self.file
+    }
+
     fn open(&self, create: bool) -> Result<Option<crate::userfile::UserDir>, String> {
-        match self {
-            Self::Portable(d) => crate::userfile::UserDir::open_exe_dir(d).map(Some),
-            Self::Roaming { base, dir } => crate::userfile::UserDir::open(base, dir, create),
+        match &self.place {
+            Place::Portable(d) => crate::userfile::UserDir::open_exe_dir(d).map(Some),
+            Place::Roaming { base, dir } => crate::userfile::UserDir::open(base, dir, create),
         }
     }
 
@@ -393,11 +414,10 @@ impl ConfigDir {
     }
 }
 
-/// Configuração carregada: os valores, o documento (para regravar mantendo comentários) e
-/// os avisos (valores inválidos, arquivo com erro).
+/// Loaded configuration: the values and the warnings (invalid values, broken file). The TOML
+/// document is not kept: a save reads the file again to keep comments and formatting.
 pub struct Loaded {
     pub config: Config,
-    doc: Option<DocumentMut>,
     /// Localização do config (`AppData\Roaming\wintop` ou pasta portátil).
     loc: Option<ConfigDir>,
     /// Problemas encontrados ao ler (a interface mostra o primeiro).
@@ -412,7 +432,6 @@ impl Loaded {
     pub(crate) fn in_memory(config: Config) -> Self {
         Self {
             config,
-            doc: None,
             loc: None,
             warnings: Vec::new(),
             writable: false,
@@ -436,12 +455,9 @@ pub fn set_portable(dir: PathBuf) {
 /// Local do config: pasta do exe no modo portátil, senão `%APPDATA%\wintop`.
 fn home() -> Option<ConfigDir> {
     if let Some(d) = PORTABLE.get() {
-        return Some(ConfigDir::Portable(d.clone()));
+        return Some(ConfigDir::portable(d.clone()));
     }
-    Some(ConfigDir::Roaming {
-        base: roaming()?,
-        dir: DIR.to_string(),
-    })
+    Some(ConfigDir::roaming(roaming()?, DIR.to_string()))
 }
 
 /// Abre a pasta do config (`%APPDATA%\wintop` ou a pasta do exe no modo portátil) pelo
@@ -455,7 +471,7 @@ pub fn open_home_dir(create: bool) -> Result<Option<crate::userfile::UserDir>, S
 
 /// Caminho do arquivo, para exibir: `%APPDATA%\wintop\config.toml` (ou o portátil).
 pub fn default_path() -> Option<PathBuf> {
-    home().map(|loc| loc.file_path())
+    home().map(|loc| loc.file)
 }
 
 /// Opens the configuration folder in Explorer (with `config.toml` selected when it exists).
@@ -500,10 +516,7 @@ pub fn load_home(create: bool) -> Loaded {
 #[cfg(test)]
 fn load_in(base: Option<PathBuf>, dir_name: &str, create: bool) -> Loaded {
     load_at(
-        base.map(|b| ConfigDir::Roaming {
-            base: b,
-            dir: dir_name.to_string(),
-        }),
+        base.map(|b| ConfigDir::roaming(b, dir_name.to_string())),
         create,
     )
 }
@@ -511,7 +524,6 @@ fn load_in(base: Option<PathBuf>, dir_name: &str, create: bool) -> Loaded {
 fn load_at(loc: Option<ConfigDir>, create: bool) -> Loaded {
     let mut l = Loaded {
         config: Config::default(),
-        doc: None,
         loc: loc.clone(),
         warnings: Vec::new(),
         writable: loc.is_some(),
@@ -541,7 +553,6 @@ fn load_at(loc: Option<ConfigDir>, create: bool) -> Loaded {
                 l.warnings.push(format!("config: could not create it: {e}"));
                 l.writable = false;
             }
-            l.doc = text.parse().ok();
             return l;
         }
         Err(e) => {
@@ -552,20 +563,21 @@ fn load_at(loc: Option<ConfigDir>, create: bool) -> Loaded {
         }
     };
     match text.parse::<DocumentMut>() {
-        Ok(doc) => {
-            l.config = from_doc(&doc, &mut l.warnings);
-            l.doc = Some(doc);
-        }
+        Ok(doc) => l.config = from_doc(&doc, &mut l.warnings),
         Err(e) => {
-            let first = e.to_string().lines().next().unwrap_or_default().to_string();
             l.warnings.push(format!(
                 "config: syntax error ({}); defaults, not saved",
-                crate::win::printable(&first)
+                syntax_error(&e)
             ));
             l.writable = false;
         }
     }
     l
+}
+
+/// First line of a TOML parse error, safe to show.
+fn syntax_error(e: &toml_edit::TomlError) -> String {
+    crate::win::printable(e.to_string().lines().next().unwrap_or_default())
 }
 
 /// Valores do documento; o que for inválido fica no padrão, com aviso.
@@ -823,39 +835,44 @@ fn update_doc(doc: &mut DocumentMut, c: &Config) {
     }
 }
 
-/// Gravação de `config.toml` já serializada em memória, pronta para ir para o disco em outra
-/// thread sem travar a interface.
+/// A pending `config.toml` save, written off the UI thread.
 struct SaveJob {
     loc: ConfigDir,
-    text: String,
     config: Config,
 }
 
 impl SaveJob {
+    /// Reads the file again, applies the values the UI changes (comments and the user's
+    /// formatting stay), writes it atomically and drops the document. A missing file is
+    /// created from the template; a file with a syntax error is never overwritten.
     fn write(&self) -> Result<(), String> {
-        self.loc
-            .open(true)?
-            .ok_or("config folder not created")?
-            .write(FILE, &self.text)
+        let dir = self.loc.open(true)?.ok_or("config folder not created")?;
+        let mut doc = match dir.read(FILE, MAX_BYTES)? {
+            Some(text) => text.parse::<DocumentMut>().map_err(|e| {
+                format!(
+                    "config not saved, syntax error in the file: {}",
+                    syntax_error(&e)
+                )
+            })?,
+            None => template(&self.config).parse().unwrap_or_default(),
+        };
+        update_doc(&mut doc, &self.config);
+        let text = doc.to_string();
+        drop(doc);
+        dir.write(FILE, &text)
     }
 }
 
 impl Loaded {
-    /// Atualiza o documento em memória e devolve a gravação pronta para o disco.
+    /// Takes the new values and returns the save for the disk.
     fn prepare_save(&mut self, c: &Config) -> Result<SaveJob, String> {
         if !self.writable {
             return Err("config not saved (see the warning)".into());
         }
         let loc = self.loc.clone().ok_or("no AppData folder")?;
-        let doc = self
-            .doc
-            .get_or_insert_with(|| template(c).parse().unwrap_or_default());
-        update_doc(doc, c);
-        let text = doc.to_string();
         self.config = c.clone();
         Ok(SaveJob {
             loc,
-            text,
             config: c.clone(),
         })
     }
@@ -888,7 +905,23 @@ pub enum StoreEvent {
 struct PendingSave {
     latest: Option<(u64, SaveJob)>,
     closed: bool,
+    /// The `cfg-save` worker is running (it clears this itself, under the lock, when it exits
+    /// idle, so a save never lands in a queue nobody reads).
+    running: bool,
 }
+
+/// How long the `cfg-save` worker waits for another save before exiting (saves come in bursts:
+/// `+`/`-`, the Options menu, the window placement).
+const WORKER_IDLE: Duration = Duration::from_secs(5);
+
+/// Stack of the `cfg-save` worker: it only parses, edits and writes a file of at most
+/// `MAX_BYTES`. The worst case is an array nested up to `toml_edit`'s limit (80): measured at
+/// 64-96 KiB in release and 128-512 KiB in debug builds (unoptimized frames).
+const WORKER_STACK: usize = if cfg!(debug_assertions) {
+    1 << 20
+} else {
+    256 << 10
+};
 
 type SaveResult = (u64, Config, Result<(), String>, Option<SystemTime>);
 
@@ -903,6 +936,8 @@ pub struct Store {
     results: mpsc::Receiver<SaveResult>,
     results_tx: mpsc::Sender<SaveResult>,
     join: Option<std::thread::JoinHandle<()>>,
+    /// Idle time before the worker exits (`WORKER_IDLE`; shorter in tests).
+    idle: Duration,
 }
 
 impl Store {
@@ -919,6 +954,7 @@ impl Store {
             Mutex::new(PendingSave {
                 latest: None,
                 closed: false,
+                running: false,
             }),
             Condvar::new(),
         ));
@@ -931,6 +967,7 @@ impl Store {
             results,
             results_tx,
             join: None,
+            idle: WORKER_IDLE,
         }
     }
 
@@ -953,14 +990,19 @@ impl Store {
         self.loaded.writable
     }
 
-    fn ensure_worker(&mut self) -> bool {
-        if self.join.is_some() {
-            return true;
+    /// Starts the `cfg-save` worker (the caller already set `running` under the lock). It
+    /// exits after `idle` without a save; the next save starts a new one.
+    fn spawn_worker(&mut self) -> bool {
+        // A worker that exited idle: its handle is joined (it already returned) and replaced.
+        if let Some(old) = self.join.take() {
+            let _ = old.join();
         }
         let shared = Arc::clone(&self.pending);
         let tx = self.results_tx.clone();
+        let idle = self.idle;
         let spawned = std::thread::Builder::new()
             .name("cfg-save".into())
+            .stack_size(WORKER_STACK)
             .spawn(move || {
                 let (lock, cvar) = &*shared;
                 loop {
@@ -973,11 +1015,17 @@ impl Store {
                                 break item;
                             }
                             if guard.closed {
+                                guard.running = false;
                                 return;
                             }
-                            guard = cvar
-                                .wait(guard)
+                            let (g, wait) = cvar
+                                .wait_timeout(guard, idle)
                                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+                            guard = g;
+                            if wait.timed_out() && guard.latest.is_none() && !guard.closed {
+                                guard.running = false;
+                                return;
+                            }
                         }
                     };
                     let r = job.write();
@@ -1006,19 +1054,31 @@ impl Store {
         };
         self.seq += 1;
         let seq = self.seq;
-        if self.ensure_worker() {
-            let (lock, cvar) = &*self.pending;
+        let (lock, cvar) = &*self.pending;
+        let start = {
             let mut guard = lock
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             guard.latest = Some((seq, job));
             cvar.notify_one();
-            None
-        } else {
-            let r = job.write();
-            let mtime = r.is_ok().then(|| job.loc.mtime()).flatten();
-            self.finish_save(seq, job.config, r, mtime)
+            !std::mem::replace(&mut guard.running, true)
+        };
+        if !start || self.spawn_worker() {
+            return None;
         }
+        // No thread: write here.
+        let (lock, _) = &*self.pending;
+        let item = {
+            let mut guard = lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.running = false;
+            guard.latest.take()
+        };
+        let (seq, job) = item?;
+        let r = job.write();
+        let mtime = r.is_ok().then(|| job.loc.mtime()).flatten();
+        self.finish_save(seq, job.config, r, mtime)
     }
 
     fn finish_save(
@@ -1322,7 +1382,7 @@ mod tests {
 
     #[test]
     fn caminho_portatil_na_raiz_do_disco() {
-        let loc = ConfigDir::Portable(PathBuf::from(r"D:\"));
+        let loc = ConfigDir::portable(PathBuf::from(r"D:\"));
         assert_eq!(loc.file_path(), PathBuf::from(r"D:\config.toml"));
     }
 
@@ -1351,10 +1411,7 @@ mod tests {
         let t = temp("store");
         std::fs::create_dir_all(t.file.parent().expect("pasta")).expect("pasta");
         std::fs::write(&t.file, "# comentario preservado\ninterval_ms = 500\n").expect("escrita");
-        let loc = ConfigDir::Roaming {
-            base: t.base.clone(),
-            dir: t.dir.clone(),
-        };
+        let loc = ConfigDir::roaming(t.base.clone(), t.dir.clone());
         let mut store = Store::from_loaded(loc.load(true));
         assert!(store.writable());
         assert_eq!(store.config().interval_ms, 500);
@@ -1385,7 +1442,6 @@ mod tests {
         // Erro de gravação reverte `config()` para o estado persistido.
         let mut store_ro = Store::from_loaded(Loaded {
             config: Config::default(),
-            doc: None,
             loc: None,
             warnings: Vec::new(),
             writable: true,
@@ -1403,6 +1459,113 @@ mod tests {
         assert!(!nw.writable());
         assert_eq!(nw.save(&bad), None);
         assert_eq!(nw.config().interval_ms, DEFAULT_INTERVAL_MS);
+    }
+
+    /// Waits for the background save result.
+    fn wait_saved(store: &mut Store) -> Vec<StoreEvent> {
+        for _ in 0..500 {
+            let ev = store.poll();
+            if !ev.is_empty() {
+                return ev;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("no save result");
+    }
+
+    fn worker_running(store: &Store) -> bool {
+        store
+            .pending
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .running
+    }
+
+    /// The `cfg-save` worker exits after its idle time, and a later save starts a new one.
+    #[test]
+    fn save_worker_exits_idle_and_respawns() {
+        let t = temp("idle");
+        std::fs::create_dir_all(t.file.parent().expect("folder")).expect("folder");
+        std::fs::write(&t.file, "# kept\ninterval_ms = 500\n").expect("write");
+        let loc = ConfigDir::roaming(t.base.clone(), t.dir.clone());
+        let mut store = Store::from_loaded(loc.load(true));
+        store.idle = Duration::from_millis(50);
+        let mut c = store.config().clone();
+        c.interval_ms = 700;
+        assert_eq!(store.save(&c), None);
+        assert_eq!(wait_saved(&mut store), vec![StoreEvent::Saved]);
+        for _ in 0..200 {
+            if store
+                .join
+                .as_ref()
+                .is_some_and(std::thread::JoinHandle::is_finished)
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            store
+                .join
+                .as_ref()
+                .is_some_and(std::thread::JoinHandle::is_finished),
+            "worker did not exit"
+        );
+        assert!(!worker_running(&store));
+        c.interval_ms = 900;
+        assert_eq!(store.save(&c), None);
+        assert!(worker_running(&store));
+        assert_eq!(wait_saved(&mut store), vec![StoreEvent::Saved]);
+        drop(store);
+        let text = std::fs::read_to_string(&t.file).expect("read");
+        assert!(
+            text.contains("# kept") && text.contains("interval_ms = 900"),
+            "{text}"
+        );
+    }
+
+    /// A file broken after it was loaded is not overwritten by the worker; a deeply nested
+    /// one is parsed on the worker's small stack without overflowing; a deleted one comes back
+    /// from the template.
+    #[test]
+    fn save_rereads_the_file() {
+        let t = temp("reread");
+        std::fs::create_dir_all(t.file.parent().expect("folder")).expect("folder");
+        std::fs::write(&t.file, "interval_ms = 500\n").expect("write");
+        let loc = ConfigDir::roaming(t.base.clone(), t.dir.clone());
+        let mut store = Store::from_loaded(loc.load(true));
+        let broken = "interval_ms = = 3\n";
+        std::fs::write(&t.file, broken).expect("write");
+        let mut c = store.config().clone();
+        c.interval_ms = 700;
+        assert_eq!(store.save(&c), None);
+        let ev = wait_saved(&mut store);
+        assert!(
+            matches!(&ev[..], [StoreEvent::SaveFailed(e)] if e.contains("syntax error")),
+            "{ev:?}"
+        );
+        assert_eq!(store.config().interval_ms, 500, "rolled back");
+        assert_eq!(std::fs::read_to_string(&t.file).expect("read"), broken);
+        // Deepest nesting `toml_edit` accepts (saved), then far beyond it (refused): neither
+        // overflows the worker's stack.
+        for (depth, saved) in [(79, true), (5000, false)] {
+            let deep = format!("x = {}{}\n", "[".repeat(depth), "]".repeat(depth));
+            std::fs::write(&t.file, &deep).expect("write");
+            c.interval_ms += 100;
+            assert_eq!(store.save(&c), None);
+            let ev = wait_saved(&mut store);
+            assert_eq!(ev == [StoreEvent::Saved], saved, "depth {depth}: {ev:?}");
+        }
+        std::fs::remove_file(&t.file).expect("remove");
+        c.interval_ms = 1100;
+        assert_eq!(store.save(&c), None);
+        assert_eq!(wait_saved(&mut store), vec![StoreEvent::Saved]);
+        let text = std::fs::read_to_string(&t.file).expect("read");
+        assert!(
+            text.contains("interval_ms = 1100") && text.contains("\"discord.exe\""),
+            "{text}"
+        );
     }
 }
 

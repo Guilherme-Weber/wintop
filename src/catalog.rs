@@ -677,7 +677,7 @@ impl GpuSlow {
         });
         metric(v, "vram", "VRAM by kind", &self.vram, vram);
         metric(v, "shared", "Shared by kind", &self.shared, vram);
-        if let Some(procs) = &self.procs {
+        if let Some(procs) = self.procs.as_deref() {
             metric(v, "procs", "Processes", procs, |l| {
                 let busy = l
                     .iter()

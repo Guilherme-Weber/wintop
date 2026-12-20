@@ -1,6 +1,5 @@
 //! Estado da interface: últimas coletas, histórico dos gráficos, extremos da sessão e seleção.
 
-use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
@@ -19,6 +18,7 @@ use crate::config::GraphWindow;
 use crate::i18n::Lang;
 use crate::model::{Disk, DiskTemp, Fast, Fps, Gpu, GpuProc, GpuSlow, Metric, Proc, Slow, View};
 use crate::ui::glyphs::Symbols;
+use crate::ui::widgets::Samples;
 
 /// Preferences editable from the UI (Options menu and +/-) and persisted to `config.toml`.
 /// The controller compares before and after each key or click (`derive_effects`) to emit runtime
@@ -105,24 +105,23 @@ impl SensorsView {
 /// Histórico de longo prazo de um sensor de temperatura em °C (5 s/balde, até 1 hora).
 /// Guarda o máximo observado dentro de cada balde para preservar picos curtos.
 #[derive(Clone, Default)]
-pub(super) struct TempSeries(VecDeque<f64>);
+pub(super) struct TempSeries(VecDeque<f32>);
 
 impl TempSeries {
     fn push_bucket(&mut self, v: f64) {
-        if self.0.len() == TEMP_HISTORY {
-            self.0.pop_front();
-        }
-        self.0.push_back(if v.is_finite() { v } else { f64::NAN });
+        let v = if v.is_finite() { narrow(v) } else { f32::NAN };
+        push_ring(&mut self.0, TEMP_HISTORY, v);
     }
 
     fn update_current(&mut self, v: f64) {
         if !v.is_finite() {
             return;
         }
+        let v = narrow(v);
         match self.0.back_mut() {
             Some(last) if last.is_finite() => *last = last.max(v),
             Some(last) => *last = v,
-            None => self.push_bucket(v),
+            None => push_ring(&mut self.0, TEMP_HISTORY, v),
         }
     }
 
@@ -133,17 +132,17 @@ impl TempSeries {
     /// Normaliza os valores em `20 °C..=limit` para `0..=1`, reduzindo por max-pooling quando há
     /// mais amostras do que `max_points` (ex.: `2 * largura` em braille) para caber toda a janela
     /// acumulada (até 1 h) sem perder picos.
-    pub(super) fn sample_normalized(&self, limit: f64, max_points: usize) -> Vec<f64> {
+    pub(super) fn sample_normalized(&self, limit: f64, max_points: usize) -> Vec<f32> {
         let n = self.0.len();
         if n == 0 || max_points == 0 {
             return Vec::new();
         }
         let span = (limit - 20.0).max(1.0);
-        let norm = |t: f64| {
+        let norm = |t: f32| {
             if t.is_finite() {
-                ((t - 20.0) / span).clamp(0.0, 1.0)
+                ((f64::from(t) - 20.0) / span).clamp(0.0, 1.0) as f32
             } else {
-                f64::NAN
+                f32::NAN
             }
         };
         if n <= max_points {
@@ -153,7 +152,7 @@ impl TempSeries {
         for i in 0..max_points {
             let start = i * n / max_points;
             let end = ((i + 1) * n / max_points).max(start + 1).min(n);
-            let mut best = f64::NAN;
+            let mut best = f32::NAN;
             for &v in self.0.range(start..end) {
                 if v.is_finite() {
                     best = if best.is_finite() { best.max(v) } else { v };
@@ -467,64 +466,126 @@ pub enum Tab {
     Events,
 }
 
+/// Narrows a sample to the `f32` history: NaN stays a gap, a finite value beyond the `f32` range
+/// clamps to `f32::MIN`/`f32::MAX` (never becomes infinite), and an infinity becomes `0.0` (as in
+/// `Series::push`).
+fn narrow(v: f64) -> f32 {
+    if v.is_nan() {
+        f32::NAN
+    } else if v.is_finite() {
+        v.clamp(f64::from(f32::MIN), f64::from(f32::MAX)) as f32
+    } else {
+        0.0
+    }
+}
+
+/// `gaps` unstored leading gaps and both halves of a ring buffer as one zero-copy view.
+fn ring(gaps: usize, d: &VecDeque<f32>) -> Samples<'_> {
+    let (a, b) = d.as_slices();
+    Samples::with_gaps(gaps, a, b)
+}
+
+/// Pushes to a bounded ring: O(1), never moves the stored samples.
+fn push_ring(d: &mut VecDeque<f32>, cap: usize, v: f32) {
+    if d.len() == cap {
+        d.pop_front();
+    }
+    d.push_back(v);
+}
+
+/// Pushes to a bounded ring preceded by `gaps` unstored leading gaps: the oldest gap leaves
+/// first when the whole is full.
+fn push_after_gaps(gaps: &mut usize, d: &mut VecDeque<f32>, cap: usize, v: f32) {
+    if *gaps > 0 && *gaps + d.len() >= cap {
+        *gaps -= 1;
+    }
+    push_ring(d, cap, v);
+}
+
+/// Graph samples of a window: borrowed from the ring (`GraphWindow::Auto`, no allocation) or
+/// resampled (fixed windows).
+#[derive(Debug)]
+pub(super) enum GraphPts<'a> {
+    Borrowed(Samples<'a>),
+    Owned(Vec<f32>),
+}
+
+impl GraphPts<'_> {
+    pub(super) fn samples(&self) -> Samples<'_> {
+        match self {
+            Self::Borrowed(s) => *s,
+            Self::Owned(v) => Samples::from(v.as_slice()),
+        }
+    }
+}
+
+impl<'a> From<&'a GraphPts<'_>> for Samples<'a> {
+    fn from(p: &'a GraphPts<'_>) -> Self {
+        p.samples()
+    }
+}
+
 /// Série com tamanho limitado (anel rápido de `HISTORY` pontos + anel grosso de 5 s até 15 min).
+/// Leading gaps (`NaN` before the first value) are counted, not stored: a series that never had
+/// a value (a disconnected NIC, an engine slot the GPU lacks) holds no heap memory, and readers
+/// see exactly the same samples (index-aligned, e.g. the real FPS under the FPS graph).
 #[derive(Default)]
 pub struct Series {
-    pub(super) raw: VecDeque<f64>,
-    coarse: VecDeque<f64>,
+    raw: VecDeque<f32>,
+    coarse: VecDeque<f32>,
+    /// Leading gaps before `raw` (at most `HISTORY` in total with it).
+    gaps: usize,
+    /// Leading gap buckets before `coarse` (at most `COARSE_HISTORY` in total with it).
+    coarse_gaps: usize,
 }
 
 impl Series {
     pub fn push(&mut self, v: f64) {
-        if self.raw.len() == HISTORY {
-            self.raw.pop_front();
-        }
         // NaN = coleta sem valor: lacuna no gráfico (um 0 falso pareceria uso zero).
-        self.raw
-            .push_back(if v.is_finite() || v.is_nan() { v } else { 0.0 });
-        // Mantém a fatia única contígua na escrita (1×/tick) para o desenho ler via `&self`.
-        self.raw.make_contiguous();
+        let v = narrow(v);
+        if self.raw.is_empty() && v.is_nan() {
+            self.gaps = (self.gaps + 1).min(HISTORY);
+        } else {
+            push_after_gaps(&mut self.gaps, &mut self.raw, HISTORY, v);
+        }
     }
 
     /// Pushes `v` to the fast ring and updates the 5 s max-pooled coarse ring (opening a new
     /// coarse bucket when `new_bucket` is true or the coarse ring is empty).
     pub(super) fn push_timed(&mut self, v: f64, new_bucket: bool) {
         self.push(v);
-        let c = if v.is_finite() { v } else { f64::NAN };
-        if new_bucket || self.coarse.is_empty() {
-            if self.coarse.len() == COARSE_HISTORY {
-                self.coarse.pop_front();
+        let c = if v.is_finite() { narrow(v) } else { f32::NAN };
+        if new_bucket || self.coarse.len() + self.coarse_gaps == 0 {
+            if self.coarse.is_empty() && c.is_nan() {
+                self.coarse_gaps = (self.coarse_gaps + 1).min(COARSE_HISTORY);
+            } else {
+                push_after_gaps(&mut self.coarse_gaps, &mut self.coarse, COARSE_HISTORY, c);
             }
-            self.coarse.push_back(c);
-            self.coarse.make_contiguous();
-        } else if c.is_finite()
-            && let Some(last) = self.coarse.back_mut()
-        {
-            *last = if last.is_finite() { last.max(c) } else { c };
+        } else if c.is_finite() {
+            if let Some(last) = self.coarse.back_mut() {
+                *last = if last.is_finite() { last.max(c) } else { c };
+            } else {
+                // The current bucket is a counted gap: the value replaces it.
+                self.coarse_gaps -= 1;
+                self.coarse.push_back(c);
+            }
         }
     }
 
     pub(super) fn clear(&mut self) {
-        self.raw.clear();
-        self.coarse.clear();
+        *self = Self::default();
     }
 
     pub(super) fn is_empty(&self) -> bool {
-        self.raw.is_empty()
+        self.raw.is_empty() && self.gaps == 0
     }
 
-    pub(super) fn values(&self) -> &[f64] {
-        debug_assert!(self.raw.as_slices().1.is_empty());
-        self.raw.as_slices().0
-    }
-
-    fn coarse_values(&self) -> &[f64] {
-        debug_assert!(self.coarse.as_slices().1.is_empty());
-        self.coarse.as_slices().0
+    pub(super) fn values(&self) -> Samples<'_> {
+        ring(self.gaps, &self.raw)
     }
 
     /// Selects the ring buffer and total sample span for a fixed `window` (`1m`/`5m`/`15m`).
-    fn source_for_window(&self, window: GraphWindow, interval_ms: u64) -> (&[f64], usize) {
+    fn source_for_window(&self, window: GraphWindow, interval_ms: u64) -> (Samples<'_>, usize) {
         let secs = window.secs().unwrap_or(60);
         let span_ms = secs * 1000;
         let step_ms = interval_ms.max(100);
@@ -532,7 +593,7 @@ impl Series {
             (self.values(), (span_ms / step_ms).max(1) as usize)
         } else {
             (
-                self.coarse_values(),
+                ring(self.coarse_gaps, &self.coarse),
                 (span_ms / COARSE_STEP_MS).max(1) as usize,
             )
         }
@@ -546,14 +607,14 @@ impl Series {
         window: GraphWindow,
         interval_ms: u64,
         slots: usize,
-    ) -> Cow<'_, [f64]> {
+    ) -> GraphPts<'_> {
         if window == GraphWindow::Auto || slots == 0 {
-            return Cow::Borrowed(self.values());
+            return GraphPts::Borrowed(self.values());
         }
         let (src, win_len) = self.source_for_window(window, interval_ms);
-        let tail = &src[src.len().saturating_sub(win_len)..];
+        let tail = src.tail(win_len);
         if tail.is_empty() {
-            return Cow::Borrowed(&[]);
+            return GraphPts::Borrowed(Samples::default());
         }
         let pad = win_len - tail.len();
         let mut out = Vec::with_capacity(slots);
@@ -563,27 +624,23 @@ impl Series {
             let s = start.max(pad);
             let e = end.max(pad);
             if s >= e {
-                out.push(f64::NAN);
+                out.push(f32::NAN);
                 continue;
             }
-            let mut best = f64::NAN;
-            for &v in &tail[(s - pad)..(e - pad)] {
+            let mut best = f32::NAN;
+            for v in ((s - pad)..(e - pad)).filter_map(|k| tail.get(k)) {
                 if v.is_finite() {
                     best = if best.is_finite() { best.max(v) } else { v };
                 }
             }
             out.push(best);
         }
-        Cow::Owned(out)
+        GraphPts::Owned(out)
     }
 
     /// Maior valor entre as últimas `n` amostras.
     pub(super) fn max_of(&self, n: usize) -> f64 {
-        let v = self.values();
-        v[v.len().saturating_sub(n)..]
-            .iter()
-            .copied()
-            .fold(0.0, f64::max)
+        max_finite(self.values().tail(n))
     }
 
     /// Maximum finite value in the visible graph window.
@@ -597,10 +654,7 @@ impl Series {
             return self.max_of(auto_samples);
         }
         let (src, win_len) = self.source_for_window(window, interval_ms);
-        src[src.len().saturating_sub(win_len)..]
-            .iter()
-            .copied()
-            .fold(0.0, f64::max)
+        max_finite(src.tail(win_len))
     }
 
     /// Há ao menos um ponto finito na série inteira (falso quando só sobraram lacunas `NaN`).
@@ -610,11 +664,7 @@ impl Series {
 
     /// Há ao menos um ponto finito nas últimas `n` amostras (janela visível do gráfico).
     pub(super) fn has_finite_in(&self, n: usize) -> bool {
-        let len = self.raw.len();
-        self.raw
-            .iter()
-            .skip(len.saturating_sub(n))
-            .any(|v| v.is_finite())
+        self.values().tail(n).iter().any(f32::is_finite)
     }
 
     /// Whether there is at least one finite sample in the visible graph window.
@@ -628,10 +678,13 @@ impl Series {
             return self.has_finite_in(auto_samples);
         }
         let (src, win_len) = self.source_for_window(window, interval_ms);
-        src[src.len().saturating_sub(win_len)..]
-            .iter()
-            .any(|v| v.is_finite())
+        src.tail(win_len).iter().any(f32::is_finite)
     }
+}
+
+/// Largest sample, at least 0 (gaps ignored).
+fn max_finite(s: Samples<'_>) -> f64 {
+    f64::from(s.iter().fold(0.0_f32, f32::max))
 }
 
 /// Mínimo e máximo da sessão (zerados com `r`).
@@ -718,7 +771,8 @@ pub struct State {
     coarse_started: bool,
     pub(super) session: Session,
     /// Aba Processos: a última lista (só chega com a aba visível), cursor, ordem e filtro.
-    pub procs: Option<Metric<Vec<Proc>>>,
+    /// Shared with the slow collection (`Arc`): a new list costs no copy.
+    pub procs: Option<Arc<Metric<Vec<Proc>>>>,
     pub proc_table: TableState<ProcSort>,
     /// Árvore de processos (tecla `e`), sem filtro.
     pub proc_tree: bool,
@@ -741,7 +795,7 @@ pub struct State {
     pub events_scroll: SensorScroll,
     pub filter: String,
     /// Aba GPU: processos da GPU exibida, cursor, ordem e runtimes pedidos (Enter), por PID.
-    pub gpu_procs: Option<Metric<Vec<GpuProc>>>,
+    pub gpu_procs: Option<Arc<Metric<Vec<GpuProc>>>>,
     pub gpu_table: TableState<GpuSort>,
     /// Docked bottom GPU Process Detail drawer (`Enter` on GPU tab); focus stays pinned on this
     /// process until closed (`Enter`, `Esc`, `[× close]`, or switching tabs).
@@ -997,7 +1051,7 @@ impl State {
                 Some(Ok(list)) => {
                     self.gpu_procs = self.slow_gpu(list).and_then(|g| g.procs.clone());
                 }
-                Some(Err(e)) => self.gpu_procs = Some(Err(e.clone())),
+                Some(Err(e)) => self.gpu_procs = Some(Arc::new(Err(e.clone()))),
                 None => {}
             }
         }
@@ -1105,14 +1159,15 @@ impl State {
             // falha ficaria presa no rodapé.
             // A lista da GPU herda a falha da coleta da GPU (não a dos processos).
             if matches!(t, Tab::Processes | Tab::Gpu)
-                && let Some(Some(Err(e))) = self.slow.as_ref().map(|s| &s.procs)
+                && let Some(Some(p)) = self.slow.as_ref().map(|s| &s.procs)
+                && p.is_err()
             {
-                self.procs = Some(Err(e.clone()));
+                self.procs = Some(Arc::clone(p));
             }
             if t == Tab::Gpu
                 && let Some(Err(e)) = self.slow.as_ref().map(|s| &s.gpus)
             {
-                self.gpu_procs = Some(Err(e.clone()));
+                self.gpu_procs = Some(Arc::new(Err(e.clone())));
             }
         }
     }
@@ -1123,22 +1178,22 @@ impl State {
         if let Some(p) = &s.procs
             && self.tab == Tab::Processes
         {
-            if let Ok(list) = p
+            if let Ok(list) = &**p
                 && let Some(ui) = &mut self.proc_detail
             {
                 ui.update_from(list, Some(crate::win::now_filetime()));
             }
-            self.procs = Some(p.clone());
+            self.procs = Some(Arc::clone(p));
         }
         if self.tab == Tab::Gpu {
             if let Some(p) = &s.procs {
-                self.procs = Some(p.clone());
+                self.procs = Some(Arc::clone(p));
             }
             match &s.gpus {
                 Ok(list) => {
                     if let Some(g) = self.slow_gpu(list) {
                         if let Some(p) = &g.procs {
-                            self.gpu_procs = Some(p.clone());
+                            self.gpu_procs = Some(Arc::clone(p));
                         }
                     } else {
                         // A GPU exibida não está na lista lenta (sumiu, ou a lenta ainda não a
@@ -1147,10 +1202,10 @@ impl State {
                         self.runtimes.clear();
                     }
                 }
-                Err(e) => self.gpu_procs = Some(Err(e.clone())),
+                Err(e) => self.gpu_procs = Some(Arc::new(Err(e.clone()))),
             }
             // Runtimes de processos que saíram da lista não valem mais.
-            if let Some(Ok(list)) = &self.gpu_procs {
+            if let Some(Ok(list)) = self.gpu_procs.as_deref() {
                 self.runtimes
                     .retain(|pid, (name, _)| list.iter().any(|p| p.pid == *pid && &p.name == name));
             }
@@ -1169,10 +1224,10 @@ impl State {
                 let vram_total = self.active_gpu_vram_total();
                 let procs_slice = self
                     .procs
-                    .as_ref()
+                    .as_deref()
                     .and_then(|m| m.as_ref().ok())
                     .map(Vec::as_slice);
-                if let Some(Ok(list)) = &self.gpu_procs
+                if let Some(Ok(list)) = self.gpu_procs.as_deref()
                     && let Some(ui) = &mut self.gpu_detail
                 {
                     ui.update_from(list, procs_slice, Some(category), vram_total);
@@ -1213,7 +1268,7 @@ impl State {
 
     /// Selected GPU process on the GPU tab (applying any pending cursor moves).
     pub(super) fn selected_gpu_proc(&mut self) -> Option<GpuProc> {
-        let Some(Ok(list)) = &self.gpu_procs else {
+        let Some(Ok(list)) = self.gpu_procs.as_deref() else {
             return None;
         };
         let unified_video = self.active_gpu_unified_video();
@@ -1291,7 +1346,7 @@ impl State {
 
     /// Matching `Proc` entry for a PID from the latest process snapshot (for user, CPU%, RAM).
     pub(super) fn proc_by_pid(&self, pid: u32) -> Option<Proc> {
-        match &self.procs {
+        match self.procs.as_deref() {
             Some(Ok(list)) => list.iter().find(|p| p.pid == pid).cloned(),
             _ => None,
         }
@@ -1314,7 +1369,7 @@ impl State {
         }
         let create = create.filter(|&c| c > 0).or_else(|| {
             self.procs
-                .as_ref()
+                .as_deref()
                 .and_then(|m| m.as_ref().ok())
                 .and_then(|l| l.iter().find(|p| p.pid == pid).map(|p| p.create))
         });
@@ -1407,7 +1462,7 @@ impl State {
 
     /// Parent process name of `p` from the current process list (validating `create <= p.create`).
     pub fn parent_name_of(&self, p: &Proc) -> Option<String> {
-        let Some(Ok(list)) = &self.procs else {
+        let Some(Ok(list)) = self.procs.as_deref() else {
             return None;
         };
         list.iter()
@@ -1417,7 +1472,7 @@ impl State {
 
     /// Subtree targets for a specific process (used by `a`/`n` inside the Process Detail modal).
     pub fn subtree_of(&self, target: &ProcTarget) -> Vec<ProcTarget> {
-        if let Some(Ok(list)) = &self.procs
+        if let Some(Ok(list)) = self.procs.as_deref()
             && let Some(p) = list
                 .iter()
                 .find(|p| p.pid == target.pid && p.create == target.create)
@@ -1456,7 +1511,7 @@ impl State {
 
     /// Processo selecionado na aba Processos seguido de toda a sua subárvore de descendentes.
     pub fn selected_proc_tree(&self) -> Option<Vec<ProcTarget>> {
-        let Some(Ok(list)) = &self.procs else {
+        let Some(Ok(list)) = self.procs.as_deref() else {
             return None;
         };
         let rows = procs_tab::proc_rows(self, list);
@@ -1467,7 +1522,7 @@ impl State {
 
     /// Processo da linha selecionada na aba Processos (na ordem e com o filtro da tela).
     pub fn selected_proc(&self) -> Option<Proc> {
-        let Some(Ok(list)) = &self.procs else {
+        let Some(Ok(list)) = self.procs.as_deref() else {
             return None;
         };
         let rows = procs_tab::proc_rows(self, list);
@@ -1963,14 +2018,14 @@ mod temp_history_properties {
                 s.push_bucket(v);
             }
             prop_assert!(s.0.len() <= TEMP_HISTORY);
-            let kept: Vec<f64> = s.0.iter().copied().collect();
+            let kept: Vec<f64> = s.0.iter().copied().map(f64::from).collect();
             let pts = s.sample_normalized(limit, max_points);
             prop_assert_eq!(pts.len(), kept.len().min(max_points));
             prop_assert!(pts.iter().all(|v| v.is_nan() || (0.0..=1.0).contains(v)));
             let peak = kept.iter().copied().filter(|v| v.is_finite()).reduce(f64::max);
-            let shown = pts.iter().copied().filter(|v| v.is_finite()).reduce(f64::max);
+            let shown = pts.iter().copied().filter(|v| v.is_finite()).reduce(f32::max);
             let span = (limit - 20.0).max(1.0);
-            let expected = peak.map(|t| ((t - 20.0) / span).clamp(0.0, 1.0));
+            let expected = peak.map(|t| ((t - 20.0) / span).clamp(0.0, 1.0) as f32);
             prop_assert_eq!(shown, expected);
             prop_assert_eq!(s.has_finite(), peak.is_some());
         }
@@ -1982,13 +2037,14 @@ mod temp_history_properties {
             let mut s = TempSeries::default();
             s.push_bucket(first);
             s.update_current(later);
-            let last = *s.0.back().expect("one bucket");
+            let last = f64::from(*s.0.back().expect("one bucket"));
             let expected = match (first.is_finite(), later.is_finite()) {
                 (true, true) => first.max(later),
                 (true, false) => first,
                 (false, true) => later,
                 (false, false) => f64::NAN,
             };
+            let expected = f64::from(expected as f32);
             prop_assert!(last == expected || (last.is_nan() && expected.is_nan()));
             prop_assert_eq!(s.0.len(), 1);
         }
@@ -2008,21 +2064,22 @@ mod graph_window_tests {
         }
         // Auto borrows raw directly without allocation.
         let auto = s.window_samples(GraphWindow::Auto, 1000, 60);
-        assert!(matches!(auto, Cow::Borrowed(_)));
-        assert_eq!(auto.len(), 300);
+        assert!(matches!(auto, GraphPts::Borrowed(_)));
+        assert_eq!(auto.samples().len(), 300);
 
         // 5 min at 1000 ms (300 samples) into 60 sub-columns: max-pooling preserves the 0.95 spike.
         let win5 = s.window_samples(GraphWindow::Min5, 1000, 60);
-        assert_eq!(win5.len(), 60);
+        assert_eq!(win5.samples().len(), 60);
         let peak = win5
+            .samples()
             .iter()
-            .copied()
             .filter(|v| v.is_finite())
-            .reduce(f64::max);
+            .reduce(f32::max);
         assert_eq!(peak, Some(0.95));
 
         // 15 min at 1000 ms (900 samples) with only 300 samples recorded: left 2/3 is NaN, right 1/3 holds data.
         let win15 = s.window_samples(GraphWindow::Min15, 1000, 90);
+        let win15: Vec<f32> = win15.samples().iter().collect();
         assert_eq!(win15.len(), 90);
         assert!(win15[..60].iter().all(|v| v.is_nan()));
         assert!(win15[60..].iter().all(|v| v.is_finite()));
@@ -2031,7 +2088,7 @@ mod graph_window_tests {
                 .iter()
                 .copied()
                 .filter(|v| v.is_finite())
-                .reduce(f64::max),
+                .reduce(f32::max),
             Some(0.95)
         );
     }
@@ -2058,18 +2115,164 @@ mod graph_window_tests {
             s.push_timed(v, new_bucket);
         }
         // Raw ring no longer contains tick 500.
-        assert!(s.values().iter().all(|&v| v < 0.1));
+        assert!(s.values().iter().all(|v| v < 0.1));
         // 5 min window at 100 ms switches to the coarse 5 s ring and recovers the 0.88 spike.
         let win5 = s.window_samples(GraphWindow::Min5, 100, 60);
-        assert_eq!(win5.len(), 60);
+        assert_eq!(win5.samples().len(), 60);
         assert_eq!(
-            win5.iter()
-                .copied()
+            win5.samples()
+                .iter()
                 .filter(|v| v.is_finite())
-                .reduce(f64::max),
+                .reduce(f32::max),
             Some(0.88)
         );
-        assert_eq!(s.window_max(GraphWindow::Min5, 100, 120), 0.88);
+        assert_eq!(
+            s.window_max(GraphWindow::Min5, 100, 120),
+            f64::from(0.88_f32)
+        );
         assert!(s.has_finite_in_window(GraphWindow::Min5, 100, 120));
+    }
+
+    #[test]
+    fn push_past_history_keeps_fifo_order_across_the_wrap() {
+        let mut s = Series::default();
+        for i in 0..1500u16 {
+            s.push_timed(f64::from(i), i % 5 == 0);
+        }
+        // Wrapped ring: two halves, never made contiguous, still oldest first.
+        let (a, b) = s.raw.as_slices();
+        assert!(!b.is_empty(), "the ring should have wrapped");
+        let want: Vec<f32> = (500..1500u16).map(f32::from).collect();
+        let joined: Vec<f32> = a.iter().chain(b).copied().collect();
+        assert_eq!(joined, want);
+        let v = s.values();
+        assert_eq!(v.len(), HISTORY);
+        assert_eq!(v.iter().collect::<Vec<_>>(), want);
+        assert_eq!(v.get(0), Some(500.0));
+        assert_eq!(v.get(a.len()), Some(want[a.len()]));
+        assert_eq!(v.get(HISTORY - 1), Some(1499.0));
+        assert!(v.get(HISTORY).is_none());
+        for n in [0, 1, 7, b.len(), b.len() + 1, 999, 1000, 5000] {
+            let t: Vec<f32> = v.tail(n).iter().collect();
+            assert_eq!(t, want[want.len() - n.min(want.len())..]);
+        }
+        assert_eq!(s.max_of(10), 1499.0);
+        assert_eq!(s.max_of(0), 0.0);
+        let auto = s.window_samples(GraphWindow::Auto, 1000, 60);
+        assert!(matches!(auto, GraphPts::Borrowed(_)));
+        assert_eq!(auto.samples().iter().collect::<Vec<_>>(), want);
+        // 1 min at 1 s = the last 60 samples, max-pooled into 30 slots.
+        let win1: Vec<f32> = s
+            .window_samples(GraphWindow::Min1, 1000, 30)
+            .samples()
+            .iter()
+            .collect();
+        let expected: Vec<f32> = (0..30u16).map(|i| f32::from(1441 + 2 * i)).collect();
+        assert_eq!(win1, expected);
+        assert_eq!(s.window_max(GraphWindow::Min1, 1000, 0), 1499.0);
+        assert!(s.has_finite_in_window(GraphWindow::Auto, 1000, 3));
+        assert!(s.has_finite_in_window(GraphWindow::Min1, 1000, 0));
+        assert!(!s.has_finite_in_window(GraphWindow::Auto, 1000, 0));
+        // Gaps that cross the wrap boundary.
+        for _ in 0..200 {
+            s.push_timed(f64::NAN, false);
+        }
+        assert!(!s.has_finite_in(200));
+        assert!(s.has_finite_in(201));
+    }
+
+    #[test]
+    fn leading_gaps_hold_no_memory_and_values_narrow_safely() {
+        let mut s = Series::default();
+        for _ in 0..1500 {
+            s.push_timed(f64::NAN, true);
+        }
+        // Counted, not stored: same length as before, no heap.
+        assert!(!s.is_empty());
+        assert_eq!(s.values().len(), HISTORY);
+        assert!(s.values().iter().all(f32::is_nan));
+        assert_eq!((s.raw.capacity(), s.coarse.capacity()), (0, 0));
+        assert!(!s.has_finite_in(HISTORY));
+        s.push_timed(1e300, true);
+        s.push_timed(-1e300, false);
+        s.push_timed(f64::NAN, false);
+        s.push_timed(f64::INFINITY, false);
+        let v: Vec<f32> = s.values().iter().collect();
+        assert_eq!(v.len(), HISTORY);
+        assert!(v[..HISTORY - 4].iter().all(|x| x.is_nan()));
+        assert_eq!(v[HISTORY - 4..HISTORY - 2], [f32::MAX, f32::MIN]);
+        assert!(v[HISTORY - 2].is_nan());
+        assert_eq!(v[HISTORY - 1], 0.0, "an infinity is stored as 0, as before");
+        s.clear();
+        assert!(s.is_empty() && s.values().is_empty());
+    }
+}
+
+#[cfg(test)]
+mod series_properties {
+    use super::*;
+    use proptest::prelude::*;
+
+    /// The history as it was before the rings stopped storing leading gaps (and before `f32`
+    /// storage): every sample stored, oldest dropped when full.
+    #[derive(Default)]
+    struct Reference {
+        raw: VecDeque<f32>,
+        coarse: VecDeque<f32>,
+    }
+
+    impl Reference {
+        fn push_timed(&mut self, v: f64, new_bucket: bool) {
+            push_ring(&mut self.raw, HISTORY, narrow(v));
+            let c = if v.is_finite() { narrow(v) } else { f32::NAN };
+            if new_bucket || self.coarse.is_empty() {
+                push_ring(&mut self.coarse, COARSE_HISTORY, c);
+            } else if c.is_finite()
+                && let Some(last) = self.coarse.back_mut()
+            {
+                *last = if last.is_finite() { last.max(c) } else { c };
+            }
+        }
+    }
+
+    fn same(a: Samples<'_>, b: &VecDeque<f32>) -> bool {
+        a.len() == b.len()
+            && a.iter()
+                .zip(b.iter().copied())
+                .all(|(x, y)| x.to_bits() == y.to_bits() || (x.is_nan() && y.is_nan()))
+    }
+
+    fn sample() -> impl Strategy<Value = f64> {
+        prop_oneof![
+            4 => Just(f64::NAN),
+            1 => Just(f64::INFINITY),
+            6 => 0.0f64..2.0,
+        ]
+    }
+
+    proptest! {
+        /// Counting leading gaps instead of storing them changes no sample a reader sees, in
+        /// either ring, across the wrap and after `clear`.
+        #[test]
+        fn counted_gaps_match_stored_history(
+            lead in 0usize..1300,
+            values in proptest::collection::vec((sample(), any::<bool>()), 0..1400),
+            clear_at in proptest::option::of(0usize..1400),
+        ) {
+            let mut s = Series::default();
+            let mut r = Reference::default();
+            let ticks = std::iter::repeat_n((f64::NAN, false), lead).chain(values);
+            for (i, (v, nb)) in ticks.enumerate() {
+                if clear_at == Some(i) {
+                    s.clear();
+                    r = Reference::default();
+                }
+                s.push_timed(v, nb);
+                r.push_timed(v, nb);
+            }
+            prop_assert!(same(s.values(), &r.raw));
+            prop_assert!(same(ring(s.coarse_gaps, &s.coarse), &r.coarse));
+            prop_assert_eq!(s.is_empty(), r.raw.is_empty());
+        }
     }
 }

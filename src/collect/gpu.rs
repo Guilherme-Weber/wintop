@@ -985,7 +985,7 @@ impl GpuSlowCollector {
                 pcie_rx,
                 vram: mem.dedicated,
                 shared: mem.shared,
-                procs: mem.procs,
+                procs: mem.procs.map(std::sync::Arc::new),
             });
         }
         // Como no coletor rápido: LUID trocado ou associação anterior em falha.

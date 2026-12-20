@@ -138,15 +138,96 @@ pub enum GraphColor {
     },
 }
 
+/// Zero-copy view of graph samples: `gaps` leading gaps (`NaN`, not stored) followed by two
+/// contiguous halves (the two slices of a ring buffer, oldest first). Reading never forces the
+/// ring to be contiguous.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Samples<'a> {
+    gaps: usize,
+    head: &'a [f32],
+    tail: &'a [f32],
+}
+
+impl<'a> Samples<'a> {
+    pub fn new(head: &'a [f32], tail: &'a [f32]) -> Self {
+        Self::with_gaps(0, head, tail)
+    }
+
+    pub fn with_gaps(gaps: usize, head: &'a [f32], tail: &'a [f32]) -> Self {
+        Self { gaps, head, tail }
+    }
+
+    pub fn len(&self) -> usize {
+        self.gaps + self.head.len() + self.tail.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Sample `i` (0 = oldest).
+    pub fn get(&self, i: usize) -> Option<f32> {
+        let Some(i) = i.checked_sub(self.gaps) else {
+            return Some(f32::NAN);
+        };
+        match i.checked_sub(self.head.len()) {
+            None => self.head.get(i).copied(),
+            Some(k) => self.tail.get(k).copied(),
+        }
+    }
+
+    /// The last `n` samples (all of them when there are fewer).
+    pub fn tail(self, n: usize) -> Self {
+        let mut skip = self.len().saturating_sub(n);
+        let gaps = self.gaps - skip.min(self.gaps);
+        skip = skip.saturating_sub(self.gaps);
+        if skip >= self.head.len() {
+            Self {
+                gaps,
+                head: &self.tail[skip - self.head.len()..],
+                tail: &[],
+            }
+        } else {
+            Self {
+                gaps,
+                head: &self.head[skip..],
+                tail: self.tail,
+            }
+        }
+    }
+
+    pub fn iter(self) -> impl DoubleEndedIterator<Item = f32> + 'a {
+        std::iter::repeat_n(f32::NAN, self.gaps).chain(self.head.iter().chain(self.tail).copied())
+    }
+}
+
+impl<'a> From<&'a [f32]> for Samples<'a> {
+    fn from(s: &'a [f32]) -> Self {
+        Self::new(s, &[])
+    }
+}
+
+impl<'a, const N: usize> From<&'a [f32; N]> for Samples<'a> {
+    fn from(s: &'a [f32; N]) -> Self {
+        Self::new(s, &[])
+    }
+}
+
+impl<'a> From<&'a Vec<f32>> for Samples<'a> {
+    fn from(s: &'a Vec<f32>) -> Self {
+        Self::new(s, &[])
+    }
+}
+
 /// Gráfico de área em braille. `samples` em 0..=1, o mais novo por último (fica à direita).
 /// `invert`: cresce de cima para baixo (metade de baixo da rede espelhada).
 pub struct Graph<'a> {
-    pub samples: &'a [f64],
+    pub samples: Samples<'a>,
     pub color: GraphColor,
     pub invert: bool,
     /// Parte de cada amostra pintada num tom mais escuro (tempo de kernel, como o Task Manager
     /// com "Show kernel times"), na mesma escala e alinhamento de `samples`.
-    pub under: Option<&'a [f64]>,
+    pub under: Option<Samples<'a>>,
     /// Amostras zeradas acendem o ponto da base nesta cor (eixo da rede espelhada visível com
     /// a placa parada).
     pub baseline: Option<Color>,
@@ -155,9 +236,9 @@ pub struct Graph<'a> {
 }
 
 impl<'a> Graph<'a> {
-    pub fn new(samples: &'a [f64], color: GraphColor) -> Self {
+    pub fn new(samples: impl Into<Samples<'a>>, color: GraphColor) -> Self {
         Self {
-            samples,
+            samples: samples.into(),
             color,
             invert: false,
             under: None,
@@ -166,8 +247,8 @@ impl<'a> Graph<'a> {
         }
     }
 
-    pub fn with_under(mut self, under: &'a [f64]) -> Self {
-        self.under = Some(under);
+    pub fn with_under(mut self, under: impl Into<Samples<'a>>) -> Self {
+        self.under = Some(under.into());
         self
     }
 
@@ -228,22 +309,21 @@ impl Widget for Graph<'_> {
             }
         };
         // As últimas 2·w amostras, alinhadas à direita.
-        let take = (w * 2).min(self.samples.len());
-        let tail = &self.samples[self.samples.len() - take..];
-        let offset = w * 2 - take;
+        let tail = self.samples.tail(w * 2);
+        let offset = w * 2 - tail.len();
         let sample = |i: usize| -> f64 {
             i.checked_sub(offset)
                 .and_then(|k| tail.get(k))
-                .map_or(0.0, |&v| norm(v))
+                .map_or(0.0, |v| norm(f64::from(v)))
         };
         // A série de baixo, alinhada à direita do mesmo jeito.
-        let under = self.under.map(|u| &u[u.len() - (w * 2).min(u.len())..]);
+        let under = self.under.map(|u| u.tail(w * 2));
         let under_dots = |i: usize| -> usize {
             under.map_or(0, |u| {
                 let off = w * 2 - u.len();
                 i.checked_sub(off)
                     .and_then(|k| u.get(k))
-                    .map_or(0, |&v| dots(norm(v), max))
+                    .map_or(0, |v| dots(norm(f64::from(v)), max))
             })
         };
         // Pré-calcula o gradiente fora do laço por célula (evita w×h leituras do tema).
@@ -506,8 +586,8 @@ mod tests {
     fn grafico_com_escala_e_kernel_nao_aloca() {
         let area = Rect::new(0, 0, 40, 6);
         let mut buf = Buffer::empty(area);
-        let samples: Vec<f64> = (0..80).map(|i| f64::from(i % 17) * 7.0).collect();
-        let under: Vec<f64> = samples.iter().map(|s| s / 3.0).collect();
+        let samples: Vec<f32> = (0..80u8).map(|i| f32::from(i % 17) * 7.0).collect();
+        let under: Vec<f32> = samples.iter().map(|s| s / 3.0).collect();
         let graph = || {
             Graph::new(&samples, GraphColor::Fixed(Color::White))
                 .with_under(&under)

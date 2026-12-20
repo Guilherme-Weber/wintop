@@ -292,7 +292,7 @@ impl SlowCollectors {
         Some(Slow {
             gpus,
             disk_temps,
-            procs,
+            procs: procs.map(std::sync::Arc::new),
             game_ram,
             proc_conns,
             took: start.elapsed(),
