@@ -20,7 +20,7 @@
   <img src="docs/images/overview.png" alt="wintop Overview tab showing CPU, RAM, GPU, VRAM, disks, network, and live ETW game FPS with DLSS 4x frame generation" width="100%" />
 </p>
 
-`wintop` puts per-thread CPU graphs, AMD and Intel package temperatures and power, compressed RAM breakdown, per-disk I/O and temperatures (including Windows Storage Spaces), mirrored network traffic with Wi-Fi details, native NVIDIA (NVML) and AMD (ADLX + ADL2) GPU telemetry, unified APU VRAM, laptop battery status, per-process VRAM, and real-time game FPS/frametime with DLSS, FSR, and XeSS Frame Generation into a single 3.96 MiB native executable.
+`wintop` puts per-thread CPU graphs, AMD and Intel package temperatures and power, compressed RAM breakdown, per-disk I/O and temperatures (including Windows Storage Spaces), mirrored network traffic with Wi-Fi details, native NVIDIA (NVML) and AMD (ADLX + ADL2) GPU telemetry, unified APU VRAM, laptop battery status, per-process VRAM, and real-time game FPS/frametime with DLSS, FSR, and XeSS Frame Generation into a single 3.97 MiB native executable.
 
 Every metric follows one rule: when running elevated, nothing fails silently. A broken sensor appears in red with its exact error message; expected empty states (such as a spun-down HDD or disconnected NIC) appear in gray.
 
@@ -70,7 +70,7 @@ Numbers below were measured on an AMD Ryzen 7 5700X3D (16 threads), NVIDIA RTX 5
 - **Memory footprint:** `12.4 MiB` working set / `38.8 MiB` private commit after 3 hours (`nvml.dll` accounts for ~26 MiB; replacing disk PDH with `IOCTL_DISK_PERFORMANCE` saved ~54 MiB).
 - **Anticheat-safe design:** process listing uses a single `NtQuerySystemInformation` call (`SystemFullProcessInformation`, class 148) and per-process TCP/UDP socket inspection uses `GetExtendedTcpTable`/`GetExtendedUdpTable`, both without opening process handles; on-demand GPU runtime inspection and process command-line reads refuse to open the active game or any RTSS-hooked PID. Affinity and priority changes never read process memory (same access as Task Manager), so they also work on games; if an anticheat denies access, the process shows as `protected`. Opening the file location (`o`) takes the executable path from the kernel by PID, without opening the process.
 - **Hardened elevated execution:** static and dynamic DLL loading locked to `System32`, ACL-verified `<Program Files>\wintop` install with native COM `ITaskService` no-UAC launch hosting the TUI inside a trimmed, locked-down portable Windows Terminal (no tabs, `Settings.Editor.dll` removed, title-bar Settings menu removed at runtime, URL detection and escape keybindings disabled), anti-symlink/junction user file boundary, and Ed25519-signed in-place updates. Full details in [docs/architecture.md](docs/architecture.md).
-- **Verified parsers:** 410 library tests (383 active + 27 ignored: hardware integration tests and the screenshot generator), 15 example tests, and 24 fuzz targets verified at 2,000,000 iterations each with overflow checks enabled (plus a weekly Miri run).
+- **Verified parsers:** 412 library tests (385 active + 27 ignored: hardware integration tests and the screenshot generator), 15 example tests, and 24 fuzz targets verified at 2,000,000 iterations each with overflow checks enabled (plus a weekly Miri run).
 
 ## Installation
 

@@ -8,6 +8,8 @@ Todas as mudanças relevantes do projeto. Formato baseado em
 
 ## [Não lançado]
 
+## [1.11.0] - 2026-12-20
+
 ### Adicionado
 
 - **Posição da janela lembrada:** o wintop reabre no monitor e na posição que a janela tinha ao
