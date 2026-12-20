@@ -3973,3 +3973,27 @@ fn usage_pct_color_toggle_applies_consistently_across_panels() {
         );
     }
 }
+
+/// Pins the exact Sixel bytes of a full Overview frame (FNV-1a over every item), so an encoder
+/// optimization that should not change a pixel is checked byte for byte. A deliberate visual
+/// change updates the snapshot.
+#[test]
+fn sixel_overview_bytes_are_stable() {
+    let mut st = overview_shot_state();
+    let mut t = Terminal::new(TestBackend::new(256, 68)).unwrap();
+    super::sixel::begin_frame(true);
+    t.draw(|f| view::draw(f, &mut st)).unwrap();
+    let items = super::sixel::take_items();
+    let mut enc = super::sixel::Encoder::default();
+    let (mut hash, mut len) = (0xcbf2_9ce4_8422_2325_u64, 0usize);
+    for it in &items {
+        for &b in enc.encode_single(it, SHOT_CELL) {
+            hash = (hash ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
+            len += 1;
+        }
+    }
+    insta::assert_snapshot!(format!(
+        "{} items, {len} bytes, fnv1a {hash:016x}",
+        items.len()
+    ));
+}
