@@ -1,7 +1,8 @@
-//! Interface em terminal (ratatui + crossterm).
+//! Terminal interface (ratatui + crossterm).
 //!
-//! Redesenha só quando há dado novo, tecla ou mudança de tamanho. `ratatui::init` liga o modo
-//! raw e a tela alternativa e instala um panic hook que restaura o terminal.
+//! Redraws only on new data, a key or a resize, and skips drawing while the window is minimized.
+//! `try_init` turns on raw mode and the alternate screen and installs a panic hook that restores
+//! the terminal; each frame goes to the console in a single write (`FrameWriter`).
 
 pub mod glyphs;
 pub mod sixel;
@@ -12,7 +13,9 @@ mod widgets;
 #[cfg(test)]
 pub(crate) mod tests;
 
-use std::io::IsTerminal;
+use std::cell::RefCell;
+use std::io::{IsTerminal, Write};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError};
@@ -37,6 +40,72 @@ pub struct UpdateCtx {
 }
 
 type PanicHook = Arc<dyn Fn(&std::panic::PanicHookInfo<'_>) + Sync + Send + 'static>;
+
+/// Bytes of the UI frame being built: synchronized-update markers, `ratatui`'s diff and the
+/// Sixel overlay, written to the console in one call by `emit_frame`.
+type FrameBuf = Rc<RefCell<Vec<u8>>>;
+
+/// Initial capacity of the frame buffer (a full Sixel frame of the Overview fits).
+const FRAME_CAPACITY: usize = 64 * 1024;
+
+/// `ratatui`'s writer: appends to the frame buffer, and its `flush` (called by `ratatui` and
+/// `crossterm` after each command) does nothing, so the console host parses one write per frame
+/// instead of one per escape sequence (`Stdout` is a 1 KiB `LineWriter`).
+struct FrameWriter(FrameBuf);
+
+impl Write for FrameWriter {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        self.0.borrow_mut().extend_from_slice(data);
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Drop for FrameWriter {
+    /// Writes what `ratatui` queued after the last frame (showing the cursor when the terminal is
+    /// dropped). Not during a panic: the panic hook already left the alternate screen, and a
+    /// half-built frame would land on the user's screen.
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            let _ = emit_frame(&self.0);
+        }
+    }
+}
+
+/// Writes the frame buffer to stdout with one write and one flush, and empties it.
+fn emit_frame(buf: &FrameBuf) -> std::io::Result<()> {
+    let mut buf = buf.borrow_mut();
+    if buf.is_empty() {
+        return Ok(());
+    }
+    let mut out = std::io::stdout().lock();
+    let r = out.write_all(&buf).and_then(|()| out.flush());
+    buf.clear();
+    r
+}
+
+type UiTerminal = ratatui::Terminal<ratatui::backend::CrosstermBackend<FrameWriter>>;
+
+/// `ratatui::try_init` with the frame buffer as the writer: the same panic hook (restores the
+/// terminal), raw mode and alternate screen.
+fn try_init(frame: &FrameBuf) -> std::io::Result<UiTerminal> {
+    let hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        ratatui::restore();
+        hook(info);
+    }));
+    ratatui::crossterm::terminal::enable_raw_mode()?;
+    ratatui::crossterm::execute!(
+        std::io::stdout(),
+        ratatui::crossterm::terminal::EnterAlternateScreen
+    )?;
+    ratatui::Terminal::new(ratatui::backend::CrosstermBackend::new(FrameWriter(
+        Rc::clone(frame),
+    )))
+}
 
 /// Restaura o panic hook original ao sair de `ui::run` (inclusive se `try_init` falhar).
 struct PanicHookGuard(Option<PanicHook>);
@@ -140,7 +209,8 @@ pub fn run(
     std::panic::set_hook(Box::new(move |info| orig_for_ratatui(info)));
     let _hook_guard = PanicHookGuard(Some(orig_hook));
 
-    let mut terminal = match ratatui::try_init() {
+    let frame: FrameBuf = Rc::new(RefCell::new(Vec::with_capacity(FRAME_CAPACITY)));
+    let mut terminal = match try_init(&frame) {
         Ok(t) => t,
         Err(e) => {
             ratatui::restore();
@@ -148,10 +218,10 @@ pub fn run(
             return Err(e);
         }
     };
-    // O hook do ratatui restaura o terminal em qualquer pânico, inclusive nos que os coletores
-    // já capturam (catch_unwind) e mostram como falha: aí a TUI seguiria desenhando com o
-    // terminal desfeito. Só um pânico na thread da interface restaura o terminal; os demais
-    // ficam registrados no log de depuração.
+    // The ratatui hook restores the terminal on any panic, including the ones the collectors
+    // already catch (catch_unwind) and show as failures: the TUI would then keep drawing on an
+    // undone terminal. Only a panic on the UI thread restores the terminal; the others go to
+    // the debug log.
     let ratatui_hook = std::panic::take_hook();
     let ui_thread = std::thread::current().id();
     std::panic::set_hook(Box::new(move |info| {
@@ -160,6 +230,9 @@ pub fn run(
             crate::terminal::vt::reset_terminal_bg();
             set_mouse(false);
             set_paste(false);
+            // The cursor `ratatui` hid: its writer drops pending bytes during a panic.
+            let _ =
+                ratatui::crossterm::execute!(std::io::stdout(), ratatui::crossterm::cursor::Show);
             ratatui_hook(info);
             restore_title(is_tty);
         } else {
@@ -179,7 +252,7 @@ pub fn run(
         }
     };
     let result = event_loop(
-        &mut terminal,
+        (&mut terminal, &frame),
         &engine,
         stop,
         &mut cfg,
@@ -548,7 +621,8 @@ impl LoopRuntime<'_> {
 }
 
 fn event_loop(
-    terminal: &mut ratatui::DefaultTerminal,
+    // The terminal and the buffer its frames are built in.
+    (terminal, frame): (&mut UiTerminal, &FrameBuf),
     engine: &Engine,
     stop: &AtomicBool,
     cfg: &mut crate::config::Store,
@@ -583,8 +657,14 @@ fn event_loop(
     let mut dirty = true;
     let mut last_second = (u16::MAX, 0, 0);
     let mut applying: Option<crate::update::ApplyHandle> = None;
-    let mut sixel_enc = sixel::Encoder::default();
+    // Built on the first Sixel frame and dropped when Sixel is off (modal, other symbols).
+    let mut sixel_enc: Option<sixel::Encoder> = None;
     let mut prev_sixel_items: Vec<sixel::SixelItem> = Vec::new();
+    // Index of the shown item each current item matched (`usize::MAX` = changed).
+    let mut shown_idx: Vec<usize> = Vec::new();
+    // The Sixel images must be rebuilt: anything but a text-only redraw (FPS number, clock).
+    let mut graphs_dirty = true;
+    let mut was_minimized = false;
     let mut prev_sixel_palette: Option<[(u8, u8, u8); 5]> = None;
     let mut prev_layout_key: Option<(
         view::Tab,
@@ -614,7 +694,9 @@ fn event_loop(
             && matches!(st.modal, view::Modal::None)
             && let Ok(v) = u.rx.try_recv()
         {
-            dirty |= st.on_update_offer(v);
+            let shown = st.on_update_offer(v);
+            dirty |= shown;
+            graphs_dirty |= shown;
         }
         match poll_apply(rt.applying, &mut st) {
             Some(Ok(pending)) => {
@@ -626,6 +708,7 @@ fn event_loop(
                     crate::terminal::vt::TaskbarProgress::Error(100),
                 );
                 dirty = true;
+                graphs_dirty = true;
             }
             None => {
                 if let Some(handle) = rt.applying.as_ref() {
@@ -645,6 +728,7 @@ fn event_loop(
         for ev in rt.cfg.poll() {
             handle_store_event(ev, rt.cfg, &mut st);
             dirty = true;
+            graphs_dirty = true;
         }
         // Cada redesenho também acorda o terminal (que conta no orçamento de CPU): as fontes
         // fora de fase esperam o próximo tick da coleta rápida quando a tela não depende delas.
@@ -662,6 +746,7 @@ fn event_loop(
                 BgJob::ProcConns { target, conns } => st.finish_proc_conns(&target, conns),
             }
             dirty = true;
+            graphs_dirty = true;
         }
         if cfg_checked.elapsed() >= CONFIG_CHECK {
             cfg_checked = Instant::now();
@@ -673,10 +758,13 @@ fn event_loop(
                     }
                 }
                 dirty = true;
+                graphs_dirty = true;
             }
         }
-        let (ing_dirty, _ing_graphs) = st.ingest(rt.engine, &mut seen);
+        let (ing_dirty, ing_graphs) = st.ingest(rt.engine, &mut seen);
         dirty |= ing_dirty;
+        graphs_dirty |= ing_graphs;
+        // A clock-only redraw leaves the graphs as they are.
         dirty |= tick_clock(&mut st, &mut last_second);
         if placement_checked.elapsed() >= PLACEMENT_CHECK {
             placement_checked = Instant::now();
@@ -685,11 +773,21 @@ fn event_loop(
         // Expira a mensagem curta mesmo com a tela pausada (mantém `view::draw` puro).
         if st.expire_toast(Instant::now()) {
             dirty = true;
+            graphs_dirty = true;
             if rt.applying.is_none() {
                 crate::terminal::vt::clear_taskbar_progress();
             }
         }
-        if dirty {
+        // Minimized, nothing is drawn (the state above keeps recording history, min/max and
+        // events); restored, the whole screen is redrawn at once.
+        let minimized = wt_host.map_or_else(crate::win::is_console_minimized, |h| h.is_minimized());
+        if was_minimized && !minimized {
+            dirty = true;
+            resized = true;
+            graphs_dirty = true;
+        }
+        was_minimized = minimized;
+        if dirty && !minimized {
             let sixel_cell = if st.graph_symbols.wants_sixel()
                 && caps.sixel
                 && matches!(st.modal, view::Modal::None)
@@ -714,54 +812,107 @@ fn event_loop(
             let need_clear_before =
                 !prev_sixel_items.is_empty() && (!use_sixel || resized || view_switched);
             resized = false;
+            if !use_sixel {
+                sixel_enc = None;
+            }
+            // Text-only redraw over unchanged graphs: the images on screen stay, and no Sixel
+            // item is built, compared or encoded.
+            let mut keep_images = use_sixel
+                && !graphs_dirty
+                && !need_clear_before
+                && !view_switched
+                && !prev_sixel_items.is_empty()
+                && prev_sixel_palette == Some(sixel::palette_signature());
 
             if caps.sync_update {
                 use ratatui::crossterm::terminal::BeginSynchronizedUpdate;
-                let _ = ratatui::crossterm::execute!(std::io::stdout(), BeginSynchronizedUpdate);
+                let _ =
+                    ratatui::crossterm::queue!(&mut *frame.borrow_mut(), BeginSynchronizedUpdate);
             }
             if need_clear_before {
                 let _ = terminal.clear();
                 prev_sixel_items.clear();
                 prev_sixel_palette = None;
             }
-            sixel::begin_frame(use_sixel);
             let mut items = Vec::new();
             erase_runs.clear();
-            let draw_res = terminal
-                .draw(|f| {
-                    view::draw(f, &mut st);
-                    if use_sixel {
-                        items = sixel::take_items();
-                        if !prev_sixel_items.is_empty() {
-                            collect_vacated_sixel_runs(
-                                &prev_sixel_items,
-                                &items,
-                                f.buffer_mut(),
-                                &mut erase_runs,
-                            );
+            let draw_res = loop {
+                if keep_images {
+                    sixel::begin_frame_keep_existing();
+                } else {
+                    sixel::begin_frame(use_sixel);
+                }
+                let res = terminal
+                    .draw(|f| {
+                        view::draw(f, &mut st);
+                        if use_sixel && !keep_images {
+                            items = sixel::take_items();
+                            if !prev_sixel_items.is_empty() {
+                                collect_vacated_sixel_runs(
+                                    &prev_sixel_items,
+                                    &items,
+                                    f.buffer_mut(),
+                                    &mut erase_runs,
+                                );
+                            }
                         }
-                    }
-                })
-                .map(|f| f.area.height);
+                    })
+                    .map(|f| f.area.height);
+                // A text line that came or went moved a graph: draw again, with the images, in
+                // the same frame (the second pass only adds what the first one left out).
+                if keep_images && !sixel::kept_layout_matches(&prev_sixel_items) && res.is_ok() {
+                    keep_images = false;
+                    continue;
+                }
+                break res;
+            };
             if !use_sixel {
                 let _ = sixel::take_items();
             }
-            if let Ok(term_h) = draw_res
+            if keep_images {
+                prev_layout_key = Some(layout_key);
+            } else if let Ok(term_h) = draw_res
                 && let Some(cell) = sixel_cell
             {
                 let cur_palette = sixel::palette_signature();
                 let force_all =
                     prev_sixel_items.is_empty() || prev_sixel_palette != Some(cur_palette);
+                let enc = sixel_enc.get_or_insert_with(sixel::Encoder::default);
+                if force_all {
+                    enc.reset_cache();
+                }
                 changed_items.clear();
                 changed_items.reserve(items.len());
+                shown_idx.clear();
                 let mut any_changed = !erase_runs.is_empty();
-                for item in &items {
-                    let ch = force_all || !prev_sixel_items.contains(item);
-                    any_changed |= ch;
-                    changed_items.push(ch);
+                for (idx, item) in items.iter().enumerate() {
+                    let same = |p: &sixel::SixelItem| sixel::visually_equal(p, item, cell);
+                    let shown = if force_all {
+                        None
+                    } else if prev_sixel_items.get(idx).is_some_and(same) {
+                        Some(idx)
+                    } else {
+                        prev_sixel_items.iter().position(same)
+                    };
+                    any_changed |= shown.is_none();
+                    changed_items.push(shown.is_none());
+                    shown_idx.push(shown.unwrap_or(usize::MAX));
                 }
                 if any_changed {
-                    sixel_enc.flush_frame(&items, &changed_items, &erase_runs, cell, term_h);
+                    enc.encode_frame_into(
+                        &mut frame.borrow_mut(),
+                        &items,
+                        &changed_items,
+                        &erase_runs,
+                        cell,
+                        term_h,
+                    );
+                    // Items not resent keep the values that are on screen.
+                    for (item, &i) in items.iter_mut().zip(&shown_idx) {
+                        if let Some(shown) = prev_sixel_items.get(i) {
+                            sixel::keep_shown(item, shown);
+                        }
+                    }
                     prev_sixel_items = items;
                     prev_sixel_palette = Some(cur_palette);
                 }
@@ -771,10 +922,16 @@ fn event_loop(
             }
             if caps.sync_update {
                 use ratatui::crossterm::terminal::EndSynchronizedUpdate;
-                let _ = ratatui::crossterm::execute!(std::io::stdout(), EndSynchronizedUpdate);
+                let _ = ratatui::crossterm::queue!(&mut *frame.borrow_mut(), EndSynchronizedUpdate);
             }
+            // The whole frame in one write.
+            let written = emit_frame(frame);
             draw_res?;
+            written?;
             dirty = false;
+            if !keep_images {
+                graphs_dirty = false;
+            }
         }
         let deadline = Instant::now() + poll_timeout(st.interval_ms);
         while !stop.load(Ordering::Relaxed) {
@@ -782,12 +939,20 @@ fn event_loop(
             if !event::poll(rem)? {
                 break;
             }
-            // Drena a fila (ex.: dezenas de Resize ao arrastar a janela) antes de redesenhar;
-            // movimentos simples de mouse (`Moved`) são descartados sem acordar o laço externo.
+            // Drain the queue (e.g. dozens of Resize events while dragging the window) before
+            // redrawing; mouse moves, drags and button releases (no action uses them) are dropped
+            // without waking the outer loop.
             let mut only_moved = true;
             loop {
                 let (ev_dirty, effects) = match event::read()? {
-                    Event::Mouse(m) if matches!(m.kind, event::MouseEventKind::Moved) => {
+                    Event::Mouse(m)
+                        if matches!(
+                            m.kind,
+                            event::MouseEventKind::Moved
+                                | event::MouseEventKind::Drag(_)
+                                | event::MouseEventKind::Up(_)
+                        ) =>
+                    {
                         (false, Vec::new())
                     }
                     Event::Key(k) => {
@@ -810,6 +975,7 @@ fn event_loop(
                     _ => (false, Vec::new()),
                 };
                 dirty |= ev_dirty;
+                graphs_dirty |= ev_dirty || !effects.is_empty();
                 for eff in effects {
                     if let Some(outcome) = rt.execute(eff, &mut st) {
                         return Ok(outcome);
@@ -913,10 +1079,14 @@ fn remember_placement(
     cfg: &mut crate::config::Store,
     st: &mut view::State,
 ) {
+    // Before reading the placement: it switches the thread's DPI awareness twice.
+    if !cfg.config().remember_window {
+        return;
+    }
     let Some(rect) = host.and_then(|h| h.placement()) else {
         return;
     };
-    if !cfg.config().remember_window || cfg.config().window_rect == Some(rect) {
+    if cfg.config().window_rect == Some(rect) {
         return;
     }
     let mut c = cfg.config().clone();
@@ -932,12 +1102,16 @@ fn tick_clock(st: &mut view::State, last_second: &mut (u16, u16, u16)) -> bool {
         return false;
     }
     *last_second = now;
-    st.clock = format!("{:02}:{:02}:{:02}", now.0, now.1, now.2);
-    // Taxa do monitor (teto do FPS) relida a cada 10 s: muda ao trocar o modo de vídeo.
+    use std::fmt::Write as _;
+    st.clock.clear();
+    let _ = write!(st.clock, "{:02}:{:02}:{:02}", now.0, now.1, now.2);
+    // Monitor refresh rate (the FPS ceiling) read again every 10 s: it changes with the display
+    // mode.
     if now.2.is_multiple_of(10) {
         st.refresh_hz = crate::win::primary_refresh_hz();
     }
-    st.interval_ms > 1000
+    // Paused, the screen stays as it is.
+    !st.paused && st.interval_ms > 1000
 }
 
 /// Result of a short background job spawned by the UI loop (on-demand runtimes, file location,
