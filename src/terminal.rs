@@ -17,15 +17,18 @@ pub mod vt;
 use std::path::{Path, PathBuf};
 
 use windows::Wdk::System::Threading::{NtQueryInformationProcess, ProcessBasicInformation};
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, PROPERTYKEY, WPARAM};
+use windows::Win32::System::Com::StructuredStorage::{PROPVARIANT, PropVariantClear};
 use windows::Win32::System::Threading::GetCurrentProcess;
-use windows::Win32::UI::Shell::ExtractIconExW;
+use windows::Win32::System::Variant::VT_LPWSTR;
+use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow};
+use windows::Win32::UI::Shell::{ExtractIconExW, SHStrDupW};
 use windows::Win32::UI::WindowsAndMessaging::{
     DeleteMenu, DestroyIcon, EnumWindows, GetClassNameW, GetSystemMenu, GetWindowThreadProcessId,
     HICON, ICON_BIG, ICON_SMALL, IsIconic, IsWindowVisible, MF_BYCOMMAND, SW_MAXIMIZE, SW_RESTORE,
     SendMessageW, SetForegroundWindow, ShowWindowAsync, WM_SETICON,
 };
-use windows::core::{BOOL, PCWSTR};
+use windows::core::{BOOL, GUID, PCWSTR};
 
 /// Pinned official `microsoft/terminal` portable release version.
 pub const WT_VERSION: &str = "1.25.3131.0";
@@ -45,6 +48,46 @@ pub const WT_PROFILE_GUID: &str = "{5a8d2c60-9a91-4d8e-9b7a-7c0000000001}";
 /// Custom `WM_SYSCOMMAND` ID appended by Windows Terminal 1.25 to the window system menu
 /// (`Settings`). Removing it from `GetSystemMenu` closes the right-click title-bar escape path.
 const SC_WT_SETTINGS: u32 = 0x1000;
+
+/// Taskbar identity (AppUserModelID) shared by the Start menu shortcut and the portable Windows
+/// Terminal window. Without it the taskbar knows the window only as the bare
+/// `WindowsTerminal.exe`: pinning it then starts the terminal unelevated, which cannot launch the
+/// `requireAdministrator` wintop.exe (0x800702E4), and a pinned shortcut never groups with the
+/// running window.
+pub const APP_USER_MODEL_ID: &str = "wintop.Monitor";
+
+/// `System.AppUserModel.*` property keys (`propkey.h`), by property id.
+const fn app_user_model_key(pid: u32) -> PROPERTYKEY {
+    PROPERTYKEY {
+        fmtid: GUID::from_u128(0x9f4c2855_9f79_4b39_a8d0_e1d42de1d5f3),
+        pid,
+    }
+}
+pub const PKEY_APP_USER_MODEL_ID: PROPERTYKEY = app_user_model_key(5);
+const PKEY_RELAUNCH_COMMAND: PROPERTYKEY = app_user_model_key(2);
+const PKEY_RELAUNCH_ICON: PROPERTYKEY = app_user_model_key(3);
+const PKEY_RELAUNCH_NAME: PROPERTYKEY = app_user_model_key(4);
+
+/// Sets a string property (`VT_LPWSTR`) on a shell property store.
+pub fn set_string_property(
+    store: &IPropertyStore,
+    key: &PROPERTYKEY,
+    value: &str,
+) -> windows::core::Result<()> {
+    let wide = crate::win::wide(value);
+    // SAFETY: the string is duplicated into COM memory (`SHStrDupW`), owned by `var` and freed
+    // by `PropVariantClear` after `SetValue` (which copies it), as `InitPropVariantFromString`
+    // does.
+    unsafe {
+        let mut var = PROPVARIANT::default();
+        let inner = &mut *var.Anonymous.Anonymous;
+        inner.vt = VT_LPWSTR;
+        inner.Anonymous.pwszVal = SHStrDupW(PCWSTR(wide.as_ptr()))?;
+        let r = store.SetValue(key, &raw const var);
+        let _ = PropVariantClear(&raw mut var);
+        r
+    }
+}
 /// Top-level window class of `WindowsTerminal.exe`.
 const WT_WINDOW_CLASS: &str = "CASCADIA_HOSTING_WINDOW_CLASS";
 
@@ -291,6 +334,24 @@ impl HostWindow {
             }
             DeleteMenu(menu, SC_WT_SETTINGS, MF_BYCOMMAND).is_ok()
         }
+    }
+
+    /// Gives the window wintop's taskbar identity: it groups with the pinned Start menu shortcut,
+    /// and pinning the running window stores `relaunch` (the `wintop` task, or the exe itself for
+    /// a portable copy) with wintop's name and icon instead of the bare terminal.
+    pub fn set_taskbar_identity(&self, relaunch: &str, icon: &str) -> bool {
+        let hwnd = HWND(std::ptr::without_provenance_mut(self.hwnd as usize));
+        let set = || -> windows::core::Result<()> {
+            // SAFETY: `hwnd` is our verified parent WT window; the store is released on drop.
+            let store: IPropertyStore = unsafe { SHGetPropertyStoreForWindow(hwnd)? };
+            // The ID first: the shell keeps a RelaunchCommand only on a window that already has
+            // one (set before it, the command was dropped while the name and icon stayed).
+            set_string_property(&store, &PKEY_APP_USER_MODEL_ID, APP_USER_MODEL_ID)?;
+            set_string_property(&store, &PKEY_RELAUNCH_COMMAND, relaunch)?;
+            set_string_property(&store, &PKEY_RELAUNCH_NAME, "wintop")?;
+            set_string_property(&store, &PKEY_RELAUNCH_ICON, icon)
+        };
+        set().is_ok()
     }
 
     /// Maximizes the portable Windows Terminal host window (`start_maximized = true`).

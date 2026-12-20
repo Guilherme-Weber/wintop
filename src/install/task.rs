@@ -174,6 +174,7 @@ pub fn run_task() -> Result<(), String> {
 
 pub(super) fn create_shortcut(lnk: &Path, exe: &Path) -> Result<(), String> {
     use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, IPersistFile};
+    use windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore;
     use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
     use windows::Win32::UI::WindowsAndMessaging::SW_SHOWMINNOACTIVE;
     use windows::core::Interface;
@@ -198,10 +199,46 @@ pub(super) fn create_shortcut(lnk: &Path, exe: &Path) -> Result<(), String> {
             link.SetDescription(PCWSTR(desc.as_ptr()))?;
             // O schtasks só dispara a tarefa: janela minimizada (sem piscar).
             link.SetShowCmd(SW_SHOWMINNOACTIVE)?;
+            // Same taskbar identity as the running window, so they group on the taskbar.
+            let props: IPropertyStore = link.cast()?;
+            crate::terminal::set_string_property(
+                &props,
+                &crate::terminal::PKEY_APP_USER_MODEL_ID,
+                crate::terminal::APP_USER_MODEL_ID,
+            )?;
+            props.Commit()?;
             let file: IPersistFile = link.cast()?;
             let p = w(&lnk.to_string_lossy());
             file.Save(PCWSTR(p.as_ptr()), true)
         }
     })();
     r.map_err(|e| format!("shortcut {}: {e}", lnk.display()))
+}
+
+/// AppUserModelID stored in a shortcut file (tests).
+#[cfg(test)]
+pub(super) fn shortcut_app_id(lnk: &Path) -> Option<String> {
+    use windows::Win32::System::Com::{
+        CLSCTX_INPROC_SERVER, CoCreateInstance, IPersistFile, STGM_READ,
+    };
+    use windows::Win32::System::Variant::VT_LPWSTR;
+    use windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore;
+    use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
+    use windows::core::Interface;
+
+    let _com = ComGuard::init().ok()?;
+    let p = wide(&lnk.to_string_lossy());
+    // SAFETY: COM initialized; `p` alive across `Load`; the string is copied out before the
+    // PROPVARIANT is dropped (a leak of one test string, never freed twice).
+    unsafe {
+        let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
+        let file: IPersistFile = link.cast().ok()?;
+        file.Load(PCWSTR(p.as_ptr()), STGM_READ).ok()?;
+        let props: IPropertyStore = link.cast().ok()?;
+        let v = props
+            .GetValue(&crate::terminal::PKEY_APP_USER_MODEL_ID)
+            .ok()?;
+        let inner = &v.Anonymous.Anonymous;
+        (inner.vt == VT_LPWSTR).then(|| inner.Anonymous.pwszVal.to_string().unwrap_or_default())
+    }
 }

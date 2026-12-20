@@ -8,6 +8,16 @@ All notable changes to this project. The format is based on
 
 ## [Unreleased]
 
+### Fixed
+
+- **Taskbar pin:** pinning the open wintop window pinned the bare portable Windows Terminal, which
+  starts unelevated and failed with "The requested operation requires elevation" (0x800702E4); a
+  shortcut pinned from the Start menu also showed as a second button next to the open window.
+  wintop now gives the terminal window and the Start menu shortcut the same taskbar identity, so
+  they share one button, and pinning the open window stores the `wintop` task (no UAC prompt;
+  the exe itself for a portable copy). An in-app update rewrites the Start menu shortcut too.
+  An old pin made from the window must be unpinned once and pinned again.
+
 ## [1.10.0] - 2026-12-20
 
 Updating inside wintop from 1.9.x carries everything; the setup is only needed by new installs and

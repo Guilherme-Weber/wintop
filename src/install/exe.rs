@@ -478,6 +478,8 @@ fn update_installed(
         let args = crate::terminal::task_arguments(&exe);
         let _ = super::task::register_task(&term_exe, Some(&args), &user);
     }
+    // Best effort: the update itself already succeeded.
+    let _ = super::write_start_shortcut(&dir, &exe);
     Ok(())
 }
 
