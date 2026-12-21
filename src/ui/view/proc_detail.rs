@@ -34,6 +34,18 @@ use crate::win::printable;
 /// Maximum samples kept in the per-process CPU/RAM mini-graphs while the modal is open.
 const MINI_HISTORY: usize = 120;
 
+/// The last `MINI_HISTORY` values of a mini-graph scaled to 0..=1 by `max_v` (at least 1), in a
+/// stack buffer: `(buffer, used length)`.
+pub(super) fn mini_samples(data: &[f64], max_v: f64) -> ([f32; MINI_HISTORY], usize) {
+    let cap = max_v.max(1.0);
+    let tail = &data[data.len().saturating_sub(MINI_HISTORY)..];
+    let mut out = [0.0; MINI_HISTORY];
+    for (o, &v) in out.iter_mut().zip(tail) {
+        *o = (v / cap).clamp(0.0, 1.0) as f32;
+    }
+    (out, tail.len())
+}
+
 /// Async executable path lookup state (kernel `SystemProcessIdInformation`, no handle).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum DetailPath {
@@ -266,12 +278,8 @@ pub(super) fn draw_right_graph(
         area.height - 1,
     );
     if g_rect.width >= 4 && g_rect.height >= 1 {
-        let cap = max_v.max(1.0);
-        let norm: Vec<f32> = data
-            .iter()
-            .map(|&v| (v / cap).clamp(0.0, 1.0) as f32)
-            .collect();
-        frame.render_widget(Graph::new(&norm, color), g_rect);
+        let (norm, n) = mini_samples(data, max_v);
+        frame.render_widget(Graph::new(&norm[..n], color), g_rect);
     }
 }
 
@@ -385,7 +393,7 @@ pub(super) fn draw_proc_detail_drawer(
         "Path", "Command", "User", "Started", "Package", "CPU", "Memory", "Disk", "Network",
     ]
     .iter()
-    .map(|k| Span::raw(tr(k).into_owned()).width())
+    .map(|k| Span::raw(tr(k).as_ref()).width())
     .max()
     .unwrap_or(8)
         + 1;
@@ -812,12 +820,8 @@ pub(super) fn draw_proc_detail_drawer(
                 col,
             );
             let g_rect = Rect::new(col.x + lw, col.y, col.width - lw, col.height);
-            let cap = max_v.max(1.0);
-            let norm: Vec<f32> = data
-                .iter()
-                .map(|&v| (v / cap).clamp(0.0, 1.0) as f32)
-                .collect();
-            frame.render_widget(Graph::new(&norm, color), g_rect);
+            let (norm, n) = mini_samples(data, max_v);
+            frame.render_widget(Graph::new(&norm[..n], color), g_rect);
         };
 
         draw_mini(

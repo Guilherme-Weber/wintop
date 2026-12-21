@@ -137,7 +137,9 @@ fn any_fail(visit: impl FnOnce(&mut dyn Visitor)) -> bool {
     struct AnyFail(bool);
     impl Visitor for AnyFail {
         fn metric(&mut self, item: Item<'_>) {
-            self.0 |= matches!(item.err(), Some(Missing::Fail(_)));
+            if !self.0 {
+                self.0 = matches!(item.err(), Some(Missing::Fail(_)));
+            }
         }
     }
     let mut a = AnyFail(false);
@@ -235,7 +237,12 @@ impl CpuSensors {
         metric(v, "tctl", self.label, &self.tctl, |x| {
             format!("{} °C (limit {} °C)", num(*x, 1), num(self.limit, 0))
         });
-        let zone = format!("{} temperatures", self.zone);
+        // Static labels for the known zones: the footer walks this every frame.
+        let zone: std::borrow::Cow<'_, str> = match self.zone {
+            "CCD" => "CCD temperatures".into(),
+            "Core" => "Core temperatures".into(),
+            z => format!("{z} temperatures").into(),
+        };
         metric(v, "ccds", &zone, &self.ccds, |l| {
             l.iter()
                 .map(|(n, t)| format!("{n} {} °C", num(*t, 1)))
@@ -440,6 +447,31 @@ impl Nic {
     }
 }
 
+/// Keys and labels of the first fans (percent key, percent label, RPM key, RPM label): no
+/// `format!` on the footer's walk.
+const FAN_KEYS: [[&str; 4]; 8] = {
+    macro_rules! fan {
+        ($i:literal) => {
+            [
+                concat!("fan", $i, ".percent"),
+                concat!("Fan ", $i, " (%)"),
+                concat!("fan", $i, ".rpm"),
+                concat!("Fan ", $i, " (RPM)"),
+            ]
+        };
+    }
+    [
+        fan!(0),
+        fan!(1),
+        fan!(2),
+        fan!(3),
+        fan!(4),
+        fan!(5),
+        fan!(6),
+        fan!(7),
+    ]
+};
+
 impl Gpu {
     pub fn visit(&self, v: &mut dyn Visitor) {
         let used_total = |(u, t): &(u64, u64)| format!("{} / {}", bytes(*u), bytes(*t));
@@ -550,10 +582,20 @@ impl Gpu {
         });
         if let Ok(fans) = &self.fans {
             for (i, fan) in fans.iter().enumerate() {
-                let (kp, lp) = (format!("fan{i}.percent"), format!("Fan {i} (%)"));
-                metric(v, &kp, &lp, &fan.percent, percent);
-                let (kr, lr) = (format!("fan{i}.rpm"), format!("Fan {i} (RPM)"));
-                metric(v, &kr, &lr, &fan.rpm, |x| format!("{x} RPM"));
+                let dynamic;
+                let [kp, lp, kr, lr]: [&str; 4] = if let Some(l) = FAN_KEYS.get(i) {
+                    *l
+                } else {
+                    dynamic = [
+                        format!("fan{i}.percent"),
+                        format!("Fan {i} (%)"),
+                        format!("fan{i}.rpm"),
+                        format!("Fan {i} (RPM)"),
+                    ];
+                    [&dynamic[0], &dynamic[1], &dynamic[2], &dynamic[3]]
+                };
+                metric(v, kp, lp, &fan.percent, percent);
+                metric(v, kr, lr, &fan.rpm, |x| format!("{x} RPM"));
             }
         }
         metric(
@@ -661,22 +703,7 @@ impl Game {
 
 impl GpuSlow {
     pub fn visit(&self, v: &mut dyn Visitor) {
-        let vram = |b: &VramBreakdown| {
-            let parts: Vec<String> = b
-                .segments
-                .iter()
-                .map(|(k, x)| format!("{} {}", k.label(), bytes(*x)))
-                .collect();
-            format!("{} ({} processes)", parts.join(", "), b.processes.len())
-        };
-        metric(v, "pcie_tx", "PCIe TX", &self.pcie_tx, |x| {
-            format!("{}/s", bytes(*x))
-        });
-        metric(v, "pcie_rx", "PCIe RX", &self.pcie_rx, |x| {
-            format!("{}/s", bytes(*x))
-        });
-        metric(v, "vram", "VRAM by kind", &self.vram, vram);
-        metric(v, "shared", "Shared by kind", &self.shared, vram);
+        self.visit_device(v);
         if let Some(procs) = self.procs.as_deref() {
             metric(v, "procs", "Processes", procs, |l| {
                 let busy = l
@@ -703,8 +730,28 @@ impl GpuSlow {
         }
     }
 
+    /// The GPU's own metrics (PCIe, VRAM, shared), without the per-process list.
+    fn visit_device(&self, v: &mut dyn Visitor) {
+        let vram = |b: &VramBreakdown| {
+            let parts: Vec<String> = b
+                .segments
+                .iter()
+                .map(|(k, x)| format!("{} {}", k.label(), bytes(*x)))
+                .collect();
+            format!("{} ({} processes)", parts.join(", "), b.processes.len())
+        };
+        metric(v, "pcie_tx", "PCIe TX", &self.pcie_tx, |x| {
+            format!("{}/s", bytes(*x))
+        });
+        metric(v, "pcie_rx", "PCIe RX", &self.pcie_rx, |x| {
+            format!("{}/s", bytes(*x))
+        });
+        metric(v, "vram", "VRAM by kind", &self.vram, vram);
+        metric(v, "shared", "Shared by kind", &self.shared, vram);
+    }
+
     /// Falha nas métricas desta GPU (VRAM, shared e, se `skip_pcie == false`, PCIe); exclui
-    /// `procs`/`engines`, que pertencem apenas à aba GPU.
+    /// `procs`/`engines`, que pertencem apenas à aba GPU (not even walked: no process scan).
     pub fn has_failure(&self, skip_pcie: bool) -> bool {
         any_fail(|v| {
             struct Filter<'a>(&'a mut dyn Visitor, bool);
@@ -716,15 +763,13 @@ impl GpuSlow {
                     self.0.device(key, title);
                 }
                 fn metric(&mut self, item: Item<'_>) {
-                    let excluded = matches!(item.key, "procs" | "engines")
-                        || (self.1 && matches!(item.key, "pcie_tx" | "pcie_rx"));
-                    if !excluded {
+                    if !(self.1 && matches!(item.key, "pcie_tx" | "pcie_rx")) {
                         self.0.metric(item);
                     }
                 }
             }
             let mut f = Filter(v, skip_pcie);
-            self.visit(&mut f);
+            self.visit_device(&mut f);
         })
     }
 }

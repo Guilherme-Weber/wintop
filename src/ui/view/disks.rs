@@ -520,15 +520,11 @@ pub(super) fn draw_disks(
                     )
                 },
                 faded(
-                    metric(&d.read, |v| {
-                        format!(" {:>9}", format!("{}/s", compact_bytes(*v as u64)))
-                    }),
+                    metric(&d.read, |v| format!(" {:>7}/s", compact_bytes(*v as u64))),
                     d.read.as_ref().is_ok_and(|v| *v < 1.0),
                 ),
                 faded(
-                    metric(&d.write, |v| {
-                        format!(" {:>9}", format!("{}/s", compact_bytes(*v as u64)))
-                    }),
+                    metric(&d.write, |v| format!(" {:>7}/s", compact_bytes(*v as u64))),
                     d.write.as_ref().is_ok_and(|v| *v < 1.0),
                 ),
                 if wide {

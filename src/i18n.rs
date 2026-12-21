@@ -51,12 +51,28 @@ pub fn get() -> Lang {
 }
 
 /// Separador decimal do idioma ("1.5" ou "1,5").
-pub fn decimal(s: String) -> String {
+pub fn decimal(mut s: String) -> String {
     if get() == Lang::PtBr {
-        s.replace('.', ",")
-    } else {
-        s
+        // One ASCII byte for another: in place, no reallocation.
+        while let Some(i) = s.find('.') {
+            s.replace_range(i..=i, ",");
+        }
     }
+    s
+}
+
+/// `decimal` over formatted ASCII bytes (a stack buffer), in place.
+pub fn decimal_bytes(s: &mut [u8]) {
+    if get() == Lang::PtBr {
+        for b in s.iter_mut().filter(|b| **b == b'.') {
+            *b = b',';
+        }
+    }
+}
+
+/// `tr` for a static text: borrowed in en-US and on an exact table hit (no allocation).
+pub fn tr_static(s: &'static str) -> Cow<'static, str> {
+    tr(s)
 }
 
 /// Tradução de um texto da interface (o próprio texto em inglês, sem tradução).
@@ -70,11 +86,15 @@ pub fn tr(s: &str) -> Cow<'_, str> {
     }
     let start = s.len() - s.trim_start().len();
     let (lead, trail) = (&s[..start], &s[start + core.len()..]);
-    if lead.is_empty()
-        && trail.is_empty()
-        && let Some(&t) = table().get(core)
-    {
-        return Cow::Borrowed(t);
+    if let Some(&t) = table().get(core) {
+        if lead.is_empty() && trail.is_empty() {
+            return Cow::Borrowed(t);
+        }
+        let mut out = String::with_capacity(lead.len() + t.len() + trail.len());
+        out.push_str(lead);
+        out.push_str(t);
+        out.push_str(trail);
+        return Cow::Owned(out);
     }
     if let Some(t) = tr_core(core) {
         return Cow::Owned(format!("{lead}{t}{trail}"));
@@ -121,11 +141,19 @@ fn tr_core(core: &str) -> Option<String> {
     if core.contains(" · ") {
         let parts: Vec<&str> = core.split(" · ").collect();
         let mut out: Vec<String> = Vec::with_capacity(parts.len());
+        let mut scratch = String::with_capacity(core.len());
         let mut i = 0;
         while i < parts.len() {
-            let whole = (i + 2..=parts.len())
-                .rev()
-                .find_map(|j| table.get(parts[i..j].join(" · ").as_str()).map(|t| (j, t)));
+            let whole = (i + 2..=parts.len()).rev().find_map(|j| {
+                scratch.clear();
+                for (k, p) in parts[i..j].iter().enumerate() {
+                    if k > 0 {
+                        scratch.push_str(" · ");
+                    }
+                    scratch.push_str(p);
+                }
+                table.get(scratch.as_str()).map(|t| (j, t))
+            });
             if let Some((j, t)) = whole {
                 out.push((*t).to_string());
                 i = j;

@@ -3,13 +3,32 @@
 //! Bytes em unidade binária com os rótulos do Gerenciador de Tarefas ("GB" = 2^30), para os
 //! valores baterem com ele (ver `docs/divergences.md`). Bits de rede em unidade decimal.
 
+/// Formats `args` on the stack and returns it as one exact-size `String` (the only heap
+/// allocation), with the interface's decimal separator applied in place. Text longer than the
+/// stack buffer (huge `f64`s) takes the heap path with the same result.
+fn localized(args: std::fmt::Arguments<'_>) -> String {
+    use std::io::Write;
+    let mut buf = [0u8; 48];
+    let mut w: &mut [u8] = &mut buf;
+    if w.write_fmt(args).is_ok() {
+        let rem = w.len();
+        let n = buf.len() - rem;
+        let out = &mut buf[..n];
+        crate::i18n::decimal_bytes(out);
+        if let Ok(s) = std::str::from_utf8(out) {
+            return s.to_owned();
+        }
+    }
+    crate::i18n::decimal(std::fmt::format(args))
+}
+
 /// Número com `dec` casas, com o separador decimal do idioma da interface.
 pub fn num(v: f64, dec: usize) -> String {
-    crate::i18n::decimal(format!("{v:.dec$}"))
+    localized(format_args!("{v:.dec$}"))
 }
 
 pub fn pct(v: f64) -> String {
-    format!("{}%", num(v, 1))
+    localized(format_args!("{v:.1}%"))
 }
 
 /// Bytes em unidade binária (B, KB, MB, GB, TB com base 1024).
@@ -25,7 +44,7 @@ pub fn bytes(v: u64) -> String {
     if u == 0 {
         format!("{v} B")
     } else {
-        format!("{} {}", num(x, 1), UNITS[u])
+        localized(format_args!("{x:.1} {}", UNITS[u]))
     }
 }
 
@@ -49,13 +68,35 @@ pub fn bits(v: f64) -> String {
     if u == 0 {
         format!("{x:.0} {}", UNITS[0])
     } else {
-        format!("{} {}", num(x, 1), UNITS[u])
+        localized(format_args!("{x:.1} {}", UNITS[u]))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_allocation_per_formatted_value_in_both_languages() {
+        use crate::alloc_count::allocations;
+        use crate::i18n::{self, Lang};
+        for lang in [Lang::EnUs, Lang::PtBr] {
+            i18n::set(lang);
+            let (s, n) = allocations(|| bytes(512_110_190_592));
+            let (p, np) = allocations(|| pct(12.34));
+            let (b, nb) = allocations(|| bits(10e9));
+            i18n::set(Lang::EnUs);
+            assert_eq!((n, np, nb), (1, 1, 1), "{lang:?}");
+            let want = if lang == Lang::PtBr {
+                ["476,9 GB", "12,3%", "10,0 Gbps"]
+            } else {
+                ["476.9 GB", "12.3%", "10.0 Gbps"]
+            };
+            assert_eq!([s.as_str(), p.as_str(), b.as_str()], want);
+        }
+        // Longer than the stack buffer: same text through the heap path.
+        assert_eq!(num(1e60, 1), format!("{:.1}", 1e60));
+    }
 
     #[test]
     fn formatos() {

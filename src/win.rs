@@ -25,7 +25,11 @@ use windows::core::{PCWSTR, PWSTR};
 
 /// Converte para UTF-16 terminado em zero.
 pub fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(std::iter::once(0)).collect()
+    // UTF-16 never needs more units than UTF-8 bytes: one allocation, no regrowth.
+    let mut out = Vec::with_capacity(s.len() + 1);
+    out.extend(s.encode_utf16());
+    out.push(0);
+    out
 }
 
 /// Converte um `OsStr` para UTF-16 terminado em zero sem perda de surrogates.
@@ -43,9 +47,37 @@ pub fn from_wide(buf: &[u16]) -> String {
 /// Texto vindo de fora (nomes de dispositivos, interfaces): controles viram '?', para não
 /// chegarem ao terminal como sequências.
 pub fn printable(s: &str) -> String {
-    s.chars()
-        .map(|c| if c.is_control() { '?' } else { c })
-        .collect()
+    printable_cow(s).into_owned()
+}
+
+/// True when `s` has nothing `printable` would replace. The strict ASCII fast path (`0x20..0x7F`)
+/// leaves every non-ASCII byte to the `char` check, so C1 controls (`U+0080..=U+009F`) are seen.
+fn is_printable(s: &str) -> bool {
+    s.bytes().all(|b| (0x20..0x7F).contains(&b)) || !s.chars().any(char::is_control)
+}
+
+fn replace_controls(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    out.extend(s.chars().map(|c| if c.is_control() { '?' } else { c }));
+    out
+}
+
+/// `printable` that borrows when there is nothing to replace (the usual case).
+pub fn printable_cow(s: &str) -> std::borrow::Cow<'_, str> {
+    if is_printable(s) {
+        std::borrow::Cow::Borrowed(s)
+    } else {
+        std::borrow::Cow::Owned(replace_controls(s))
+    }
+}
+
+/// `printable` for a `String` the caller already owns: returned as is when clean.
+pub fn sanitize_string(s: String) -> String {
+    if is_printable(&s) {
+        s
+    } else {
+        replace_controls(&s)
+    }
 }
 
 /// Comparação de prefixo ASCII sem diferenciar maiúsculas e sem alocar `String`.
@@ -696,5 +728,31 @@ mod tests {
     fn texto_utf16() {
         assert_eq!(from_wide(&[0x41, 0x42, 0, 0x43]), "AB");
         assert_eq!(from_wide(&[0x41]), "A");
+    }
+
+    #[test]
+    fn printable_replaces_c0_del_and_c1_controls() {
+        assert_eq!(printable("a\x1b[2Jb"), "a?[2Jb");
+        assert_eq!(printable("x\x7fy"), "x?y");
+        assert_eq!(printable("x\u{9b}y"), "x?y");
+        assert_eq!(printable("Núcleo 1"), "Núcleo 1");
+        assert_eq!(sanitize_string("\u{85}é".to_string()), "?é");
+        assert!(matches!(
+            printable_cow("NVMe"),
+            std::borrow::Cow::Borrowed(_)
+        ));
+    }
+
+    #[test]
+    fn printable_cow_and_sanitize_string_do_not_allocate_when_clean() {
+        use crate::alloc_count::allocations;
+        let (_, n) = allocations(|| std::hint::black_box(printable_cow("Samsung SSD 990 PRO")));
+        assert_eq!(n, 0);
+        let (_, n) = allocations(|| std::hint::black_box(printable_cow("Disco térmico · 45 °C")));
+        assert_eq!(n, 0);
+        let owned = String::from("Realtek PCIe 2.5GbE");
+        let ptr = owned.as_ptr();
+        let (out, n) = allocations(|| sanitize_string(owned));
+        assert_eq!((n, out.as_ptr()), (0, ptr));
     }
 }

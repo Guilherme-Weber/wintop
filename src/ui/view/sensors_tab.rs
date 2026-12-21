@@ -75,13 +75,9 @@ pub(in crate::ui) struct SensorRow {
     pub id: Option<SensorId>,
 }
 
-/// Uma leitura no percurso dos sensores: identidade e valor atual (o que a sessão acompanha) e a
-/// linha da aba, montada só quando pedida.
+/// Uma leitura no percurso dos sensores: a linha da aba, montada só quando pedida (the session
+/// min/max uses `walk_numeric`).
 pub(in crate::ui) struct Reading<'a> {
-    pub id: Option<SensorId>,
-    pub now: Option<f64>,
-    /// Limite térmico (°C) quando a leitura é uma temperatura medida (alimenta o gráfico over time).
-    pub temp_limit: Option<f64>,
     pub row: &'a dyn Fn() -> SensorRow,
 }
 
@@ -111,12 +107,8 @@ fn sensor_with_tail(
     m: Metric<f64>,
     (unit, dec, limit): Fmt,
 ) {
-    let now = m.as_ref().ok().copied();
     let tail = raw_tail.map(str::to_string);
     out(Reading {
-        id: Some(id),
-        now,
-        temp_limit: limit,
         row: &move || SensorRow {
             group: group(),
             name: name(),
@@ -130,9 +122,6 @@ fn sensor_with_tail(
 /// Linha de texto (sem mínimo e máximo); o valor também só é montado quando a aba pede.
 fn text(out: Out<'_>, group: &dyn Fn() -> String, name: &str, m: &dyn Fn() -> Metric<String>) {
     out(Reading {
-        id: None,
-        now: None,
-        temp_limit: None,
         row: &|| SensorRow {
             group: group(),
             name: name.into(),
@@ -151,11 +140,7 @@ fn failed_num(
     e: &Missing,
     limit: Option<f64>,
 ) {
-    let e = e.clone();
     out(Reading {
-        id: None,
-        now: None,
-        temp_limit: None,
         row: &|| SensorRow {
             group: group(),
             name: name.into(),
@@ -422,17 +407,12 @@ fn gpu(st: &State, g: &crate::model::Gpu, out: Out<'_>) {
     text(out, &grp, "P-state", &|| {
         g.pstate.clone().map(|p| format!("P{p}"))
     });
-    let throttle = g.throttle.clone();
-    let is_apu = g.power_is_apu;
     out(Reading {
-        id: None,
-        now: None,
-        temp_limit: None,
-        row: &move || SensorRow {
+        row: &|| SensorRow {
             group: grp(),
             name: "Throttle".into(),
             raw_tail: None,
-            value: SensorValue::Throttle(throttle.clone(), is_apu),
+            value: SensorValue::Throttle(g.throttle.clone(), g.power_is_apu),
             id: None,
         },
     });
@@ -519,6 +499,108 @@ fn disks(st: &State, out: Out<'_>) {
         None => text(out, &grp, "Temperature", &|| {
             Err(Missing::Neutral("waiting for the first reading".into()))
         }),
+    }
+}
+
+/// `walk`'s numeric sensors (identity, current value, is a temperature) in the same order and
+/// with the same `SensorId`s, without building rows or cloning metrics: what the session min/max
+/// and temperature history need on every collection. Disks only with `include_disks` (their
+/// reading changes only with the slow collection). Parity with `walk` is checked in `ui::tests`.
+pub(in crate::ui) fn walk_numeric(
+    st: &State,
+    include_disks: bool,
+    out: &mut dyn FnMut(SensorId, Option<f64>, bool),
+) {
+    let Some(f) = &st.fast else {
+        return;
+    };
+    if let Ok(s) = &f.cpu_sensors {
+        out(SensorId::CpuMain, s.tctl.as_ref().ok().copied(), true);
+        if let Ok(list) = &s.ccds {
+            for (i, (_, t)) in list.iter().enumerate() {
+                out(SensorId::CpuZone(i), Some(*t), true);
+            }
+        }
+        out(
+            SensorId::CpuPower,
+            s.package_power.as_ref().ok().copied(),
+            false,
+        );
+    }
+    if let Ok(c) = &f.cpu {
+        out(SensorId::CpuClock, c.freq_mhz.as_ref().ok().copied(), false);
+    }
+    if let Ok(list) = &f.gpus {
+        for g in list {
+            gpu_numeric(st, g, out);
+        }
+    }
+    if let Ok(Some(b)) = &f.battery {
+        if let Some(pct) = b.percent {
+            out(SensorId::BatteryCharge, Some(f64::from(pct)), false);
+        }
+        if let Some(w) = b.rate_w {
+            out(SensorId::BatteryPower, Some(w), false);
+        }
+    }
+    if include_disks && matches!(st.slow.as_ref().map(|s| &s.disk_temps), Some(Ok(_))) {
+        for r in st.disk_readings() {
+            let model = r.disk.and_then(|d| d.model.as_ref().ok());
+            let now = if r.current {
+                r.temp.celsius.as_ref().ok().map(|&c| f64::from(c))
+            } else {
+                None
+            };
+            let id = SensorId::Disk {
+                number: r.temp.number,
+                model: model_hash(model.map(String::as_str)),
+            };
+            out(id, now, true);
+        }
+    }
+}
+
+fn gpu_numeric(
+    st: &State,
+    g: &crate::model::Gpu,
+    out: &mut dyn FnMut(SensorId, Option<f64>, bool),
+) {
+    if g.no_nvml.is_some() {
+        return;
+    }
+    let id = |s: GpuSensor| SensorId::Gpu(g.index, s);
+    let u = |m: &Metric<u32>| m.as_ref().ok().map(|&v| f64::from(v));
+    let first = |m: &Metric<(u32, u32)>| m.as_ref().ok().map(|&(a, _)| f64::from(a));
+    out(id(GpuSensor::Temperature), u(&g.temp), true);
+    out(id(GpuSensor::Slowdown), u(&g.temp_slowdown), false);
+    if !matches!(g.temp_margin, Err(Missing::Neutral(_))) {
+        let v = g.temp_margin.as_ref().ok().map(|&v| f64::from(v));
+        out(id(GpuSensor::ThermalMargin), v, false);
+    }
+    let power = g.power.as_ref().ok();
+    out(id(GpuSensor::Power), power.map(|&(p, _)| p), false);
+    let limit = power.and_then(|&(_, l)| (l > 0.0).then_some(l));
+    out(id(GpuSensor::PowerLimit), limit, false);
+    out(
+        id(GpuSensor::ClockGraphics),
+        first(&g.clock_graphics),
+        false,
+    );
+    out(id(GpuSensor::ClockSm), first(&g.clock_sm), false);
+    out(id(GpuSensor::ClockMem), first(&g.clock_mem), false);
+    out(id(GpuSensor::ClockVideo), first(&g.clock_video), false);
+    if let Ok(fans) = &g.fans {
+        for (i, fan) in fans.iter().enumerate() {
+            let pct = fan.percent.as_ref().ok().map(|&v| f64::from(v));
+            out(id(GpuSensor::FanPercent(i)), pct, false);
+            let rpm = fan.rpm.as_ref().ok().map(|&v| f64::from(v));
+            out(id(GpuSensor::FanRpm(i)), rpm, false);
+        }
+    }
+    if let Some(s) = st.slow_of(g) {
+        let mb = |m: &Metric<u64>| m.as_ref().ok().map(|&v| v as f64 / 1e6);
+        out(id(GpuSensor::PcieTx), mb(&s.pcie_tx), false);
+        out(id(GpuSensor::PcieRx), mb(&s.pcie_rx), false);
     }
 }
 
@@ -796,19 +878,18 @@ fn draw_temp_card(frame: &mut Frame<'_>, area: Rect, card: &TempCard, st: &State
     } else {
         card.short_title.as_str()
     };
-    let mut title_txt = String::new();
+    let mut title_txt = String::with_capacity(chosen.len().max(title_room));
     let mut tw = 0usize;
+    let mut tmp = [0u8; 4];
     for ch in chosen.chars() {
-        let cw = Span::raw(ch.to_string()).width();
+        let cw = Span::raw(&*ch.encode_utf8(&mut tmp)).width();
         if tw + cw > title_room {
             break;
         }
         title_txt.push(ch);
         tw += cw;
     }
-    if tw < title_room {
-        title_txt.push_str(&" ".repeat(title_room - tw));
-    }
+    title_txt.extend(std::iter::repeat_n(' ', title_room.saturating_sub(tw)));
     let mut header_spans = vec![
         Span::raw(" "),
         Span::styled(title_txt, Style::new().fg(th().title)),
@@ -864,15 +945,16 @@ fn draw_temp_card(frame: &mut Frame<'_>, area: Rect, card: &TempCard, st: &State
 
 pub(super) fn draw_sensors(frame: &mut Frame<'_>, area: Rect, st: &mut State) {
     let all = sensor_rows(st);
-    let cards = temp_cards(&all, st);
     match st.sensors_view {
         SensorsView::GraphsOnly => {
+            let cards = temp_cards(&all, st);
             draw_temp_graphs(frame, area, &cards, st, true);
         }
         SensorsView::TableOnly => {
             draw_sensor_table(frame, area, all, st, false);
         }
         SensorsView::Split => {
+            let cards = temp_cards(&all, st);
             if cards.is_empty() || area.height < 20 {
                 draw_sensor_table(frame, area, all, st, false);
                 return;
@@ -955,7 +1037,9 @@ fn draw_sensor_table(
     };
     // Pré-calcula as linhas de cada sensor uma única vez por largura de coluna (evita recalcular
     // durante a distribuição e depois no desenho de cada célula).
-    let mut ncols = 1;
+    // Start from a lower bound (every sensor takes at least one line of a column of `h`): the
+    // column count only grows, so it settles on the same layout with fewer renders.
+    let mut ncols = rows.len().div_ceil(h).clamp(1, fits);
     let (mut cw, mut widths, mut rendered, mut layout);
     loop {
         (cw, widths) = geometry(ncols);
@@ -1047,14 +1131,15 @@ fn draw_sensor_table(
                         inner,
                     );
                 }
+                // Each line is drawn once: moved out instead of cloned.
                 SensorItem::Cause(i, k) => {
-                    if let Some(l) = rendered[*i].get(*k + 1) {
-                        put(frame, Paragraph::new(l.clone()), at, inner);
+                    if let Some(l) = rendered[*i].get_mut(*k + 1) {
+                        put(frame, Paragraph::new(std::mem::take(l)), at, inner);
                     }
                 }
                 SensorItem::Row(i) => {
-                    if let Some(l) = rendered[*i].first() {
-                        put(frame, Paragraph::new(l.clone()), at, inner);
+                    if let Some(l) = rendered[*i].first_mut() {
+                        put(frame, Paragraph::new(std::mem::take(l)), at, inner);
                     }
                 }
             }

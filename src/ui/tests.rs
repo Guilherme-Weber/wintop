@@ -843,7 +843,7 @@ fn gpu_list() -> Vec<crate::model::GpuProc> {
     ]
 }
 
-fn tab_state(tab: view::Tab) -> State {
+pub(crate) fn tab_state(tab: view::Tab) -> State {
     let mut st = filled();
     st.set_tab(tab);
     let mut s = slow();
@@ -1484,6 +1484,21 @@ fn red_text(st: &mut State, tags: &[String], tab: view::Tab, (w, h): (u16, u16))
 }
 
 #[test]
+fn failing_sources_does_not_allocate() {
+    for tab in [
+        view::Tab::Overview,
+        view::Tab::Sensors,
+        view::Tab::Gpu,
+        view::Tab::Processes,
+    ] {
+        let st = tab_state(tab);
+        let (n, allocs) = crate::alloc_count::allocations(|| view::failing_sources(&st));
+        std::hint::black_box(n);
+        assert_eq!(allocs, 0, "{tab:?}");
+    }
+}
+
+#[test]
 fn toda_falha_contada_aparece_em_vermelho() {
     let mut problems = Vec::new();
     for (i, (name, inject)) in injections().into_iter().enumerate() {
@@ -1863,18 +1878,18 @@ fn mouse_abas_cabecalho_linhas_e_rodinha() {
     let _ = st.on_mouse(click(body.x + 2, body.y + 2), &[]);
     let _ = render(&mut st, 160, 48);
     let sel = st.selected_proc().expect("selecionado");
-    let rows =
-        super::view::procs_tab::proc_rows(&st, st.procs.as_deref().unwrap().as_ref().unwrap());
-    assert_eq!(sel.pid, rows[2].0.pid);
+    let list = st.procs.as_deref().unwrap().as_ref().unwrap();
+    let rows = super::view::procs_tab::proc_rows(&st, list);
+    assert_eq!(sel.pid, list[rows[2].idx as usize].pid);
     // Rodinha: desce 3 linhas.
     let _ = st.on_mouse(ev(MouseEventKind::ScrollDown, 10, 10), &[]);
     let _ = render(&mut st, 160, 48);
     let after = st.selected_proc().expect("selecionado");
-    let rows =
-        super::view::procs_tab::proc_rows(&st, st.procs.as_deref().unwrap().as_ref().unwrap());
+    let list = st.procs.as_deref().unwrap().as_ref().unwrap();
+    let rows = super::view::procs_tab::proc_rows(&st, list);
     let pos = rows
         .iter()
-        .position(|(p, _)| p.pid == after.pid)
+        .position(|r| list[r.idx as usize].pid == after.pid)
         .expect("na lista");
     assert_eq!(pos, (2 + 3).min(rows.len() - 1));
 }
@@ -2670,6 +2685,33 @@ fn extremos_da_sessao_seguem_o_percurso_dos_sensores() {
             assert!(mm.0 <= *v && *v <= mm.1, "{id:?}: valor {v} fora de {mm:?}");
         }
     }
+}
+
+#[test]
+fn walk_numeric_matches_the_sensor_rows_without_allocating() {
+    use view::sensors_tab::{SensorValue, sensor_rows, walk_numeric};
+    let st = tab_state(view::Tab::Sensors);
+    let want: Vec<_> = sensor_rows(&st)
+        .into_iter()
+        .filter_map(|r| {
+            let SensorValue::Num(m, _, _, limit) = &r.value else {
+                return r.id.map(|id| (id, None, false));
+            };
+            r.id.map(|id| (id, m.as_ref().ok().copied(), limit.is_some()))
+        })
+        .collect();
+    let mut got = Vec::new();
+    walk_numeric(&st, true, &mut |id, now, temp| got.push((id, now, temp)));
+    assert!(
+        got.iter()
+            .any(|(id, ..)| matches!(id, view::sensors_tab::SensorId::Disk { .. }))
+    );
+    assert_eq!(got, want);
+
+    let mut count = 0;
+    let ((), n) =
+        crate::alloc_count::allocations(|| walk_numeric(&st, true, &mut |_, _, _| count += 1));
+    assert_eq!((n, count), (0, want.len()));
 }
 
 #[test]

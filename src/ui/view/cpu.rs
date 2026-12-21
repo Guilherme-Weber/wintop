@@ -9,10 +9,10 @@ use ratatui::widgets::Paragraph;
 
 use super::state::{Series, State};
 use super::{
-    TEMP_BAR_W, aligned_bar_text_w, bar_line, bar_sep, boxed, boxed_subject, brief, col_w,
-    draw_bar_row, draw_temp_bar, empty_box, faded, label, line, metric, metric_styled, minmax,
-    missing, put, section_divider_right, sep, temp_colored, text, usage_pct_style, v_divider,
-    with_failure, with_window_label, wrap,
+    BarValue, TEMP_BAR_W, bar_line, bar_sep, bar_values, boxed, boxed_subject, brief, col_w,
+    draw_bar_row, draw_temp_bar, empty_box, faded, label, label_raw, line, metric, metric_styled,
+    minmax, missing, put, section_divider_right, sep, temp_colored, text, usage_pct_style,
+    v_divider, with_failure, with_window_label, wrap,
 };
 use crate::fmt::{bytes, num};
 use crate::i18n::tr;
@@ -344,8 +344,11 @@ fn draw_core_grid(
                     let pct = format!("{}%", num(*v, 0));
                     let g = if clocks { ghz(i) } else { None };
                     [
-                        label(&format!("{gap}C{i} ")),
-                        text(g.map_or_else(|| pct.clone(), |g| format!("{pct} {g} GHz"))),
+                        label_raw(format!("{gap}C{i} ")),
+                        text(match g {
+                            Some(g) => format!("{pct} {g} GHz"),
+                            None => pct,
+                        }),
                     ]
                 })
                 .collect();
@@ -364,10 +367,18 @@ fn draw_core_grid(
             lines = list(false, " ", n);
         }
         // Nem assim: os que couberem e quantos ficaram de fora (a tecla z amplia a caixa).
-        let mut k = n;
-        while !fits(&lines) && k > 0 {
-            k -= 1;
-            lines = list(false, " ", k);
+        // Binary search for the largest count that fits (`n` does not; 0 is the floor).
+        if !fits(&lines) {
+            let (mut lo, mut hi) = (0, n);
+            while lo + 1 < hi {
+                let mid = (lo + hi) / 2;
+                if fits(&list(false, " ", mid)) {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            lines = list(false, " ", lo);
         }
         put(frame, Paragraph::new(lines), area, area);
         return None;
@@ -377,18 +388,17 @@ fn draw_core_grid(
     let (extra_h, extra_w) = (area.height % rows as u16, area.width % cols as u16);
     let at = |k: u16, size: u16, extra: u16| k * size + k.min(extra);
     let narrowest = cw.saturating_sub(1);
+    // Scratch for fixed graph windows, reused by every cell.
+    let (mut pts_buf, mut k_buf) = (Vec::new(), Vec::new());
     for (i, v) in per.iter().enumerate() {
         let (c, r) = ((i % cols) as u16, (i / cols) as u16);
         let (x, y) = (at(c, cw, extra_w), at(r, ch, extra_h));
         let (w, h) = (cw + u16::from(c < extra_w), ch + u16::from(r < extra_h));
         let cell = Rect::new(area.x + x, area.y + y, w.saturating_sub(1), h).intersection(area);
         let cw_us = usize::from(cell.width);
-        let id = format!("C{i}");
         let pct_str = format!("{}%", num(*v, 0));
-        let pct_span = faded(
-            Span::styled(pct_str.clone(), usage_pct_style(*v, false)),
-            *v < 0.5,
-        );
+        let pct_len = pct_str.len();
+        let pct_span = faded(Span::styled(pct_str, usage_pct_style(*v, false)), *v < 0.5);
         // Clock sempre com unidade completa (`GHz`): na mesma linha do uso com 17+ colunas
         // ("C12 100% 4.05 GHz"); abaixo disso, na 2ª linha da célula (quando houver altura).
         // O formato vem da célula mais estreita: a grade inteira fica igual.
@@ -400,7 +410,7 @@ fn draw_core_grid(
                 if cell.height >= 3 {
                     line(
                         frame,
-                        vec![label(&format!("{g} GHz"))],
+                        vec![label_raw(format!("{g} GHz"))],
                         cell.x,
                         cell.y + 1,
                         cell.width,
@@ -411,11 +421,12 @@ fn draw_core_grid(
                 None
             }
         });
-        let right_w = pct_str.len() + inline_clk.as_ref().map_or(0, String::len);
-        let pad = cw_us.saturating_sub(id.len() + right_w).max(1);
-        let mut head = vec![label(&format!("{id}{:pad$}", "")), pct_span];
+        let right_w = pct_len + inline_clk.as_ref().map_or(0, String::len);
+        let id_len = 2 + i.checked_ilog10().unwrap_or(0) as usize;
+        let pad = cw_us.saturating_sub(id_len + right_w).max(1);
+        let mut head = vec![label_raw(format!("C{i}{:pad$}", "")), pct_span];
         if let Some(clk) = inline_clk {
-            head.push(label(&clk));
+            head.push(label_raw(clk));
         }
         line(frame, head, cell.x, cell.y, cell.width, cell);
         if let Some(s) = cores.get(i) {
@@ -427,11 +438,10 @@ fn draw_core_grid(
             )
             .intersection(cell);
             let slots = usize::from(g.width) * 2;
-            let pts = s.window_samples(win.0, win.1, slots);
-            let k_pts = kernel.get(i).map(|k| k.window_samples(win.0, win.1, slots));
-            let mut graph = Graph::new(&pts, GraphColor::Height).with_baseline(th().dim);
-            if let Some(ref kp) = k_pts {
-                graph = graph.with_under(kp);
+            let pts = s.window_samples_into(win.0, win.1, slots, &mut pts_buf);
+            let mut graph = Graph::new(pts, GraphColor::Height).with_baseline(th().dim);
+            if let Some(k) = kernel.get(i) {
+                graph = graph.with_under(k.window_samples_into(win.0, win.1, slots, &mut k_buf));
             }
             frame.render_widget(graph, g);
         }
@@ -443,6 +453,8 @@ fn draw_core_grid(
 
 /// Linhas de texto da caixa de memória, já quebradas na largura.
 struct MemText {
+    /// RAM split for the bar, computed once with the legend.
+    parts: Option<RamParts>,
     legend: Vec<Line<'static>>,
     session: Vec<Line<'static>>,
     pools: Vec<Line<'static>>,
@@ -569,7 +581,8 @@ fn ram_parts(m: &Memory, game_ram: Option<u64>, gpu_ram: Option<(u64, u64)>) -> 
 fn mem_text(st: &State, width: u16) -> Option<MemText> {
     let m = st.fast.as_ref()?.memory.as_ref().ok()?;
     let inner = width.saturating_sub(2);
-    let legend = match ram_parts(m, game_ram_bytes(st), apu_gpu_ram(st)) {
+    let parts = ram_parts(m, game_ram_bytes(st), apu_gpu_ram(st));
+    let legend = match &parts {
         Some(p) => {
             let push_item =
                 |spans: &mut Vec<Span<'static>>, name: &str, v: u64, c: ratatui::style::Color| {
@@ -720,6 +733,7 @@ fn mem_text(st: &State, width: u16) -> Option<MemText> {
     }
 
     Some(MemText {
+        parts,
         legend,
         session,
         pools,
@@ -745,16 +759,8 @@ fn draw_memory_body(frame: &mut Frame<'_>, inner: Rect, st: &State, mem_pre: Opt
         return;
     };
     let ram = m.used.clone().and_then(|u| Ok((u, m.total.clone()?)));
-    let min_text_w = aligned_bar_text_w(&[&ram, &m.commit, &m.pagefile_usage]);
-    ram_bar(
-        frame,
-        inner,
-        m,
-        game_ram_bytes(st),
-        apu_gpu_ram(st),
-        &ram,
-        min_text_w,
-    );
+    let ([ram_v, commit_v, page_v], min_text_w) = bar_values([&ram, &m.commit, &m.pagefile_usage]);
+    ram_bar(frame, inner, t.parts.as_ref(), &ram, ram_v, min_text_w);
     let mut y = 1u16;
     let lines = |frame: &mut Frame<'_>, ls: Vec<Line<'static>>, y: &mut u16| {
         for l in ls {
@@ -769,7 +775,9 @@ fn draw_memory_body(frame: &mut Frame<'_>, inner: Rect, st: &State, mem_pre: Opt
     };
     lines(frame, t.legend, &mut y);
     let lw = Some(ram_label_w());
-    bar_line(frame, inner, y, "commit", lw, &m.commit, min_text_w);
+    bar_line(
+        frame, inner, y, "commit", lw, &m.commit, commit_v, min_text_w,
+    );
     y += 1;
     lines(frame, t.session, &mut y);
     bar_line(
@@ -779,6 +787,7 @@ fn draw_memory_body(frame: &mut Frame<'_>, inner: Rect, st: &State, mem_pre: Opt
         "pagefile",
         lw,
         &m.pagefile_usage,
+        page_v,
         min_text_w,
     );
     y += 1;
@@ -791,10 +800,9 @@ fn draw_memory_body(frame: &mut Frame<'_>, inner: Rect, st: &State, mem_pre: Opt
 fn ram_bar(
     frame: &mut Frame<'_>,
     area: Rect,
-    m: &Memory,
-    game_ram: Option<u64>,
-    gpu_ram: Option<(u64, u64)>,
+    ram_parts: Option<&RamParts>,
     ram: &Metric<(u64, u64)>,
+    value: BarValue,
     min_text_w: u16,
 ) {
     draw_bar_row(
@@ -804,8 +812,9 @@ fn ram_bar(
         "RAM",
         Some(ram_label_w()),
         ram,
+        value,
         min_text_w,
-        |frame, bar| match (ram_parts(m, game_ram, gpu_ram), ram) {
+        |frame, bar| match (ram_parts, ram) {
             (Some(p), _) => {
                 let mut parts = Vec::with_capacity(6);
                 if p.game > 0 {

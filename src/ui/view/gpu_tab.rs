@@ -12,8 +12,8 @@ use ratatui::widgets::Paragraph;
 
 use super::gpu_detail;
 use super::table::{
-    Col, SortCol, cmp_name_ascii, col, col_center, dim, draw_scrollbar, fill, filter_header, flex,
-    game_pid, matches_filter, note, pct_cell, plain, render_table,
+    Col, NameFilter, SortCol, cmp_name_ascii, col, col_center, dim, draw_scrollbar, fill,
+    filter_header, flex, game_pid, note, pct_cell, plain, render_table,
 };
 use super::{
     RuntimeStatus, State, bar_sep, boxed_subject, empty_box_block, label, metric, missing, put,
@@ -26,19 +26,53 @@ use crate::model::{GpuProc, Metric, Missing, Proc};
 use crate::ui::theme::th;
 use crate::win::printable;
 
-/// Usage of one engine type (0 when the process does not use it).
-fn engine(p: &GpuProc, pred: impl Fn(&str) -> bool) -> Option<f64> {
-    p.engines.as_ref().ok().map(|e| {
-        e.iter()
-            .filter(|(k, _)| pred(k))
-            .map(|(_, v)| *v)
-            .fold(0.0, f64::max)
-    })
+/// Usage of each engine type of a process (0 when it does not use one), in one pass over its
+/// engines. `gpu` is the Task Manager "GPU": the engine the process uses most.
+#[derive(Clone, Copy, Default)]
+struct Engines {
+    gpu: f64,
+    three_d: f64,
+    copy: f64,
+    encode: f64,
+    decode: f64,
+    compute: f64,
 }
 
-/// Task Manager "GPU": the engine the process uses most.
-fn gpu_pct(p: &GpuProc) -> Option<f64> {
-    engine(p, |_| true)
+impl Engines {
+    /// `None` when the process has no engine samples.
+    fn of(p: &GpuProc) -> Option<Self> {
+        let list = p.engines.as_ref().ok()?;
+        let mut e = Self::default();
+        for (k, v) in list {
+            let v = *v;
+            e.gpu = e.gpu.max(v);
+            if is_3d(k) {
+                e.three_d = e.three_d.max(v);
+            }
+            if k.starts_with("Copy") {
+                e.copy = e.copy.max(v);
+            }
+            if is_encode(k) {
+                e.encode = e.encode.max(v);
+            }
+            if is_decode(k) {
+                e.decode = e.decode.max(v);
+            }
+            if k.contains("Compute") || k.starts_with("Cuda") {
+                e.compute = e.compute.max(v);
+            }
+        }
+        Some(e)
+    }
+
+    /// The video column: encode, or encode and decode together on a unified codec engine.
+    fn video(self, unified_video: bool) -> f64 {
+        if unified_video {
+            self.encode.max(self.decode)
+        } else {
+            self.encode
+        }
+    }
 }
 
 fn gpu_cols(unified_video: bool, show_path: bool) -> [Col; 14] {
@@ -93,16 +127,15 @@ pub enum GpuSort {
 impl GpuSort {
     /// Numeric value of the column (an engine without a rate = 0).
     fn key(self, p: &GpuProc, unified_video: bool) -> f64 {
-        let e = |pred: fn(&str) -> bool| engine(p, pred).unwrap_or(0.0);
+        let e = || Engines::of(p).unwrap_or_default();
         match self {
             Self::Pid | Self::Name => 0.0,
-            Self::Gpu => gpu_pct(p).unwrap_or(0.0),
-            Self::ThreeD => e(is_3d),
-            Self::Copy => e(|k| k.starts_with("Copy")),
-            Self::Encode if unified_video => e(|k| is_encode(k) || is_decode(k)),
-            Self::Encode => e(is_encode),
-            Self::Decode => e(is_decode),
-            Self::Compute => e(|k| k.contains("Compute") || k.starts_with("Cuda")),
+            Self::Gpu => e().gpu,
+            Self::ThreeD => e().three_d,
+            Self::Copy => e().copy,
+            Self::Encode => e().video(unified_video),
+            Self::Decode => e().decode,
+            Self::Compute => e().compute,
             Self::Vram => p.local as f64,
             Self::Shared => p.non_local as f64,
             Self::Paged => p.paged() as f64,
@@ -149,22 +182,24 @@ pub(in crate::ui) fn sorted_gpu_with<'a>(
     filter: &str,
     unified_video: bool,
 ) -> Vec<&'a GpuProc> {
-    let f = filter.to_lowercase();
-    let mut v: Vec<&GpuProc> = list
+    let f = NameFilter::new(filter);
+    // Each numeric key computed once per process, not once per comparison.
+    let mut v: Vec<(f64, &GpuProc)> = list
         .iter()
-        .filter(|p| matches_filter(&p.name, p.pid, &f))
+        .filter(|p| f.matches(&p.name, p.pid))
+        .map(|p| (sort.key(p, unified_video), p))
         .collect();
     let desc = sort.natural_desc() != reverse;
-    v.sort_by(|a, b| {
+    v.sort_by(|(ka, a), (kb, b)| {
         let o = match sort {
             GpuSort::Pid => a.pid.cmp(&b.pid),
             GpuSort::Name => cmp_name_ascii(&a.name, &b.name),
-            s => s.key(a, unified_video).total_cmp(&s.key(b, unified_video)),
+            _ => ka.total_cmp(kb),
         };
         let o = if desc { o.reverse() } else { o };
         o.then(b.local.cmp(&a.local)).then(a.pid.cmp(&b.pid))
     });
-    v
+    v.into_iter().map(|(_, p)| p).collect()
 }
 
 pub(super) fn draw_gpu_tab(frame: &mut Frame<'_>, area: Rect, st: &mut State) {
@@ -264,7 +299,9 @@ pub(super) fn draw_gpu_tab(frame: &mut Frame<'_>, area: Rect, st: &mut State) {
         } else {
             match (vram, gpu, fast_gpu_err) {
                 (Some(Ok(b)), Some(g), _) => {
-                    vram_bar(frame, r0, "VRAM  ", (b, game), &g.dedicated, 0)
+                    let parts = super::gpu::vram_parts(b, game);
+                    let value = super::bar_value(&g.dedicated);
+                    vram_bar(frame, r0, "VRAM  ", (b, &parts), &g.dedicated, value, 0);
                 }
                 (Some(Err(e)), _, _) | (_, _, Some(e)) => {
                     note(frame, r0, label("VRAM "));
@@ -352,12 +389,11 @@ pub(super) fn draw_gpu_tab(frame: &mut Frame<'_>, area: Rect, st: &mut State) {
     let (detail, detail_h, table_h) = if detail_area.is_some() {
         (Vec::new(), 0u16, inner.height.saturating_sub(head_h))
     } else {
-        let pids: Vec<u32> = rows.iter().map(|p| p.pid).collect();
         let detail = gpu_detail(
             st,
             st.gpu_table
                 .cursor
-                .peek(&pids)
+                .peek(rows.len())
                 .and_then(|i| rows.get(i).copied()),
             inner.width,
         );
@@ -367,11 +403,20 @@ pub(super) fn draw_gpu_tab(frame: &mut Frame<'_>, area: Rect, st: &mut State) {
         let table_h = inner.height.saturating_sub(head_h + 1 + detail_h);
         (detail, detail_h, table_h)
     };
+    let cols = gpu_cols(unified_video, st.proc_path_col);
+    let widths = super::table::fit(&cols, inner.width);
+    // CPU%, RAM and Path come from the process list: the PID map only when one of them shows.
     let procs: HashMap<u32, &Proc> = match st.procs.as_deref() {
-        Some(Ok(l)) => l.iter().map(|p| (p.pid, p)).collect(),
+        Some(Ok(l)) if widths[11..].iter().any(Option::is_some) => {
+            let mut m = HashMap::with_capacity(l.len());
+            m.extend(l.iter().map(|p| (p.pid, p)));
+            m
+        }
         _ => HashMap::new(),
     };
-    let e = |v: Option<f64>| v.map_or_else(|| dim("-".into()), pct_cell);
+    let engines_memo: std::cell::Cell<Option<(usize, Option<Engines>)>> = Default::default();
+    let dash = || dim("-".into());
+    let e = |v: Option<f64>| v.map_or_else(dash, pct_cell);
     let b = |v: u64| {
         if v == 0 {
             dim("0".into())
@@ -379,7 +424,6 @@ pub(super) fn draw_gpu_tab(frame: &mut Frame<'_>, area: Rect, st: &mut State) {
             plain(bytes(v))
         }
     };
-    let cols = gpu_cols(unified_video, st.proc_path_col);
     render_table(
         frame,
         Rect::new(inner.x, table_y, inner.width, table_h),
@@ -388,44 +432,48 @@ pub(super) fn draw_gpu_tab(frame: &mut Frame<'_>, area: Rect, st: &mut State) {
         &cols,
         &rows,
         |p| p.pid,
-        |p| {
-            let name_style = if Some(p.pid) == game {
-                Style::new().fg(th().game).add_modifier(Modifier::BOLD)
-            } else {
-                Style::new().fg(th().text)
+        // Only the visible columns are formatted (in `gpu_cols` order); the engines of a row are
+        // read once for all its engine columns.
+        |row, p, i| {
+            let eng = |f: fn(Engines) -> f64| {
+                let of = match engines_memo.get() {
+                    Some((r, of)) if r == row => of,
+                    _ => {
+                        let of = Engines::of(p);
+                        engines_memo.set(Some((row, of)));
+                        of
+                    }
+                };
+                e(of.map(f))
             };
-            let proc_row = procs.get(&p.pid).copied();
-            let cpu_cell = proc_row.map_or_else(|| dim("-".into()), |r| pct_cell(r.cpu));
-            let ram_cell = proc_row.map_or_else(|| dim("-".into()), |r| plain(bytes(r.mem)));
-            let path_cell = proc_row
-                .and_then(|r| r.path.as_deref())
-                .map_or_else(|| dim("-".into()), |s| dim(printable(s)));
-            let (enc_cell, dec_cell) = if unified_video {
-                (
-                    e(engine(p, |k| is_encode(k) || is_decode(k))),
-                    dim(String::new()),
-                )
-            } else {
-                (e(engine(p, is_encode)), e(engine(p, is_decode)))
-            };
-            vec![
-                dim(p.pid.to_string()),
-                (printable(&p.name), name_style),
-                e(gpu_pct(p)),
-                e(engine(p, is_3d)),
-                e(engine(p, |k| k.starts_with("Copy"))),
-                enc_cell,
-                dec_cell,
-                e(engine(p, |k| {
-                    k.contains("Compute") || k.starts_with("Cuda")
-                })),
-                b(p.local),
-                b(p.non_local),
-                b(p.paged()),
-                cpu_cell,
-                ram_cell,
-                path_cell,
-            ]
+            let proc_row = || procs.get(&p.pid).copied();
+            match i {
+                0 => dim(p.pid.to_string()),
+                1 => {
+                    let name_style = if Some(p.pid) == game {
+                        Style::new().fg(th().game).add_modifier(Modifier::BOLD)
+                    } else {
+                        Style::new().fg(th().text)
+                    };
+                    (printable(&p.name), name_style)
+                }
+                2 => eng(|x| x.gpu),
+                3 => eng(|x| x.three_d),
+                4 => eng(|x| x.copy),
+                5 if unified_video => eng(|x| x.video(true)),
+                5 => eng(|x| x.encode),
+                6 if unified_video => dim(String::new()),
+                6 => eng(|x| x.decode),
+                7 => eng(|x| x.compute),
+                8 => b(p.local),
+                9 => b(p.non_local),
+                10 => b(p.paged()),
+                11 => proc_row().map_or_else(dash, |r| pct_cell(r.cpu)),
+                12 => proc_row().map_or_else(dash, |r| plain(bytes(r.mem))),
+                _ => proc_row()
+                    .and_then(|r| r.path.as_deref())
+                    .map_or_else(dash, |s| dim(printable(s))),
+            }
         },
     );
     if let Some(h) = &st.hits.list
