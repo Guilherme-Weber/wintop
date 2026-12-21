@@ -8,6 +8,8 @@ All notable changes to this project. The format is based on
 
 ## [Unreleased]
 
+## [1.11.2] - 2026-12-21
+
 ### Changed
 
 - **Less work for the terminal while drawing:** each frame now reaches Windows Terminal in a
