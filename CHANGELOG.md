@@ -8,6 +8,29 @@ All notable changes to this project. The format is based on
 
 ## [Unreleased]
 
+### Changed
+
+- **Less work for the terminal while drawing:** each frame now reaches Windows Terminal in a
+  single write; nothing is drawn while the window is minimized (history, session min/max and
+  events keep recording, and the screen is redrawn on restore); Sixel graphs and bars that look
+  the same as the ones on screen are not sent again, and the 250 ms FPS updates redraw only the
+  text. Mouse drags and button releases no longer wake the UI, and a paused screen no longer
+  redraws for the clock.
+- **Less memory and fewer copies:** graph histories store 32-bit samples in ring buffers that
+  are never shifted, series that never had data hold no memory, process lists are shared
+  between the collector and the UI instead of copied, large query buffers shrink back after a
+  spike, game buffers are released when the game closes, and `config.toml` is no longer kept in
+  memory after loading (a save reads the file again and keeps its comments).
+- **Fewer allocations in the UI and the collectors:** text sanitizing, formatting, translation,
+  table filters and hidden tabs avoid per-frame allocations; the Processes order and tree and
+  the wrapped Events lines are cached; off-screen columns are skipped. ETW asks Windows for only
+  the DXGI and PresentMon events wintop reads (falling back to the PID filter alone if Windows
+  refuses the event filter) and hands them over once per buffer; RTSS, PDH, NVML, VRAM, socket,
+  path and disk temperature reads reuse their buffers.
+- **Disk temperature:** a USB bridge with neither a temperature sensor nor SMART pass-through is
+  no longer opened again every 60 s, and awake drives skip one liveness query per read.
+- **Dependencies:** `autocfg` 1.5.1 → 1.5.2 in `Cargo.lock`.
+
 ## [1.11.1] - 2026-12-20
 
 ### Fixed
