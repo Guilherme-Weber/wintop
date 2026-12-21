@@ -600,7 +600,7 @@ impl Game {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Fps {
     /// RTSS rodando (versão da Shared Memory).
-    pub rtss: Metric<String>,
+    pub rtss: Metric<std::sync::Arc<str>>,
     /// Pipe de frametime: quantas instâncias e clientes conectados.
     pub pipe: Metric<(usize, usize)>,
     /// Sessão ETW dos frames (DXGI + Reflex).

@@ -141,18 +141,20 @@ impl Shared {
 
     /// Publica um snapshot de FPS/RTSS, coalescendo `peak_ms` com a publicação anterior se a UI
     /// ainda não a leu (tela ocupada > 250 ms).
-    fn publish_fps(&self, mut snap: Fps) {
+    fn publish_fps(&self, mut snap: Arc<Fps>) {
         self.game_pid
             .store(snap.game.as_ref().map_or(0, |g| g.pid), Ordering::Relaxed);
         let mut st = self.lock();
         if st.fps_unread
-            && let (Some(Ok(prev)), Ok(cur)) = (st.fps.as_ref().map(|f| &f.game), &mut snap.game)
+            && let (Some(Ok(prev)), Ok(cur)) = (st.fps.as_ref().map(|f| &f.game), &snap.game)
             && prev.pid == cur.pid
             && let Some(p) = prev.peak_ms
+            // Copies only if the RTSS thread still holds this snapshot (never with a game).
+            && let Ok(cur) = &mut Arc::make_mut(&mut snap).game
         {
             cur.peak_ms = Some(cur.peak_ms.map_or(p, |c| c.max(p)));
         }
-        st.fps = Some(Arc::new(snap));
+        st.fps = Some(snap);
         st.fps_seq += 1;
         st.fps_unread = true;
     }
@@ -419,7 +421,7 @@ fn slow_thread(sh: &Shared, nvml: SharedNvml) {
 /// Thread do RTSS: amostra a cada 250 ms com jogo (1 s sem) e atende o pipe no meio. Um pânico
 /// publica a falha (a interface não fica parada no último valor) e encerra a thread.
 fn rtss_thread(sh: &Shared, stop: HANDLE, ignored: Vec<String>) {
-    let publish = |snap: Fps| {
+    let publish = |snap: Arc<Fps>| {
         crate::debug::log_fps(&snap);
         sh.publish_fps(snap);
     };
@@ -427,10 +429,11 @@ fn rtss_thread(sh: &Shared, stop: HANDLE, ignored: Vec<String>) {
         RtssCollector::new(true, true).with_ignored(ignored)
     })) else {
         crate::debug::log("panic", "RTSS collector panicked on startup");
-        publish(rtss::failed("RTSS collector panicked on startup"));
+        publish(Arc::new(rtss::failed("RTSS collector panicked on startup")));
         return;
     };
-    let mut last: Option<Fps> = None;
+    // Idle snapshot already published, shared with the engine (compared, never deep-copied).
+    let mut last: Option<Arc<Fps>> = None;
     loop {
         let pending = {
             let mut st = sh.lock();
@@ -444,7 +447,7 @@ fn rtss_thread(sh: &Shared, stop: HANDLE, ignored: Vec<String>) {
         }
         let Ok(snap) = catch_unwind(AssertUnwindSafe(|| c.sample())) else {
             crate::debug::log("panic", "RTSS collector panicked in sample");
-            publish(rtss::failed("RTSS collector panicked"));
+            publish(Arc::new(rtss::failed("RTSS collector panicked")));
             return;
         };
         let period = if snap.game.is_ok() {
@@ -456,9 +459,10 @@ fn rtss_thread(sh: &Shared, stop: HANDLE, ignored: Vec<String>) {
         // assim é um ponto novo). Sem jogo o estado se repete a cada segundo: só o que mudou.
         if snap.game.is_ok() {
             last = None;
-            publish(snap);
-        } else if last.as_ref() != Some(&snap) {
-            last = Some(snap.clone());
+            publish(Arc::new(snap));
+        } else if last.as_deref() != Some(&snap) {
+            let snap = Arc::new(snap);
+            last = Some(Arc::clone(&snap));
             publish(snap);
         }
         match catch_unwind(AssertUnwindSafe(|| c.pump(Instant::now() + period, stop))) {
@@ -466,7 +470,7 @@ fn rtss_thread(sh: &Shared, stop: HANDLE, ignored: Vec<String>) {
             Ok(true) => return,
             Err(_) => {
                 crate::debug::log("panic", "RTSS collector panicked in pump");
-                publish(rtss::failed("RTSS collector panicked"));
+                publish(Arc::new(rtss::failed("RTSS collector panicked")));
                 return;
             }
         }
@@ -554,27 +558,29 @@ mod tests {
     #[test]
     fn coalesce_peak_ms_enquanto_nao_lido_e_reseta_apos_leitura() {
         use crate::model::{FrameSource, Game, neutral};
-        let make = |pid: u32, peak_ms: Option<f64>| Fps {
-            rtss: Ok("2.18".into()),
-            pipe: Ok((1, 1)),
-            etw: Ok("ETW"),
-            game: Ok(Game {
-                pid,
-                name: "game.exe".into(),
-                api: "D3D12",
-                resolution: Ok((1920, 1080)),
-                source: FrameSource::Etw,
-                fps: Ok(120.0),
-                framegen: None,
-                frametime: Ok((8.3, 7.0, 12.0)),
-                lows: neutral("waiting"),
-                gpu_time: neutral("waiting"),
-                cpu_time: None,
-                render_latency_ms: None,
-                bound: neutral("waiting"),
-                peak_ms,
-            }),
-            hooked: vec![pid],
+        let make = |pid: u32, peak_ms: Option<f64>| {
+            Arc::new(Fps {
+                rtss: Ok("2.18".into()),
+                pipe: Ok((1, 1)),
+                etw: Ok("ETW"),
+                game: Ok(Game {
+                    pid,
+                    name: "game.exe".into(),
+                    api: "D3D12",
+                    resolution: Ok((1920, 1080)),
+                    source: FrameSource::Etw,
+                    fps: Ok(120.0),
+                    framegen: None,
+                    frametime: Ok((8.3, 7.0, 12.0)),
+                    lows: neutral("waiting"),
+                    gpu_time: neutral("waiting"),
+                    cpu_time: None,
+                    render_latency_ms: None,
+                    bound: neutral("waiting"),
+                    peak_ms,
+                }),
+                hooked: vec![pid],
+            })
         };
         let sh = shared(1000);
         let mut seen = Seen::default();

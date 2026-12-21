@@ -11,6 +11,9 @@ use windows::core::PCWSTR;
 
 use crate::win::{own, wide};
 
+/// Longest C string `SharedView::cstr_file_name` reads (`MAX_PATH`).
+pub const MAX_CSTR: usize = 260;
+
 /// Visão somente leitura de uma Shared Memory nomeada, com o tamanho real da região.
 ///
 /// A memória é escrita por outro processo enquanto lemos: toda leitura é `volatile`, com limites
@@ -119,29 +122,35 @@ impl SharedView {
         }
     }
 
-    /// Cópia volátil dos bytes `[off, off+len)`, ou `None` fora dos limites.
-    pub fn bytes(&self, off: usize, len: usize) -> Option<Vec<u8>> {
-        if off.checked_add(len)? > self.len {
+    /// File name (after the last `\`) of a C string path (CP-1252 read as Latin-1) of up to
+    /// `max` bytes (at most `MAX_CSTR`). The whole `[off, off+max)` range must fit the region.
+    /// Bytes are copied volatile to the stack up to the first NUL; only the file name is
+    /// allocated.
+    pub fn cstr_file_name(&self, off: usize, max: usize) -> Option<String> {
+        if max > MAX_CSTR || off.checked_add(max)? > self.len {
             return None;
         }
         let base = self.view.Value.cast::<u8>();
-        // SAFETY: `off + len <= self.len`, dentro da região mapeada e comprometida.
-        Some(
-            (0..len)
-                .map(|i| unsafe { base.add(off + i).read_volatile() })
-                .collect(),
-        )
-    }
-
-    /// String C (CP-1252 tratado como Latin-1) de até `max` bytes.
-    pub fn cstr(&self, off: usize, max: usize) -> Option<String> {
-        let b = self.bytes(off, max)?;
-        let end = b.iter().position(|&c| c == 0).unwrap_or(b.len());
+        let mut buf = [0u8; MAX_CSTR];
+        let mut end = 0;
+        while end < max {
+            // SAFETY: `off + end < off + max <= self.len`, inside the mapped, committed region.
+            let c = unsafe { base.add(off + end).read_volatile() };
+            if c == 0 {
+                break;
+            }
+            buf[end] = c;
+            end += 1;
+        }
+        let s = &buf[..end];
+        let name = s
+            .iter()
+            .rposition(|&c| c == b'\\')
+            .map_or(s, |i| &s[i + 1..]);
         // Controles (C0 e os C1 que o Latin-1 mapeia de 0x80-0x9F) viram '?': nada de
         // sequências de terminal vindas de outro processo.
         Some(
-            b[..end]
-                .iter()
+            name.iter()
                 .map(|&c| char::from(c))
                 .map(|c| if c.is_control() { '?' } else { c })
                 .collect(),
@@ -211,7 +220,26 @@ mod tests {
         assert_eq!(v.entry(0, 1, 8), Some(8));
         assert_eq!(v.entry(0, 2, 8), None);
         // String sem terminador e com controles C0/C1: nada de sequência no terminal.
-        assert_eq!(v.cstr(8, 4).as_deref(), Some("ab??"));
-        assert_eq!(v.cstr(14, 4), None);
+        assert_eq!(v.cstr_file_name(8, 4).as_deref(), Some("ab??"));
+        assert_eq!(v.cstr_file_name(14, 4), None);
+        assert_eq!(v.cstr_file_name(0, MAX_CSTR + 1), None);
+    }
+
+    #[test]
+    fn file_name_stops_at_nul_and_takes_the_last_component() {
+        let mut b = vec![0u8; MAX_CSTR];
+        b[..15].copy_from_slice(br"C:\g\x\game.exe");
+        b[20..24].copy_from_slice(b"junk");
+        let v = SharedView::from_bytes(&b);
+        assert_eq!(v.cstr_file_name(0, MAX_CSTR).as_deref(), Some("game.exe"));
+        // No terminator within `max`: the whole range, trailing separator = empty name.
+        let v = SharedView::from_bytes(br"dir\");
+        assert_eq!(v.cstr_file_name(0, 4).as_deref(), Some(""));
+        let ((), n) = crate::alloc_count::allocations(|| {
+            let v = SharedView::from_bytes(&b);
+            drop(std::hint::black_box(v.cstr_file_name(0, MAX_CSTR)));
+        });
+        // The test view's own buffer plus the returned name.
+        assert_eq!(n, 2);
     }
 }

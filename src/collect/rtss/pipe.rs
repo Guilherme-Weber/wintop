@@ -33,13 +33,25 @@ pub(super) fn decode_records(
     complete: bool,
     mut on_record: impl FnMut(u32, u32),
 ) {
+    let mut emit = |recs: &[[u8; 8]]| {
+        for rec in recs {
+            let app = u32::from_le_bytes([rec[0], rec[1], rec[2], rec[3]]);
+            let us = u32::from_le_bytes([rec[4], rec[5], rec[6], rec[7]]);
+            on_record(app, us);
+        }
+    };
+    // Usual case (no split message pending): records straight from `data`, no copy.
+    if carry.is_empty() {
+        let (recs, rest) = data.as_chunks::<8>();
+        emit(recs);
+        if !complete {
+            carry.extend_from_slice(rest);
+        }
+        return;
+    }
     carry.extend_from_slice(data);
     let whole = carry.len() / 8 * 8;
-    for rec in carry[..whole].as_chunks::<8>().0 {
-        let app = u32::from_le_bytes([rec[0], rec[1], rec[2], rec[3]]);
-        let us = u32::from_le_bytes([rec[4], rec[5], rec[6], rec[7]]);
-        on_record(app, us);
-    }
+    emit(carry[..whole].as_chunks::<8>().0);
     carry.drain(..whole);
     if complete {
         carry.clear();
@@ -211,7 +223,7 @@ impl Instance {
     }
 
     /// O evento sinalizou: trata uma conclusão e arma a próxima operação.
-    fn on_signal(&mut self, on_record: &mut impl FnMut(u32, u32)) {
+    fn on_signal(&mut self, on_record: &mut impl FnMut(u32, u32, Instant)) {
         // SAFETY: evento válido; a próxima operação (ou `signal`) volta a sinalizá-lo.
         unsafe {
             let _ = ResetEvent(h(&self.event));
@@ -243,13 +255,16 @@ impl Instance {
                     GetOverlappedResult(h(&self.pipe), &raw const *self.ov, &raw mut n, false)
                 };
                 let got = (n as usize).min(self.buf.len());
+                // One clock read per completion: its records arrived together.
+                let now = Instant::now();
+                let on_record = |app, us| on_record(app, us, now);
                 match r {
                     Ok(()) => {
-                        decode_records(&mut self.carry, &self.buf[..got], true, &mut *on_record);
+                        decode_records(&mut self.carry, &self.buf[..got], true, on_record);
                         self.start_read();
                     }
                     Err(e) if e.code() == ERROR_MORE_DATA.to_hresult() => {
-                        decode_records(&mut self.carry, &self.buf[..got], false, &mut *on_record);
+                        decode_records(&mut self.carry, &self.buf[..got], false, on_record);
                         self.start_read();
                     }
                     Err(e) if e.code() == ERROR_OPERATION_ABORTED.to_hresult() => {}
@@ -347,7 +362,7 @@ impl PipeServer {
         &mut self,
         deadline: Instant,
         stop: HANDLE,
-        mut on_record: impl FnMut(u32, u32),
+        mut on_record: impl FnMut(u32, u32, Instant),
     ) -> bool {
         let mut handled = 0u32;
         loop {
