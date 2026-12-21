@@ -8,6 +8,8 @@ Todas as mudanças relevantes do projeto. Formato baseado em
 
 ## [Não lançado]
 
+## [1.11.2] - 2026-12-21
+
 ### Alterado
 
 - **Menos trabalho para o terminal ao desenhar:** cada quadro chega ao Windows Terminal numa só

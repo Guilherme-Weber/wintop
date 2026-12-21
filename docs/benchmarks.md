@@ -68,7 +68,7 @@ Earlier controlled measurements across versions on the same Ryzen 7 5700X3D + RT
 | Release regression against v1.9.2 (`scripts/regression.ps1 -RestartInstalled`, both builds in the same portable Windows Terminal, Overview idle, 60 s after a 15 s warm-up, portable copies) | v1.10.0 | 0.041% with `WT+OpenConsole` | 35.6 MiB (`133.0 MiB` +host) | v1.9.2 on the same run and host: 0.065%, 35.4 MiB (`132.5 MiB` +host); `--check` identical |
 | Release regression against v1.10.0 (`scripts/regression.ps1 -RestartInstalled`, both builds in the same portable Windows Terminal, Overview idle, 60 s after a 15 s warm-up, portable copies) | v1.11.0 | 0.065% with `WT+OpenConsole` | 35.5 MiB (`132.7 MiB` +host) | v1.10.0 on the same run and host: 0.052%, 35.3 MiB (`132.4 MiB` +host); `--check` identical; the difference is within run-to-run noise (v1.10.0 itself measured 0.041% to 0.065%) |
 | Release regression against v1.11.0 (`scripts/regression.ps1 -RestartInstalled`, both builds in the same portable Windows Terminal, Overview idle, 60 s after a 15 s warm-up, portable copies) | v1.11.1 | 0.037% with `WT+OpenConsole` | 35.9 MiB (`133.0 MiB` +host) | v1.11.0 on the same run and host: 0.068%, 35.7 MiB (`133.2 MiB` +host); `--check` identical |
-| Optimization sweep regression against v1.11.1 (`scripts/regression.ps1 -RestartInstalled -TerminalDir "C:\Program Files\wintop\terminal"`, both builds in the same portable Windows Terminal, Overview idle, 60 s after a 15 s warm-up, portable copies) | Unreleased (post-v1.11.1) | 0.062% with `WT+OpenConsole` | 35.2 MiB (`131.3 MiB` +host) | v1.11.1 on the same run and host: 0.085%, 35.1 MiB (`131.2 MiB` +host); `--check` identical; the CPU difference is within run-to-run noise (v1.11.1 measured 0.037% in its own release run), the in-process budget test (`orcamento_de_consumo`) averaged 0.039% |
+| Release regression against v1.11.1 (`scripts/regression.ps1 -RestartInstalled`, both builds in the same portable Windows Terminal, Overview idle, 60 s after a 15 s warm-up, portable copies) | v1.11.2 | 0.062% with `WT+OpenConsole` | 35.7 MiB (`132.5 MiB` +host) | v1.11.1 on the same run and host: 0.049%, 35.0 MiB (`131.7 MiB` +host); `--check` identical. An earlier run on the same code measured the reverse (0.062% vs 0.085% for v1.11.1): both are within run-to-run noise. The in-process budget test (`orcamento_de_consumo`) averaged 0.039% |
 
 ### Memory footprint breakdown
 
@@ -154,7 +154,7 @@ cargo test --release -- --ignored --test-threads=1 --nocapture carga_conhecida m
 
 ## Automated test and fuzz coverage
 
-Counts verified on the optimization sweep (post-v1.11.1, commit `8ee6424`):
+Counts verified at v1.11.2:
 
 - **Library tests (`cargo test --lib -- --list`):** 447 total (420 active unit/snapshot/fuzz/property tests + 27 `#[ignore]`: 26 hardware and live integration tests and the documentation screenshot generator).
 - **Zero-allocation checks (`src/alloc_count.rs`):** a counting global allocator in the test build asserts that PDH array reads, braille graph rendering, `pt-BR` translation lookups, clean ASCII string sanitization (`win::printable_cow`/`sanitize_string`), `fmt::bytes` (single allocation), table filtering (`table::NameFilter`), hidden-tab sensor walks (`sensors_tab::walk_numeric`), footer failure scans (`catalog::failing_sources`), ETW event classification, RTSS game selection, and the RTSS pipe zero-copy fast path stay within their allocation budgets.
@@ -162,7 +162,7 @@ Counts verified on the optimization sweep (post-v1.11.1, commit `8ee6424`):
 - **Example parser tests (`cargo test --examples --locked -- --list`):** 15 active unit tests.
 - **Zero-dependency fuzzer (`src/fuzz.rs`):** 24 `fuzz_*` targets covering `config.toml`, terminal capability replies, the Sixel encoder, hex colors, Windows path checks, NT-to-DOS process image paths, process command line buffers, PDH instance strings, RTSS Shared Memory v2 layouts and the frametime pipe, 1%/0.1% low calculations, ETW TraceLogging payloads, SMART buffers, SMBIOS Type 17 tables, pagefile lists, process lists (classes 5 and 148), TCP/UDP owner-PID socket tables, unified CPU topology and affinity pins, disk layouts and activity, VRAM breakdowns, signed update ZIP structures, and updater version ordering.
   - Default test suite and CI run: 20,000 iterations per target.
-  - Long fuzz run (`[profile.fuzz]`, release optimization with `overflow-checks = true` and `debug-assertions = true`): 2,000,000 iterations per target (all 24) completed in ~109 s with zero panics or invariant violations.
+  - Long fuzz run (`[profile.fuzz]`, release optimization with `overflow-checks = true` and `debug-assertions = true`): 2,000,000 iterations per target (all 24) completed in ~104 s with zero panics or invariant violations.
   - Weekly Miri run (`miri.yml`, pinned nightly): the same targets and a direct test of `win::u64_bytes` under Miri, 100 iterations per target, checking every read for out-of-bounds access, misalignment, uninitialized bytes and aliasing.
 
 Reproduce the long fuzz campaign:
