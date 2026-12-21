@@ -8,6 +8,31 @@ Todas as mudanças relevantes do projeto. Formato baseado em
 
 ## [Não lançado]
 
+### Alterado
+
+- **Menos trabalho para o terminal ao desenhar:** cada quadro chega ao Windows Terminal numa só
+  escrita; nada é desenhado com a janela minimizada (histórico, mínimos e máximos da sessão e
+  eventos continuam sendo registrados, e a tela é redesenhada ao restaurar); gráficos e barras
+  Sixel iguais aos que já estão na tela não são reenviados, e as atualizações de FPS a cada
+  250 ms redesenham só o texto. Arrastar o mouse e soltar botões não acordam mais a interface, e
+  a tela pausada não é mais redesenhada pelo relógio.
+- **Menos memória e menos cópias:** os históricos dos gráficos guardam amostras de 32 bits em
+  anéis que nunca são deslocados, séries que nunca tiveram dado não ocupam memória, a lista de
+  processos é compartilhada entre a coleta e a interface em vez de copiada, buffers grandes de
+  consulta voltam a encolher depois de um pico, os buffers de jogo são liberados quando o jogo
+  fecha e o `config.toml` não fica mais em memória depois de lido (ao gravar, o arquivo é lido
+  de novo e mantém seus comentários).
+- **Menos alocações na interface e nos coletores:** limpeza de texto, formatação, tradução,
+  filtros de tabela e abas ocultas evitam alocações por quadro; a ordem e a árvore de Processos
+  e as linhas quebradas de Eventos ficam em cache; colunas fora da tela são puladas. O ETW pede
+  ao Windows só os eventos de DXGI e PresentMon que o wintop lê (volta ao filtro só por PID se o
+  Windows recusar o filtro de eventos) e os entrega uma vez por buffer; as leituras de RTSS, PDH,
+  NVML, VRAM, sockets, caminhos e temperatura de disco reaproveitam seus buffers.
+- **Temperatura de disco:** uma ponte USB sem sensor de temperatura e sem repasse de SMART não é
+  mais aberta de novo a cada 60 s, e discos acordados fazem uma consulta de presença a menos por
+  leitura.
+- **Dependências:** `autocfg` 1.5.1 → 1.5.2 no `Cargo.lock`.
+
 ## [1.11.1] - 2026-12-20
 
 ### Corrigido
