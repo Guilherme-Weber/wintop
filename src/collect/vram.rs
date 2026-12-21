@@ -96,21 +96,46 @@ pub(super) fn process_names() -> HashMap<u32, String> {
     out
 }
 
-/// Escolhe entre `Local Usage` e `Dedicated Usage` para a barra de VRAM dedicada:
-/// em dGPUs, `Local Usage` mede apenas VRAM residente (≤ `Dedicated Usage`); em iGPUs/UMA,
-/// o WDDM agrupa dedicada + compartilhada no segmento local (`non_local == 0` e
-/// `local_sum > dedicated_sum`), caso em que `Dedicated Usage` separa a VRAM dedicada.
-fn pick_dedicated_map(
-    local: HashMap<u32, u64>,
-    dedicated: HashMap<u32, u64>,
+/// PID → name: the process list just read (borrowed, no `String` copies) or the collector's
+/// Toolhelp cache.
+pub(super) trait NameLookup {
+    fn name_of(&self, pid: u32) -> Option<&str>;
+}
+
+impl NameLookup for HashMap<u32, String> {
+    fn name_of(&self, pid: u32) -> Option<&str> {
+        self.get(&pid).map(String::as_str)
+    }
+}
+
+impl NameLookup for HashMap<u32, &str> {
+    fn name_of(&self, pid: u32) -> Option<&str> {
+        self.get(&pid).copied()
+    }
+}
+
+fn name_or_pid(names: &(impl NameLookup + ?Sized), pid: u32) -> String {
+    names
+        .name_of(pid)
+        .map_or_else(|| format!("pid {pid}"), str::to_owned)
+}
+
+fn sum_values(m: &HashMap<u32, u64>) -> u64 {
+    m.values().fold(0u64, |a, &v| a.saturating_add(v))
+}
+
+/// iGPU/UMA: the WDDM groups dedicated + shared in the local segment (`non_local == 0` and
+/// `local_sum > dedicated_sum`), so `Dedicated Usage` separates the dedicated VRAM. In dGPUs
+/// `Local Usage` measures only resident VRAM (≤ `Dedicated Usage`). Decided once per adapter
+/// and cycle, from the same reads the bars and the GPU tab use.
+fn is_uma(
+    local: Option<&HashMap<u32, u64>>,
+    dedicated: Option<&HashMap<u32, u64>>,
     non_local_sum: u64,
-) -> HashMap<u32, u64> {
-    let local_sum = local.values().fold(0u64, |a, &v| a.saturating_add(v));
-    let ded_sum = dedicated.values().fold(0u64, |a, &v| a.saturating_add(v));
-    if non_local_sum == 0 && local_sum > ded_sum {
-        dedicated
-    } else {
-        local
+) -> bool {
+    match (local, dedicated) {
+        (Some(l), Some(d)) => non_local_sum == 0 && sum_values(l) > sum_values(d),
+        _ => false,
     }
 }
 
@@ -119,16 +144,13 @@ pub(super) fn breakdown(
     per_process: &[(u32, u64)],
     adapter_used: u64,
     total: u64,
-    names: &HashMap<u32, String>,
+    names: &(impl NameLookup + ?Sized),
 ) -> VramBreakdown {
     let mut processes: Vec<VramProc> = per_process
         .iter()
         .filter(|(_, b)| *b > 0)
         .map(|&(pid, local)| {
-            let name = names
-                .get(&pid)
-                .cloned()
-                .unwrap_or_else(|| format!("pid {pid}"));
+            let name = name_or_pid(names, pid);
             let kind = classify(&name, pid);
             VramProc {
                 pid,
@@ -181,22 +203,16 @@ struct ProcMem {
 }
 
 /// Monta a memória por processo para a aba GPU: em dGPUs usa `Local`/`Non Local`; em iGPUs/UMA
-/// (`non_local_sum == 0 && local_sum > ded_sum`), separa `Dedicated` e `Shared` nas duas colunas
-/// preservando o cálculo exato de `paged` a partir de `committed - wddm_local`.
+/// (`is_uma`), separa `Dedicated` e `Shared` nas duas colunas preservando o cálculo exato de
+/// `paged` a partir de `committed - wddm_local`.
 fn build_proc_mem(
     local: &HashMap<u32, u64>,
     non_local: &HashMap<u32, u64>,
     committed: &HashMap<u32, u64>,
     dedicated: Option<&HashMap<u32, u64>>,
     shared: Option<&HashMap<u32, u64>>,
+    uma: bool,
 ) -> HashMap<u32, ProcMem> {
-    let non_local_sum = non_local.values().fold(0u64, |a, &v| a.saturating_add(v));
-    let local_sum = local.values().fold(0u64, |a, &v| a.saturating_add(v));
-    let ded_sum = dedicated.map_or(u64::MAX, |m| {
-        m.values().fold(0u64, |a, &v| a.saturating_add(v))
-    });
-    let uma = non_local_sum == 0 && local_sum > ded_sum;
-
     let mut out: HashMap<u32, ProcMem> = HashMap::new();
     for (&pid, &v) in local {
         out.entry(pid).or_default().local = v;
@@ -239,7 +255,7 @@ pub(super) struct AdapterMemory {
 fn gpu_procs(
     mem: &HashMap<u32, ProcMem>,
     engines: Result<&Engines, &Missing>,
-    names: &HashMap<u32, String>,
+    names: &(impl NameLookup + ?Sized),
 ) -> Vec<GpuProc> {
     let mut pids: Vec<u32> = mem.keys().copied().collect();
     if let Ok(e) = engines {
@@ -252,10 +268,7 @@ fn gpu_procs(
             let m = mem.get(&pid).copied().unwrap_or_default();
             GpuProc {
                 pid,
-                name: names
-                    .get(&pid)
-                    .cloned()
-                    .unwrap_or_else(|| format!("pid {pid}")),
+                name: name_or_pid(names, pid),
                 local: m.local,
                 non_local: m.non_local,
                 committed: m.committed,
@@ -366,21 +379,46 @@ impl VramCollector {
         }
     }
 
-    /// VRAM local, não local e confirmada por PID (aba GPU), da coleta feita pelo `begin_cycle`.
-    /// Em iGPUs/UMA (`non_local == 0 && local_sum > ded_sum`), separa `Dedicated` e `Shared`
-    /// mantendo `paged` exato via `committed - wddm_local`.
-    fn per_process_detail(&self, luid: &str) -> Result<HashMap<u32, ProcMem>, String> {
-        let local = self.per_process(&self.local, luid)?;
-        let non_local = self.per_process(&self.non_local, luid)?;
-        let committed = self.per_process(&self.committed, luid)?;
+    /// Reads each per-process counter of the adapter once (the bars and the GPU tab share them;
+    /// `Total Committed` only with the tab).
+    fn read_maps(&self, luid: &str, detail: bool) -> ProcMaps {
+        let local = self.per_process(&self.local, luid);
         let dedicated = self.per_process(&self.dedicated, luid).ok();
-        let shared = self.per_process(&self.shared, luid).ok();
-        Ok(build_proc_mem(
-            &local,
-            &non_local,
-            &committed,
+        let non_local = self.per_process(&self.non_local, luid);
+        let shared = self.per_process(&self.shared, luid);
+        let committed = detail.then(|| self.per_process(&self.committed, luid));
+        let uma = is_uma(
+            local.as_ref().ok(),
             dedicated.as_ref(),
-            shared.as_ref(),
+            non_local.as_ref().map_or(0, sum_values),
+        );
+        ProcMaps {
+            local,
+            dedicated,
+            non_local,
+            shared,
+            committed,
+            uma,
+        }
+    }
+
+    /// VRAM local, não local e confirmada por PID (aba GPU), da coleta feita pelo `begin_cycle`.
+    /// Em iGPUs/UMA, separa `Dedicated` e `Shared` mantendo `paged` exato via
+    /// `committed - wddm_local`.
+    fn per_process_detail(m: &ProcMaps) -> Result<HashMap<u32, ProcMem>, String> {
+        let local = m.local.as_ref().map_err(Clone::clone)?;
+        let non_local = m.non_local.as_ref().map_err(Clone::clone)?;
+        let committed = match &m.committed {
+            Some(c) => c.as_ref().map_err(Clone::clone)?,
+            None => return Err("GPU process memory was not read".into()),
+        };
+        Ok(build_proc_mem(
+            local,
+            non_local,
+            committed,
+            m.dedicated.as_ref(),
+            m.shared.as_ref().ok(),
+            m.uma,
         ))
     }
 
@@ -401,35 +439,42 @@ impl VramCollector {
         total: Metric<u64>,
         collected: &Result<(), String>,
         engines: Option<Result<&Engines, &Missing>>,
-        external_names: Option<&HashMap<u32, String>>,
+        external_names: Option<&HashMap<u32, &str>>,
     ) -> AdapterMemory {
-        let (dedicated, lost_ded) = match (adapter, total, collected) {
-            (Ok((l, _)), Ok(t), Ok(())) => self.read_kind(false, l, t, external_names),
+        // Adapter failure first, then the PDH collection (the same order as each metric's cause).
+        let maps: Result<(&str, ProcMaps), Missing> = match (adapter, collected) {
+            (Ok((l, _)), Ok(())) => Ok((l.as_str(), self.read_maps(l, engines.is_some()))),
+            (Err(e), _) => Err(e.clone()),
+            (_, Err(e)) => Err(Missing::Fail(e.clone().into())),
+        };
+        let (dedicated, lost_ded) = match (adapter, total, &maps) {
             (Err(e), _, _) => (Err(e.clone()), false),
             (_, Err(e), _) => (Err(e), false),
-            (_, _, Err(e)) => (fail(e.clone()), false),
+            (_, _, Err(e)) => (Err(e.clone()), false),
+            (_, Ok(t), Ok((l, m))) => self.read_kind(false, l, t, m, external_names),
         };
-        let (shared, lost_shr) = match (adapter, collected) {
-            (Ok((l, shared_total)), Ok(())) => {
-                self.read_kind(true, l, *shared_total, external_names)
+        let (shared, lost_shr) = match (adapter, &maps) {
+            (Ok((_, shared_total)), Ok((l, m))) => {
+                self.read_kind(true, l, *shared_total, m, external_names)
             }
+            (_, Err(e)) => (Err(e.clone()), false),
             (Err(e), _) => (Err(e.clone()), false),
-            (_, Err(e)) => (fail(e.clone()), false),
         };
         let procs = engines.map(|eng| {
-            let (l, _) = adapter.clone()?;
+            let (_, m) = maps.as_ref().map_err(Clone::clone)?;
             // LUID trocado (reset): a lista vazia esconderia a causa.
             if lost_ded {
                 return fail(super::gpu::NO_PDH_INSTANCE);
             }
-            collected.clone().or_else(fail)?;
-            let mem = self.per_process_detail(&l).or_else(fail)?;
-            if external_names.is_none() {
+            let mem = Self::per_process_detail(m).or_else(fail)?;
+            let list = if let Some(names) = external_names {
+                gpu_procs(&mem, eng, names)
+            } else {
                 // Sem a lista de processos: o cache cobre os PIDs desta lista.
                 let engine_pids: Vec<u32> = eng.map_or_default(|e| e.keys().copied().collect());
                 self.refresh_names(mem.keys().copied().chain(engine_pids));
-            }
-            let list = gpu_procs(&mem, eng, external_names.unwrap_or(&self.names));
+                gpu_procs(&mem, eng, &self.names)
+            };
             // Engines em falha e nenhum processo com VRAM: a lista vazia esconderia a causa.
             match eng {
                 Err(e) if list.is_empty() => Err(e.clone()),
@@ -449,38 +494,32 @@ impl VramCollector {
         is_shared: bool,
         luid: &str,
         total: u64,
-        names: Option<&HashMap<u32, String>>,
+        maps: &ProcMaps,
+        names: Option<&HashMap<u32, &str>>,
     ) -> (Metric<VramBreakdown>, bool) {
         let per_process = if is_shared {
-            match self.per_process(&self.shared, luid) {
+            match &maps.shared {
                 Ok(p) => p,
-                Err(e) => return (fail(e), false),
+                Err(e) => return (fail(e.clone()), false),
             }
         } else {
-            let local = match self.per_process(&self.local, luid) {
+            let local = match &maps.local {
                 Ok(p) => p,
-                Err(e) => return (fail(e), false),
+                Err(e) => return (fail(e.clone()), false),
             };
-            let ded = self.per_process(&self.dedicated, luid).ok();
-            let non_local_sum = self
-                .per_process(&self.non_local, luid)
-                .ok()
-                .map_or(0, |m| m.values().fold(0u64, |a, &v| a.saturating_add(v)));
-            match ded {
-                Some(d) => pick_dedicated_map(local, d, non_local_sum),
-                None => local,
+            match &maps.dedicated {
+                Some(d) if maps.uma => d,
+                _ => local,
             }
         };
         if names.is_none() {
             // Só os PIDs que de fato usam memória (os de 0 bytes nem aparecem na barra).
-            let using: Vec<u32> = per_process
-                .iter()
-                .filter(|(_, v)| **v > 0)
-                .map(|(p, _)| *p)
-                .collect();
-            self.refresh_names(using.into_iter());
+            self.refresh_names(per_process.iter().filter(|(_, v)| **v > 0).map(|(p, _)| *p));
         }
-        let names = names.unwrap_or(&self.names);
+        let names: &dyn NameLookup = match names {
+            Some(n) => n,
+            None => &self.names,
+        };
         let adapter_slot = if is_shared {
             &self.adapter_shared
         } else {
@@ -499,9 +538,21 @@ impl VramCollector {
         if !hit {
             return (fail(super::gpu::NO_PDH_INSTANCE), true);
         }
-        let list: Vec<(u32, u64)> = per_process.into_iter().collect();
+        let list: Vec<(u32, u64)> = per_process.iter().map(|(&p, &v)| (p, v)).collect();
         (Ok(breakdown(&list, adapter_used, total, names)), false)
     }
+}
+
+/// Per-process counters of one adapter in this cycle.
+struct ProcMaps {
+    local: Result<HashMap<u32, u64>, String>,
+    /// `None` = not read (the local map stands in).
+    dedicated: Option<HashMap<u32, u64>>,
+    non_local: Result<HashMap<u32, u64>, String>,
+    shared: Result<HashMap<u32, u64>, String>,
+    /// Only with the GPU tab visible.
+    committed: Option<Result<HashMap<u32, u64>, String>>,
+    uma: bool,
 }
 
 #[cfg(test)]
@@ -628,30 +679,33 @@ mod tests {
         // dGPU (ex.: RTX 5070 Ti): Local <= Dedicated -> mantém Local.
         let local = HashMap::from([(1, 900)]);
         let ded = HashMap::from([(1, 3800)]);
-        assert_eq!(pick_dedicated_map(local.clone(), ded, 0), local);
+        assert!(!is_uma(Some(&local), Some(&ded), 0));
         // iGPU/UMA (ex.: Radeon 680M): NonLocal == 0 e Local > Dedicated -> usa Dedicated.
         let uma_local = HashMap::from([(1, 3300)]);
         let uma_ded = HashMap::from([(1, 1300)]);
-        assert_eq!(
-            pick_dedicated_map(uma_local.clone(), uma_ded.clone(), 0),
-            uma_ded
-        );
+        assert!(is_uma(Some(&uma_local), Some(&uma_ded), 0));
         // Com tráfego non-local (dGPU com spill para RAM), nunca troca para Dedicated.
-        assert_eq!(
-            pick_dedicated_map(uma_local.clone(), uma_ded, 100),
-            uma_local
-        );
+        assert!(!is_uma(Some(&uma_local), Some(&uma_ded), 100));
+        // Without the dedicated counter (or the local one) there is nothing to switch to.
+        assert!(!is_uma(Some(&uma_local), None, 0));
+        assert!(!is_uma(None, Some(&uma_ded), 0));
     }
 
     #[test]
     fn proc_mem_separa_dedicated_e_shared_em_uma() {
         // dGPU: mantém Local / NonLocal e paged = committed - local - non_local.
+        let (local, non_local, ded) = (
+            HashMap::from([(10, 500)]),
+            HashMap::from([(10, 100)]),
+            HashMap::from([(10, 900)]),
+        );
         let dgpu = build_proc_mem(
-            &HashMap::from([(10, 500)]),
-            &HashMap::from([(10, 100)]),
+            &local,
+            &non_local,
             &HashMap::from([(10, 700)]),
-            Some(&HashMap::from([(10, 900)])),
+            Some(&ded),
             Some(&HashMap::from([(10, 120)])),
+            is_uma(Some(&local), Some(&ded), sum_values(&non_local)),
         );
         assert_eq!(
             dgpu[&10],
@@ -664,12 +718,14 @@ mod tests {
         );
 
         // UMA/iGPU: non_local == 0 e local > dedicated -> separa Dedicated/Shared preservando paged.
+        let (local, ded) = (HashMap::from([(10, 2200)]), HashMap::from([(10, 700)]));
         let uma = build_proc_mem(
-            &HashMap::from([(10, 2200)]),
+            &local,
             &HashMap::new(),
             &HashMap::from([(10, 2600)]),
-            Some(&HashMap::from([(10, 700)])),
+            Some(&ded),
             Some(&HashMap::from([(10, 1500)])),
+            is_uma(Some(&local), Some(&ded), 0),
         );
         assert_eq!(
             uma[&10],

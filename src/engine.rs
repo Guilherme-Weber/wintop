@@ -299,7 +299,10 @@ impl Engine {
             let mut st = self.shared.lock();
             let old = st.view;
             st.view = v;
-            let kicked = (v.procs && !old.procs) || (v.gpu && !old.gpu) || (v.conns && !old.conns);
+            let kicked = (v.procs && !old.procs)
+                || (v.gpu && !old.gpu)
+                || (v.conns && !old.conns)
+                || (v.full_procs && !old.full_procs);
             if kicked {
                 st.kick = true;
             }
@@ -643,16 +646,19 @@ mod tests {
                 procs: true,
                 gpu: false,
                 conns: false,
+                full_procs: true,
             },
             View {
                 procs: true,
                 gpu: false,
                 conns: true,
+                full_procs: true,
             },
             View {
                 procs: false,
                 gpu: true,
                 conns: false,
+                full_procs: true,
             },
             View::default(),
         ];

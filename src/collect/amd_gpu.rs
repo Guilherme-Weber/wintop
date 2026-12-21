@@ -18,7 +18,7 @@ use windows::Win32::System::LibraryLoader::{
     GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
 };
 use windows::Win32::System::Memory::{GetProcessHeap, HEAP_ZERO_MEMORY, HeapAlloc};
-use windows::core::{GUID, PCSTR, PCWSTR};
+use windows::core::{GUID, PCSTR, PCWSTR, w};
 
 use crate::model::{Fan, Gpu, Metric, fail, neutral};
 use crate::win;
@@ -126,11 +126,11 @@ impl AdlxPtr {
         self.0
     }
 
-    fn query_interface(&self, iid: &str) -> Option<Self> {
-        let w = win::wide(iid);
+    fn query_interface(&self, iid: PCWSTR) -> Option<Self> {
         let mut out: *mut c_void = std::ptr::null_mut();
-        // SAFETY: `self.0` é uma interface ADLX válida (índice 2 = QueryInterface).
-        let r = unsafe { vt::<VtQueryInterface>(self.0, 2)(self.0, w.as_ptr(), &raw mut out) };
+        // SAFETY: `self.0` é uma interface ADLX válida (índice 2 = QueryInterface); `iid` is a
+        // static NUL-terminated string from `w!`.
+        let r = unsafe { vt::<VtQueryInterface>(self.0, 2)(self.0, iid.as_ptr(), &raw mut out) };
         (r == ADLX_OK && !out.is_null()).then_some(Self(out))
     }
 }
@@ -362,7 +362,7 @@ impl Adlx {
         let mut luid = None;
         let mut driver = None;
         let mut pcie_link = None;
-        if let Some(gpu2) = gpu.query_interface("IADLXGPU2") {
+        if let Some(gpu2) = gpu.query_interface(w!("IADLXGPU2")) {
             let p2 = gpu2.as_ptr();
             let mut raw_luid = AdlxLuid::default();
             // SAFETY: `p2` é `IADLXGPU2` válido (índice 34 = LUID).
@@ -376,7 +376,7 @@ impl Adlx {
             ) {
                 pcie_link = Some((gen_, w));
             }
-        } else if let Some(gpu1) = gpu.query_interface("IADLXGPU1") {
+        } else if let Some(gpu1) = gpu.query_interface(w!("IADLXGPU1")) {
             let p1 = gpu1.as_ptr();
             if let (Some(gen_), Some(w)) = (
                 adlx_get_i32(p1, 19).and_then(pcie_gen_from_adlx_bus),
@@ -414,7 +414,7 @@ impl Adlx {
                 adlx_get_max(sp, 18)
             };
             power_limit_w = f64::from(pwr_max);
-            if let Some(sup3) = sup.query_interface("IADLXGPUMetricsSupport3") {
+            if let Some(sup3) = sup.query_interface(w!("IADLXGPUMetricsSupport3")) {
                 has_fan_duty = adlx_get_bool(sup3.as_ptr(), 33);
             }
         }
@@ -474,7 +474,7 @@ impl Adlx {
             None
         };
         let fan_pct = if gpu.has_fan_duty {
-            m.query_interface("IADLXGPUMetrics3")
+            m.query_interface(w!("IADLXGPUMetrics3"))
                 .and_then(|m3| adlx_get_i32(m3.as_ptr(), 19))
                 .and_then(|v| u32::try_from(v).ok())
         } else {
@@ -739,9 +739,10 @@ impl Adl2 {
     }
 
     fn query_pmlog(&self, adapter_index: i32) -> Option<AdlSample> {
-        let mut out = Box::<AdlPmLogDataOutput>::default();
-        // SAFETY: contexto ADL2 válido e buffer `ADLPMLogDataOutput` alocado.
-        let r = unsafe { (self.query_pmlog)(self.context.ctx, adapter_index, out.as_mut()) };
+        // 2 KiB on the stack: no heap allocation per tick.
+        let mut out = AdlPmLogDataOutput::default();
+        // SAFETY: valid ADL2 context and a live `ADLPMLogDataOutput` buffer.
+        let r = unsafe { (self.query_pmlog)(self.context.ctx, adapter_index, &raw mut out) };
         if r != ADL_OK {
             return None;
         }

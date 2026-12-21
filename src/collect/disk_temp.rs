@@ -14,6 +14,7 @@ use windows::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE};
 use windows::Win32::System::Ioctl::{IOCTL_STORAGE_PREDICT_FAILURE, SMART_RCV_DRIVE_DATA};
 
 use super::disk::{Handle, Inventory, discover_all, refresh};
+use crate::debug::debug_log;
 use crate::model::{Bus, DiskTemp, Metric, Missing, fail, neutral};
 
 const PROP_TEMPERATURE: u32 = 52; // StorageDeviceTemperatureProperty
@@ -108,6 +109,9 @@ enum Method {
     Smart,
     /// Nem nativa nem SMART responderam: nova tentativa no ritmo do SMART.
     None,
+    /// USB bridge with neither a native sensor nor SMART pass-through: never queried again
+    /// (no RW open every 60 s); a disk plugged into the same number is a new state.
+    Unsupported,
 }
 
 struct State {
@@ -145,6 +149,7 @@ impl State {
             }
             Method::Smart | Method::None => SMART_EVERY,
             Method::Unknown | Method::Native => NATIVE_EVERY,
+            Method::Unsupported => return false,
         };
         self.last.is_none_or(|t| now.duration_since(t) >= every)
     }
@@ -153,6 +158,8 @@ impl State {
 pub struct DiskTempCollector {
     disks: Vec<(Inventory, State)>,
     discovered: Instant,
+    /// Last list, reused while no drive is due (cleared on any read or rediscovery).
+    cached: Option<Vec<DiskTemp>>,
 }
 
 impl DiskTempCollector {
@@ -163,6 +170,7 @@ impl DiskTempCollector {
                 .map(|d| (d, State::new()))
                 .collect(),
             discovered: Instant::now(),
+            cached: None,
         }
     }
 
@@ -194,6 +202,7 @@ impl DiskTempCollector {
     pub fn read(&mut self, stop: &AtomicBool) -> Metric<Vec<DiskTemp>> {
         if self.discovered.elapsed() >= REDISCOVER || self.disks.iter().any(|(d, _)| d.is_lost()) {
             self.rediscover();
+            self.cached = None;
         }
         if self.disks.is_empty() {
             return fail("no physical disk could be opened");
@@ -208,13 +217,26 @@ impl DiskTempCollector {
                 continue;
             }
             st.last = Some(now);
+            self.cached = None;
             if d.bus() == Some(Bus::Spaces) {
-                // O disco virtual não é lido; só confere que continua existindo.
+                // O disco virtual não é lido; só confere que continua existindo, no ritmo do
+                // SMART (its temperature comes from the members).
+                st.method = Method::None;
                 let _ = d.check_alive();
                 continue;
             }
             read_one(d, st, now);
         }
+        // No drive was due: nothing changed since the last list.
+        if let Some(list) = &self.cached {
+            return Ok(list.clone());
+        }
+        let list = self.build();
+        self.cached = Some(list.clone());
+        Ok(list)
+    }
+
+    fn build(&self) -> Vec<DiskTemp> {
         let pools = self
             .disks
             .iter()
@@ -228,8 +250,7 @@ impl DiskTempCollector {
             .collect();
         // Discos cujo layout ainda não foi lido porque estavam em repouso: podem ser membros.
         let unknown_asleep = self.disks.iter().any(|(d, _)| d.has_unknown_pool_status());
-        Ok(self
-            .disks
+        self.disks
             .iter()
             .map(|(d, st)| {
                 if d.bus() == Some(Bus::Spaces) {
@@ -250,7 +271,7 @@ impl DiskTempCollector {
                     }
                 }
             })
-            .collect())
+            .collect()
     }
 }
 
@@ -273,18 +294,24 @@ fn pool_temp(pools: usize, members: &[&Metric<i16>], unknown_asleep: bool) -> Me
 }
 
 /// Falha de acesso ao handle RW ou do IOCTL de SMART.
+#[derive(Clone)]
 enum RwError {
     NoAccess,
+    /// The metadata handle no longer answers: the RW handle (opened by number) is not opened.
+    Lost,
     Ioctl(String),
 }
 
+const DISK_REMOVED: &str = "disk removed";
+
 /// Fronteira de I/O da leitura de temperatura/SMART (testável sem hardware físico).
+/// Each query fills the caller's (stack) buffer and returns the bytes written.
 trait DiskTempIo {
     fn awake(&mut self) -> Option<bool>;
     fn reread_if_asleep(&mut self);
-    fn native_temp(&mut self) -> Result<Vec<u8>, String>;
-    fn predict_failure(&mut self) -> Result<Vec<u8>, RwError>;
-    fn smart_rcv(&mut self, drive: u32) -> Result<Vec<u8>, RwError>;
+    fn native_temp(&mut self, out: &mut [u8]) -> Result<usize, String>;
+    fn predict_failure(&mut self, out: &mut [u8]) -> Result<usize, RwError>;
+    fn smart_rcv(&mut self, drive: u32, out: &mut [u8]) -> Result<usize, RwError>;
     /// Confere se o disco ainda é o mesmo e continua presente (marca perdido em caso negativo).
     fn check_alive(&mut self) -> bool;
 }
@@ -293,7 +320,7 @@ struct WinDiskTempIo<'a> {
     inv: &'a mut Inventory,
     meta: &'a Handle,
     /// Handle de leitura/escrita aberto sob demanda e reaproveitado no fallback `SMART_RCV`.
-    rw: Option<Option<Handle>>,
+    rw: Option<Result<Handle, RwError>>,
 }
 
 impl<'a> WinDiskTempIo<'a> {
@@ -305,11 +332,24 @@ impl<'a> WinDiskTempIo<'a> {
         }
     }
 
-    fn rw_handle(&mut self) -> Option<&Handle> {
-        let num = self.inv.number();
-        self.rw
-            .get_or_insert_with(|| Handle::open(num, GENERIC_READ.0 | GENERIC_WRITE.0))
-            .as_ref()
+    /// The RW handle is opened by number, so the metadata handle is confirmed first: after a
+    /// removal, another disk may hold the number and must never be read under this one's name.
+    /// Done here (only when SMART/health needs RW) instead of before every read.
+    fn rw_handle(&mut self) -> Result<&Handle, RwError> {
+        if self.rw.is_none() {
+            let rw = if self.check_alive() {
+                Handle::open(self.inv.number(), GENERIC_READ.0 | GENERIC_WRITE.0)
+                    .ok_or(RwError::NoAccess)
+            } else {
+                Err(RwError::Lost)
+            };
+            self.rw = Some(rw);
+        }
+        match &self.rw {
+            Some(Ok(h)) => Ok(h),
+            Some(Err(e)) => Err(e.clone()),
+            None => Err(RwError::Lost),
+        }
     }
 }
 
@@ -322,30 +362,26 @@ impl DiskTempIo for WinDiskTempIo<'_> {
         self.inv.reread_if_was_asleep(self.meta);
     }
 
-    fn native_temp(&mut self) -> Result<Vec<u8>, String> {
-        self.meta.property(PROP_TEMPERATURE)
+    fn native_temp(&mut self, out: &mut [u8]) -> Result<usize, String> {
+        self.meta.property_into(PROP_TEMPERATURE, out)
     }
 
-    fn predict_failure(&mut self) -> Result<Vec<u8>, RwError> {
-        let Some(rw) = self.rw_handle() else {
-            return Err(RwError::NoAccess);
-        };
-        rw.ioctl(IOCTL_STORAGE_PREDICT_FAILURE, None, PREDICT_SIZE)
+    fn predict_failure(&mut self, out: &mut [u8]) -> Result<usize, RwError> {
+        self.rw_handle()?
+            .ioctl_into(IOCTL_STORAGE_PREDICT_FAILURE, None, out)
             .map_err(RwError::Ioctl)
     }
 
-    fn smart_rcv(&mut self, drive: u32) -> Result<Vec<u8>, RwError> {
-        let Some(rw) = self.rw_handle() else {
-            return Err(RwError::NoAccess);
-        };
+    fn smart_rcv(&mut self, drive: u32, out: &mut [u8]) -> Result<usize, RwError> {
         let params = smart_rcv_params(drive);
-        rw.ioctl(SMART_RCV_DRIVE_DATA, Some(&params), SMART_RCV_OUT_SIZE)
+        self.rw_handle()?
+            .ioctl_into(SMART_RCV_DRIVE_DATA, Some(&params), out)
             .map_err(RwError::Ioctl)
     }
 
     fn check_alive(&mut self) -> bool {
         // `meta` é o handle em uso; confere via propriedade do dispositivo ou reabertura.
-        if self.meta.property(0).is_ok() {
+        if self.meta.property_into(0, &mut [0u8; 1024]).is_ok() {
             true
         } else {
             self.inv.mark_lost();
@@ -356,24 +392,22 @@ impl DiskTempIo for WinDiskTempIo<'_> {
 
 fn read_one(d: &mut Inventory, st: &mut State, now: Instant) {
     let usb = d.bus() == Some(crate::model::Bus::Usb);
-    // Handle guardado morto (disco removido, talvez outro no mesmo número): não lê nada por
-    // ele nem por um handle novo (seria o outro disco com o modelo antigo).
-    // Sem handle guardado (USB), `check_alive` confere o modelo: outro disco no mesmo número.
-    if !d.check_alive() {
-        st.value = fail("disk removed");
-        return;
-    }
+    // No liveness IOCTL up front (one less query per read, none at all before the power state
+    // of a sleeping disk). A dead held handle (disk removed, maybe another disk on the same
+    // number) is never read through a new handle: a failed native query checks it, and the RW
+    // handle opened by number checks it first (`rw_handle`). Without a held handle (USB),
+    // `with_handle` checks the model on the one handle it opens.
     let number = d.number();
     let model = d.model().unwrap_or("?").to_string();
     let opened = d.with_handle(|inv, meta| {
         let mut io = WinDiskTempIo::new(inv, meta);
         read_with_io(number, &model, st, &mut io, now);
-        if usb {
+        if usb && !inv.is_lost() {
             usb_without_smart(st);
         }
     });
     if opened.is_none() {
-        st.value = fail("disk not found");
+        st.value = fail(DISK_REMOVED);
     }
 }
 
@@ -382,6 +416,12 @@ fn read_with_io(number: u32, model: &str, st: &mut State, io: &mut impl DiskTemp
     // recebe consulta de temperatura nem SMART.
     let awake = io.awake();
     if awake == Some(false) {
+        // A stale handle of a removed disk may keep answering "asleep": confirm it (cached
+        // descriptor query, does not spin the disk up), as every read did before.
+        if !io.check_alive() {
+            st.value = fail(DISK_REMOVED);
+            return;
+        }
         st.smart_fails = 0;
         st.value = neutral("asleep");
         return;
@@ -396,9 +436,14 @@ fn read_with_io(number: u32, model: &str, st: &mut State, io: &mut impl DiskTemp
             .health_at
             .is_none_or(|t| now.duration_since(t) >= SMART_EVERY)
     {
-        let h = match io.predict_failure() {
-            Ok(b) => parse_predict(&b),
+        let mut buf = [0u8; PREDICT_SIZE];
+        let h = match io.predict_failure(&mut buf) {
+            Ok(n) => parse_predict(&buf[..n]),
             Err(RwError::NoAccess) => fail(NO_ACCESS),
+            Err(RwError::Lost) => {
+                st.value = fail(DISK_REMOVED);
+                return;
+            }
             Err(RwError::Ioctl(_)) => neutral("not reported by the drive"),
         };
         update_health(st, h, now);
@@ -432,8 +477,9 @@ fn read_temp_io(
     // Acordou depois de ter sido visto em repouso: relê o layout (membro do pool) agora.
     io.reread_if_asleep();
     if st.method != Method::Smart {
-        let native = io.native_temp();
-        match native.as_deref().ok().and_then(native_temp) {
+        let mut buf = [0u8; 1024];
+        let native = io.native_temp(&mut buf);
+        match native.as_ref().ok().and_then(|&n| native_temp(&buf[..n])) {
             Some(t) => {
                 st.method = Method::Native;
                 st.value = Ok(t);
@@ -444,10 +490,7 @@ fn read_temp_io(
             None if st.method == Method::Native => {
                 let lost = !io.check_alive();
                 let cause = native.err().unwrap_or_else(|| "no native reading".into());
-                crate::debug::log(
-                    "disk_temp",
-                    &format!("disk {number} native temp failed: {cause}"),
-                );
+                debug_log!("disk_temp", "disk {number} native temp failed: {cause}");
                 st.value = fail(cause);
                 return (false, lost);
             }
@@ -458,51 +501,50 @@ fn read_temp_io(
     // `IOCTL_STORAGE_PREDICT_FAILURE` já traz tanto `PredictFailure` (bytes 0..4) quanto os
     // atributos SMART (bytes 4..516). Se ela falhar (ex.: 0x1F em SSD SATA / controladora
     // Marvell), tenta `SMART_RCV_DRIVE_DATA` (0x07C088) no mesmo handle.
-    let smart = match io.predict_failure() {
+    let mut buf = [0u8; SMART_RCV_OUT_SIZE];
+    let smart = match io.predict_failure(&mut buf[..PREDICT_SIZE]) {
         Err(RwError::NoAccess) => {
             update_health(st, fail(NO_ACCESS), now);
             Err(NO_ACCESS.to_string())
         }
-        Ok(b) => {
-            update_health(st, parse_predict(&b), now);
-            b.get(4..)
+        Err(RwError::Lost) => Err(DISK_REMOVED.to_string()),
+        Ok(n) => {
+            update_health(st, parse_predict(&buf[..n]), now);
+            buf[..n]
+                .get(4..)
                 .and_then(smart_temp)
                 .ok_or_else(|| "no temperature sensor (native or SMART 194/190)".to_string())
         }
         Err(RwError::Ioctl(e1)) => {
             update_health(st, neutral("not reported by the drive"), now);
-            match io.smart_rcv(number) {
-                Ok(b) => match parse_smart_rcv(&b) {
+            buf.fill(0);
+            match io.smart_rcv(number, &mut buf) {
+                Ok(n) => match parse_smart_rcv(&buf[..n]) {
                     Ok(t) => {
-                        crate::debug::log(
+                        debug_log!(
                             "disk_temp",
-                            &format!(
-                                "disk {number} ({model}) PREDICT_FAILURE failed ({e1}, awake={awake:?}); \
-                                 SMART_RCV_DRIVE_DATA fallback succeeded ({} °C)",
-                                t.1
-                            ),
+                            "disk {number} ({model}) PREDICT_FAILURE failed ({e1}, awake={awake:?}); \
+                             SMART_RCV_DRIVE_DATA fallback succeeded ({} °C)",
+                            t.1
                         );
                         Ok(t)
                     }
                     Err(e2) => {
-                        crate::debug::log(
+                        debug_log!(
                             "disk_temp",
-                            &format!(
-                                "disk {number} ({model}) SMART failed (awake={awake:?}): \
-                                 PREDICT_FAILURE=[{e1}], SMART_RCV=[{e2}]"
-                            ),
+                            "disk {number} ({model}) SMART failed (awake={awake:?}): \
+                             PREDICT_FAILURE=[{e1}], SMART_RCV=[{e2}]"
                         );
                         Err(e1)
                     }
                 },
                 Err(RwError::NoAccess) => Err(NO_ACCESS.to_string()),
+                Err(RwError::Lost) => Err(DISK_REMOVED.to_string()),
                 Err(RwError::Ioctl(e2)) => {
-                    crate::debug::log(
+                    debug_log!(
                         "disk_temp",
-                        &format!(
-                            "disk {number} ({model}) SMART failed (awake={awake:?}): \
-                             PREDICT_FAILURE=[{e1}], SMART_RCV=[{e2}]"
-                        ),
+                        "disk {number} ({model}) SMART failed (awake={awake:?}): \
+                         PREDICT_FAILURE=[{e1}], SMART_RCV=[{e2}]"
                     );
                     Err(e1)
                 }
@@ -530,13 +572,11 @@ fn read_temp_io(
                 let age = st
                     .smart_ok_at
                     .map_or(0, |t| now.duration_since(t).as_secs());
-                crate::debug::log(
+                debug_log!(
                     "disk_temp",
-                    &format!(
-                        "disk {number} ({model}) SMART error tolerated (#{}, last ok {age}s ago, \
-                         awake={awake:?}): {e}",
-                        st.smart_fails
-                    ),
+                    "disk {number} ({model}) SMART error tolerated (#{}, last ok {age}s ago, \
+                     awake={awake:?}): {e}",
+                    st.smart_fails
                 );
                 return (true, lost);
             }
@@ -555,12 +595,14 @@ fn read_temp_io(
 
 /// Pendrives, leitores de cartão e a maioria das pontes USB não têm sensor nativo nem repassam
 /// o SMART (`ERROR_INVALID_FUNCTION`): sem nenhuma leitura boa até agora, a falha vira o estado
-/// neutro "n/a" e a saúde também (a consulta volta no ritmo normal do SMART, sem as tentativas
-/// rápidas da partida). Uma ponte que já respondeu e passa a falhar continua sendo falha.
+/// neutro "n/a" e a saúde também, and the drive is not queried again (`Method::Unsupported`:
+/// no read/write open of the bridge every 60 s). Uma ponte que já respondeu e passa a falhar
+/// continua sendo falha.
 fn usb_without_smart(st: &mut State) {
     // Sem acesso (não elevado) continua falha: não é limitação do USB.
     let unsupported = matches!(&st.value, Err(Missing::Fail(m)) if !m.ends_with(NO_ACCESS));
     if st.method == Method::None && unsupported {
+        st.method = Method::Unsupported;
         st.value = neutral("n/a");
         st.smart_fails = 0;
         if matches!(st.health, Err(Missing::Fail(_))) {
@@ -598,6 +640,11 @@ mod tests {
         assert_eq!(st.value, neutral("n/a"));
         assert_eq!(st.health, neutral("n/a"));
         assert_eq!(st.smart_fails, 0);
+        // Unsupported bridge: no more read/write opens, not even at the SMART pace.
+        let t0 = Instant::now();
+        st.last = Some(t0);
+        assert!(!st.due(t0 + SMART_EVERY * 100));
+        st.method = Method::None;
         st.value = fail("SMART: no read/write access (not elevated?)");
         usb_without_smart(&mut st);
         assert!(matches!(st.value, Err(Missing::Fail(_))));
@@ -732,6 +779,17 @@ mod tests {
         smart_rcv: Result<Vec<u8>, String>,
         predict_calls: u32,
         smart_rcv_calls: u32,
+        alive_calls: u32,
+        /// The RW handle refuses to open because the metadata handle is dead.
+        rw_lost: bool,
+    }
+
+    fn fill(src: &Result<Vec<u8>, String>, out: &mut [u8]) -> Result<usize, String> {
+        src.as_ref().map_err(Clone::clone).map(|b| {
+            let n = b.len().min(out.len());
+            out[..n].copy_from_slice(&b[..n]);
+            n
+        })
     }
 
     impl FakeDiskIo {
@@ -746,6 +804,8 @@ mod tests {
                 smart_rcv: Err("not supported".into()),
                 predict_calls: 0,
                 smart_rcv_calls: 0,
+                alive_calls: 0,
+                rw_lost: false,
             }
         }
     }
@@ -757,22 +817,28 @@ mod tests {
         fn reread_if_asleep(&mut self) {
             self.reread_calls += 1;
         }
-        fn native_temp(&mut self) -> Result<Vec<u8>, String> {
-            self.native.clone()
+        fn native_temp(&mut self, out: &mut [u8]) -> Result<usize, String> {
+            fill(&self.native, out)
         }
-        fn predict_failure(&mut self) -> Result<Vec<u8>, RwError> {
+        fn predict_failure(&mut self, out: &mut [u8]) -> Result<usize, RwError> {
             self.predict_calls += 1;
-            if self.predict_no_access {
+            if self.rw_lost {
+                Err(RwError::Lost)
+            } else if self.predict_no_access {
                 Err(RwError::NoAccess)
             } else {
-                self.predict.clone().map_err(RwError::Ioctl)
+                fill(&self.predict, out).map_err(RwError::Ioctl)
             }
         }
-        fn smart_rcv(&mut self, _drive: u32) -> Result<Vec<u8>, RwError> {
+        fn smart_rcv(&mut self, _drive: u32, out: &mut [u8]) -> Result<usize, RwError> {
             self.smart_rcv_calls += 1;
-            self.smart_rcv.clone().map_err(RwError::Ioctl)
+            if self.rw_lost {
+                return Err(RwError::Lost);
+            }
+            fill(&self.smart_rcv, out).map_err(RwError::Ioctl)
         }
         fn check_alive(&mut self) -> bool {
+            self.alive_calls += 1;
             self.alive
         }
     }
@@ -852,5 +918,45 @@ mod tests {
         io.alive = false;
         read_with_io(3, "USB SSD", &mut st, &mut io, t0 + Duration::from_secs(5));
         assert!(matches!(st.value, Err(Missing::Fail(_))));
+    }
+
+    /// Liveness without the old up-front query: an awake disk gets none, a disk reported asleep
+    /// is confirmed (a removed disk's stale handle must not read "asleep" forever), and a dead
+    /// metadata handle never lets the RW handle open by number (another disk may own it).
+    #[test]
+    fn liveness_only_when_needed_and_never_reads_another_disk() {
+        let t0 = Instant::now();
+        let mut st = State::new();
+        let mut io = FakeDiskIo::new();
+        io.native = Ok(native_buf(40));
+        io.predict = Ok(vec![0u8; PREDICT_SIZE]);
+        read_with_io(0, "NVMe", &mut st, &mut io, t0);
+        assert_eq!(st.value, Ok(40));
+        assert_eq!(io.alive_calls, 0);
+
+        let mut st = State::new();
+        let mut io = FakeDiskIo::new();
+        io.awake = Some(false);
+        read_with_io(1, "HDD", &mut st, &mut io, t0);
+        assert_eq!(st.value, neutral("asleep"));
+        assert_eq!((io.alive_calls, io.predict_calls), (1, 0));
+        io.alive = false;
+        read_with_io(1, "HDD", &mut st, &mut io, t0 + SMART_EVERY);
+        assert_eq!(st.value, fail(DISK_REMOVED));
+        assert_eq!(io.predict_calls, 0);
+
+        // SMART disk with a good reading; the held handle dies: no tolerance, no SMART_RCV.
+        let mut st = State::new();
+        let mut io = FakeDiskIo::new();
+        io.smart_rcv = Ok(smart_rcv_buf(194, 33));
+        read_with_io(2, "HDD", &mut st, &mut io, t0);
+        assert_eq!(st.value, Ok(33));
+        io.awake = None;
+        io.alive = false;
+        io.rw_lost = true;
+        let rcv = io.smart_rcv_calls;
+        read_with_io(2, "HDD", &mut st, &mut io, t0 + SMART_EVERY);
+        assert_eq!(st.value, fail(format!("SMART: {DISK_REMOVED}")));
+        assert_eq!(io.smart_rcv_calls, rcv);
     }
 }

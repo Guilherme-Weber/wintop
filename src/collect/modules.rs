@@ -33,15 +33,15 @@ const RUNTIMES: &[(&str, &str)] = &[
 ];
 
 /// Runtimes reconhecidos numa lista de módulos, sem repetição, na ordem de `RUNTIMES`.
-pub fn classify<'a>(modules: impl Iterator<Item = &'a str>) -> Vec<&'static str> {
-    let lower: Vec<String> = modules.map(str::to_ascii_lowercase).collect();
+/// Case-insensitive, without lowercased copies of the module names.
+pub fn classify(modules: &[impl AsRef<str>]) -> Vec<&'static str> {
     let mut out: Vec<&'static str> = Vec::new();
     for (prefix, name) in RUNTIMES {
-        let hit = lower.iter().any(|m| {
+        let hit = modules.iter().map(AsRef::as_ref).any(|m: &str| {
             if prefix.ends_with('_') {
-                m.starts_with(prefix)
+                crate::win::starts_with_ignore_ascii_case(m, prefix)
             } else {
-                m == prefix
+                m.eq_ignore_ascii_case(prefix)
             }
         });
         if hit && !out.contains(name) {
@@ -125,7 +125,7 @@ pub fn runtimes(
                     // SAFETY: idem.
                     ok = unsafe { Module32NextW(h, &raw mut e) }.is_ok();
                 }
-                return Ok(classify(names.iter().map(String::as_str)));
+                return Ok(classify(&names));
             }
             Err(e) if e.code() == ERROR_ACCESS_DENIED.to_hresult() => {
                 return neutral("protected");
@@ -150,8 +150,8 @@ mod tests {
             "cudart64_12.dll",
             "vulkan-1.dll",
         ];
-        assert_eq!(classify(m.into_iter()), vec!["CUDA", "Vulkan", "D3D11"]);
-        assert!(classify(["kernel32.dll"].into_iter()).is_empty());
+        assert_eq!(classify(&m), vec!["CUDA", "Vulkan", "D3D11"]);
+        assert!(classify(&["kernel32.dll"]).is_empty());
     }
 
     #[test]

@@ -647,12 +647,10 @@ impl Session {
         if e == ERROR_SUCCESS || ids.is_empty() {
             return e;
         }
-        crate::debug::log(
+        crate::debug::debug_log!(
             "etw",
-            &format!(
-                "event-ID filter rejected ({}): PID filter only",
-                windows::core::Error::from_hresult(e.to_hresult()).message()
-            ),
+            "event-ID filter rejected ({}): PID filter only",
+            windows::core::Error::from_hresult(e.to_hresult()).message()
         );
         self.enable(guid, Some(pid), TRACE_LEVEL_VERBOSE as u8, &[])
     }

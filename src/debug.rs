@@ -187,6 +187,17 @@ pub fn set_enabled(on: bool) {
     }
 }
 
+/// `log(source, &format!(...))` that formats only when debug mode is on (collector hot paths
+/// pay nothing with `debug = false`).
+macro_rules! debug_log {
+    ($source:expr, $($arg:tt)+) => {
+        if $crate::debug::is_enabled() {
+            $crate::debug::log($source, &format!($($arg)+));
+        }
+    };
+}
+pub(crate) use debug_log;
+
 /// Registra um evento avulso (falha transitória, aviso, pânico) se o modo debug estiver ligado,
 /// com deduplicação por `(source, message)` (30 s) e teto por minuto para evitar tempestade de I/O.
 pub fn log(source: &str, message: &str) {
@@ -290,8 +301,13 @@ impl Visitor for Batch<'_> {
     }
 
     fn metric(&mut self, item: Item<'_>) {
+        let err = item.err();
+        // No failure now and none to recover from: nothing to write, so no key to build.
+        if self.active.is_empty() && !matches!(err, Some(Missing::Fail(_))) {
+            return;
+        }
         let key = self.path.key(item.key);
-        self.status(&key, item.err());
+        self.status(&key, err);
     }
 }
 

@@ -46,6 +46,8 @@ struct CpuCounter {
     last_per: Vec<f64>,
     last_total: Option<f64>,
     streak: u8,
+    /// Logical instances of the last read, kept for its capacity (no allocation per read).
+    scratch: Vec<((u32, u32), f64)>,
 }
 
 impl CpuCounter {
@@ -57,6 +59,7 @@ impl CpuCounter {
             last_per: Vec::new(),
             last_total: None,
             streak: 0,
+            scratch: Vec::new(),
         }
     }
 
@@ -67,7 +70,7 @@ impl CpuCounter {
     ) -> (Metric<f64>, Metric<Vec<f64>>) {
         let raw = match sampled {
             Err(e) => Err(e.clone()),
-            Ok(()) => read_cpu_array(query, &self.slot),
+            Ok(()) => read_cpu_array(query, &self.slot, std::mem::take(&mut self.scratch)),
         };
         self.resolve(raw)
     }
@@ -80,10 +83,12 @@ impl CpuCounter {
     /// só `_Total` vier `NaN` numa coleta com lógicos válidos, calcula a média dos lógicos.
     fn resolve(&mut self, raw: Result<CpuArray, PdhError>) -> (Metric<f64>, Metric<Vec<f64>>) {
         match raw {
-            Ok((total_raw, logical)) => {
+            Ok((total_raw, mut logical)) => {
                 self.streak = 0;
-                let per = per_logical_parsed(logical, self.max, &mut self.last_per)
+                let per = per_logical_parsed(&mut logical, self.max, &mut self.last_per)
                     .map_or_else(|| fail("no instances"), Ok);
+                logical.clear();
+                self.scratch = logical;
                 let total = match total_raw {
                     Some(v) if v.is_finite() => {
                         let clamped = v.clamp(0.0, self.max);
@@ -99,9 +104,10 @@ impl CpuCounter {
                             .map(|v| (v.iter().sum::<f64>() / v.len() as f64).clamp(0.0, self.max))
                             .or(self.last_total);
                         if let Some(v) = fallback {
-                            crate::debug::log(
+                            crate::debug::debug_log!(
                                 "cpu",
-                                &format!("PDH returned NaN for {} _Total; using {v:.1}", self.name),
+                                "PDH returned NaN for {} _Total; using {v:.1}",
+                                self.name
                             );
                             self.last_total = Some(v);
                             Ok(v)
@@ -119,12 +125,11 @@ impl CpuCounter {
                     && self.streak < TRANSIENT_LIMIT
                 {
                     self.streak += 1;
-                    crate::debug::log(
+                    crate::debug::debug_log!(
                         "cpu",
-                        &format!(
-                            "PDH transient error ({e}) on {}; kept last sample ({}/{TRANSIENT_LIMIT})",
-                            self.name, self.streak
-                        ),
+                        "PDH transient error ({e}) on {}; kept last sample ({}/{TRANSIENT_LIMIT})",
+                        self.name,
+                        self.streak
                     );
                     let total = self.last_total.map_or_else(|| fail(e.message.clone()), Ok);
                     return (total, Ok(self.last_per.clone()));
@@ -214,8 +219,13 @@ impl CpuCollector {
                 .map_err(Clone::clone)
         };
         let freq_mhz = perf_total.and_then(to_mhz);
-        let freq_per_logical: Metric<Vec<f64>> =
-            perf_per_logical.and_then(|v| v.into_iter().map(to_mhz).collect());
+        // In place: the perf vector becomes the clock vector.
+        let freq_per_logical: Metric<Vec<f64>> = perf_per_logical.and_then(|mut v| {
+            for x in &mut v {
+                *x = to_mhz(*x)?;
+            }
+            Ok(v)
+        });
         let freq_per_logical = match (&per_logical, freq_per_logical) {
             (Ok(u), Ok(f)) if u.len() != f.len() => fail("clock instances differ from usage"),
             (_, f) => f,
@@ -297,10 +307,15 @@ fn push_cpu_item(
     }
 }
 
-/// Lê um contador `\Processor Information(*)` sem alocar `String` por instância.
-fn read_cpu_array(q: &Query, slot: &Slot) -> Result<CpuArray, PdhError> {
+/// Lê um contador `\Processor Information(*)` sem alocar `String` por instância, into `logical`
+/// (an emptied buffer whose capacity is reused).
+fn read_cpu_array(
+    q: &Query,
+    slot: &Slot,
+    mut logical: Vec<((u32, u32), f64)>,
+) -> Result<CpuArray, PdhError> {
     let mut total = None;
-    let mut logical = Vec::new();
+    logical.clear();
     q.for_each_array_all(slot, |name, val| {
         push_cpu_item(name, val, &mut total, &mut logical);
     })?;
@@ -313,7 +328,7 @@ const PERF_MAX: f64 = 1000.0;
 /// Valores por lógico em 0..=`max`, ordenados por (grupo, número). Lógico sem dado válido
 /// (NaN) repete o valor de `last` na mesma posição (ou 0); `last` guarda o resultado.
 fn per_logical_parsed(
-    mut v: Vec<((u32, u32), f64)>,
+    v: &mut [((u32, u32), f64)],
     max: f64,
     last: &mut Vec<f64>,
 ) -> Option<Vec<f64>> {
@@ -326,15 +341,12 @@ fn per_logical_parsed(
         last.clear();
     }
     let out: Vec<f64> = v
-        .into_iter()
+        .iter()
         .enumerate()
-        .map(|(i, (_, x))| {
+        .map(|(i, &(_, x))| {
             if x.is_nan() {
                 let prev = last.get(i).copied().unwrap_or(0.0);
-                crate::debug::log(
-                    "cpu",
-                    &format!("PDH returned NaN for logical {i}; kept {prev:.1}"),
-                );
+                crate::debug::debug_log!("cpu", "PDH returned NaN for logical {i}; kept {prev:.1}");
                 prev
             } else {
                 x.clamp(0.0, max)

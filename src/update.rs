@@ -395,7 +395,7 @@ pub fn spawn_check() -> mpsc::Receiver<String> {
                 let _ = tx.send(v);
             }
             Ok(_) => {}
-            Err(e) => crate::debug::log("update", &format!("check failed: {e}")),
+            Err(e) => crate::debug::debug_log!("update", "check failed: {e}"),
         });
     rx
 }

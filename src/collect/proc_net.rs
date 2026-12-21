@@ -230,124 +230,135 @@ fn ipv6_absent(af: u32, rc: u32) -> bool {
     af == AF_INET6 && rc == ERROR_NOT_SUPPORTED.0
 }
 
-/// A table with `dwNumEntries` = 0.
-fn empty_table() -> Vec<u8> {
-    0u32.to_le_bytes().to_vec()
+/// One of the four `OWNER_PID` tables.
+#[derive(Clone, Copy)]
+enum Table {
+    Tcp4,
+    Tcp6,
+    Udp4,
+    Udp6,
 }
 
-fn query_tcp(af: u32) -> Result<Vec<u8>, String> {
-    let mut size = 0u32;
-    // SAFETY: size probe with NULL buffer writes required byte length into `size`.
-    let rc =
-        unsafe { GetExtendedTcpTable(None, &raw mut size, false, af, TCP_TABLE_OWNER_PID_ALL, 0) };
-    if ipv6_absent(af, rc) {
-        return Ok(empty_table());
-    }
-    if rc != ERROR_INSUFFICIENT_BUFFER.0 && rc != NO_ERROR.0 {
-        return Err(format!("GetExtendedTcpTable({af}): error {rc}"));
-    }
-    let mut buf: Vec<u8> = Vec::new();
-    for _ in 0..4 {
-        let want = (size as usize).clamp(4, MAX_TABLE_BYTES);
-        buf.resize(want, 0);
-        size = buf.len() as u32;
-        // SAFETY: `buf` has `size` writable bytes; `GetExtendedTcpTable` bounds writes by `size`.
-        let rc = unsafe {
-            GetExtendedTcpTable(
-                Some(buf.as_mut_ptr().cast()),
-                &raw mut size,
-                false,
-                af,
-                TCP_TABLE_OWNER_PID_ALL,
-                0,
-            )
-        };
-        if rc == NO_ERROR.0 {
-            buf.truncate((size as usize).min(buf.len()));
-            return Ok(buf);
-        }
-        if rc != ERROR_INSUFFICIENT_BUFFER.0 {
-            return Err(format!("GetExtendedTcpTable({af}): error {rc}"));
-        }
-        if (size as usize) > MAX_TABLE_BYTES {
-            return Err(format!("GetExtendedTcpTable({af}): table exceeds limit"));
+impl Table {
+    const ALL: [Self; 4] = [Self::Tcp4, Self::Tcp6, Self::Udp4, Self::Udp6];
+
+    const fn af(self) -> u32 {
+        match self {
+            Self::Tcp4 | Self::Udp4 => AF_INET,
+            Self::Tcp6 | Self::Udp6 => AF_INET6,
         }
     }
-    Err(format!("GetExtendedTcpTable({af}): table kept growing"))
+
+    /// Row size and offset of `dwOwningPid` in a row.
+    const fn layout(self) -> (usize, usize) {
+        match self {
+            Self::Tcp4 => (TCP4_ROW, 20),
+            Self::Tcp6 => (TCP6_ROW, 52),
+            Self::Udp4 => (UDP4_ROW, 8),
+            Self::Udp6 => (UDP6_ROW, 24),
+        }
+    }
+
+    fn api(self) -> &'static str {
+        match self {
+            Self::Tcp4 | Self::Tcp6 => "GetExtendedTcpTable",
+            Self::Udp4 | Self::Udp6 => "GetExtendedUdpTable",
+        }
+    }
+
+    /// One call with `size` bytes at `buf`.
+    fn call(self, buf: &mut [u8], size: &mut u32) -> u32 {
+        let af = self.af();
+        let ptr = Some(buf.as_mut_ptr().cast());
+        match self {
+            // SAFETY: `buf` has `*size` writable bytes; the API bounds its writes by `size`.
+            Self::Tcp4 | Self::Tcp6 => unsafe {
+                GetExtendedTcpTable(ptr, size, false, af, TCP_TABLE_OWNER_PID_ALL, 0)
+            },
+            // SAFETY: as above.
+            Self::Udp4 | Self::Udp6 => unsafe {
+                GetExtendedUdpTable(ptr, size, false, af, UDP_TABLE_OWNER_PID, 0)
+            },
+        }
+    }
+
+    /// Reads the table into `buf`, reusing its capacity: a buffer sized by an earlier read is
+    /// filled in one call; an empty or too small one learns the size from the failed call.
+    fn read_into(self, buf: &mut Vec<u8>) -> Result<(), String> {
+        let (api, af) = (self.api(), self.af());
+        buf.resize(buf.capacity().clamp(4, MAX_TABLE_BYTES), 0);
+        for _ in 0..5 {
+            let mut size = buf.len() as u32;
+            let rc = self.call(buf, &mut size);
+            if ipv6_absent(af, rc) {
+                // A table with `dwNumEntries` = 0.
+                buf.clear();
+                buf.extend_from_slice(&0u32.to_le_bytes());
+                return Ok(());
+            }
+            if rc == NO_ERROR.0 {
+                buf.truncate((size as usize).min(buf.len()));
+                return Ok(());
+            }
+            if rc != ERROR_INSUFFICIENT_BUFFER.0 {
+                return Err(format!("{api}({af}): error {rc}"));
+            }
+            if (size as usize) > MAX_TABLE_BYTES {
+                return Err(format!("{api}({af}): table exceeds limit"));
+            }
+            buf.resize((size as usize).clamp(4, MAX_TABLE_BYTES), 0);
+        }
+        Err(format!("{api}({af}): table kept growing"))
+    }
+
+    fn parse(self, buf: &[u8], emit: impl FnMut(u32, ProcConn)) {
+        match self {
+            Self::Tcp4 => parse_tcp4_table(buf, emit),
+            Self::Tcp6 => parse_tcp6_table(buf, emit),
+            Self::Udp4 => parse_udp4_table(buf, emit),
+            Self::Udp6 => parse_udp6_table(buf, emit),
+        }
+    }
 }
 
-fn query_udp(af: u32) -> Result<Vec<u8>, String> {
-    let mut size = 0u32;
-    // SAFETY: size probe with NULL buffer writes required byte length into `size`.
-    let rc = unsafe { GetExtendedUdpTable(None, &raw mut size, false, af, UDP_TABLE_OWNER_PID, 0) };
-    if ipv6_absent(af, rc) {
-        return Ok(empty_table());
+/// Adds one to `counts[pid]` per row, reading only the owner PID of each row.
+fn count_table_pids(buf: &[u8], (row, pid_off): (usize, usize), counts: &mut HashMap<u32, u32>) {
+    for i in 0..row_count(buf, row) {
+        let at = 4 + i * row + pid_off;
+        let e = counts.entry(le_u32(&buf[at..at + 4])).or_insert(0);
+        *e = e.saturating_add(1);
     }
-    if rc != ERROR_INSUFFICIENT_BUFFER.0 && rc != NO_ERROR.0 {
-        return Err(format!("GetExtendedUdpTable({af}): error {rc}"));
-    }
-    let mut buf: Vec<u8> = Vec::new();
-    for _ in 0..4 {
-        let want = (size as usize).clamp(4, MAX_TABLE_BYTES);
-        buf.resize(want, 0);
-        size = buf.len() as u32;
-        // SAFETY: `buf` has `size` writable bytes; `GetExtendedUdpTable` bounds writes by `size`.
-        let rc = unsafe {
-            GetExtendedUdpTable(
-                Some(buf.as_mut_ptr().cast()),
-                &raw mut size,
-                false,
-                af,
-                UDP_TABLE_OWNER_PID,
-                0,
-            )
-        };
-        if rc == NO_ERROR.0 {
-            buf.truncate((size as usize).min(buf.len()));
-            return Ok(buf);
-        }
-        if rc != ERROR_INSUFFICIENT_BUFFER.0 {
-            return Err(format!("GetExtendedUdpTable({af}): error {rc}"));
-        }
-        if (size as usize) > MAX_TABLE_BYTES {
-            return Err(format!("GetExtendedUdpTable({af}): table exceeds limit"));
-        }
-    }
-    Err(format!("GetExtendedUdpTable({af}): table kept growing"))
 }
 
-/// Counts active TCP + UDP sockets per PID across IPv4 and IPv6 (zero process handles).
+/// Counts active TCP + UDP sockets per PID across IPv4 and IPv6 (zero process handles) into
+/// `counts`, with `buf` as the reused table buffer.
 ///
 /// A table that cannot be read fails the whole count: a partial count would show a wrong
 /// number with no sign of the gap. A missing IPv6 stack is an empty table (`ipv6_absent`).
-pub fn connection_counts() -> Result<HashMap<u32, u32>, String> {
-    let mut counts: HashMap<u32, u32> = HashMap::new();
-    let mut bump = |pid: u32, _: ProcConn| {
-        let e = counts.entry(pid).or_insert(0);
-        *e = e.saturating_add(1);
-    };
-    parse_tcp4_table(&query_tcp(AF_INET)?, &mut bump);
-    parse_tcp6_table(&query_tcp(AF_INET6)?, &mut bump);
-    parse_udp4_table(&query_udp(AF_INET)?, &mut bump);
-    parse_udp6_table(&query_udp(AF_INET6)?, &mut bump);
-    Ok(counts)
+pub fn connection_counts(buf: &mut Vec<u8>, counts: &mut HashMap<u32, u32>) -> Result<(), String> {
+    counts.clear();
+    for t in Table::ALL {
+        t.read_into(buf)?;
+        count_table_pids(buf, t.layout(), counts);
+    }
+    Ok(())
 }
 
 /// Lists TCP and UDP sockets owned by `pid` (sorted: ESTABLISHED, active TCP, LISTEN, UDP;
 /// capped at `MAX_CONNS_PER_PID`). Never opens a process handle.
 pub fn connections_for_pid(pid: u32) -> Result<Vec<ProcConn>, String> {
     let mut out = Vec::new();
+    let mut buf = Vec::new();
     // Same rule as `connection_counts`: an unreadable table fails the list instead of hiding
     // part of it.
-    let mut keep = |owner: u32, conn: ProcConn| {
-        if owner == pid && out.len() < MAX_CONNS_PER_PID {
-            out.push(conn);
-        }
-    };
-    parse_tcp4_table(&query_tcp(AF_INET)?, &mut keep);
-    parse_tcp6_table(&query_tcp(AF_INET6)?, &mut keep);
-    parse_udp4_table(&query_udp(AF_INET)?, &mut keep);
-    parse_udp6_table(&query_udp(AF_INET6)?, &mut keep);
+    for t in Table::ALL {
+        t.read_into(&mut buf)?;
+        t.parse(&buf, |owner, conn| {
+            if owner == pid && out.len() < MAX_CONNS_PER_PID {
+                out.push(conn);
+            }
+        });
+    }
     out.sort_by_key(ProcConn::sort_key);
     Ok(out)
 }
@@ -473,7 +484,14 @@ mod tests {
         let port = listener.local_addr().expect("local_addr").port();
         let pid = std::process::id();
 
-        let counts = connection_counts().expect("connection_counts");
+        let (mut buf, mut counts) = (Vec::new(), HashMap::new());
+        connection_counts(&mut buf, &mut counts).expect("connection_counts");
+        assert!(
+            counts.get(&pid).copied().unwrap_or(0) >= 1,
+            "connection_counts did not see own listener on port {port}"
+        );
+        // Second count reusing the sized buffers.
+        connection_counts(&mut buf, &mut counts).expect("second count");
         assert!(
             counts.get(&pid).copied().unwrap_or(0) >= 1,
             "connection_counts did not see own listener on port {port}"
@@ -521,6 +539,13 @@ mod tests {
                 n += 1;
             });
             assert!(n <= buf.len());
+            // The PID-only count agrees with the full parsers, table by table.
+            for t in Table::ALL {
+                let (mut fast, mut full) = (HashMap::new(), HashMap::<u32, u32>::new());
+                count_table_pids(buf, t.layout(), &mut fast);
+                t.parse(buf, |pid, _| *full.entry(pid).or_insert(0) += 1);
+                assert_eq!(fast, full);
+            }
         });
     }
 }

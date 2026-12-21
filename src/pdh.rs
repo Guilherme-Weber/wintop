@@ -266,28 +266,56 @@ impl OpenQuery {
         mut f: impl FnMut(&str, f64),
     ) -> Result<(), PdhError> {
         let h = self.counter(c)?;
-        let mut size = 0u32;
         let mut count = 0u32;
-        // SAFETY: primeira chamada só mede o buffer.
+        // Buffer aligned to 8 (items hold a pointer and an f64); the names live in the same
+        // buffer. A buffer already sized by an earlier read is filled in one call; only an empty
+        // or too small one costs the measuring call (PDH walks every instance on each call).
+        let mut buf = self.buf.borrow_mut();
+        if !buf.is_empty() {
+            let mut size = u32::try_from(buf.len() * 8).unwrap_or(u32::MAX);
+            let items = buf.as_mut_ptr().cast::<PDH_FMT_COUNTERVALUE_ITEM_W>();
+            // SAFETY: buffer of at least `size` bytes, aligned.
+            let r = unsafe {
+                PdhGetFormattedCounterArrayW(h, FMT, &raw mut size, &raw mut count, Some(items))
+            };
+            if r != PDH_MORE_DATA {
+                check(r)?;
+                return self.visit_items(&buf, count, keep_invalid, &mut f);
+            }
+            // Too small: the size returned for a non-zero input is not reliable (PDH docs), so
+            // measure again below.
+        }
+        let mut size = 0u32;
+        // SAFETY: this call only measures the buffer.
         let r =
             unsafe { PdhGetFormattedCounterArrayW(h, FMT, &raw mut size, &raw mut count, None) };
         if r != PDH_MORE_DATA {
             check(r)?;
             return Ok(());
         }
-        // Buffer alinhado a 8 (os itens têm ponteiro e f64); os nomes ficam no mesmo buffer.
-        let mut buf = self.buf.borrow_mut();
         let words = (size as usize).div_ceil(8);
         if buf.len() < words {
             buf.resize(words, 0);
         }
         let items = buf.as_mut_ptr().cast::<PDH_FMT_COUNTERVALUE_ITEM_W>();
-        // O PDH escreve até `size` bytes: o que há além no buffer reaproveitado não é lido.
-        // SAFETY: buffer de `size` bytes, alinhado.
+        // PDH writes up to `size` bytes: whatever lies beyond in the reused buffer is not read.
+        // SAFETY: buffer of `size` bytes, aligned.
         check(unsafe {
             PdhGetFormattedCounterArrayW(h, FMT, &raw mut size, &raw mut count, Some(items))
         })?;
-        let fits = words * 8 / size_of::<PDH_FMT_COUNTERVALUE_ITEM_W>();
+        self.visit_items(&buf, count, keep_invalid, &mut f)
+    }
+
+    /// Walks the `count` items PDH just wrote at the start of `buf`.
+    fn visit_items(
+        &self,
+        buf: &[u64],
+        count: u32,
+        keep_invalid: bool,
+        f: &mut impl FnMut(&str, f64),
+    ) -> Result<(), PdhError> {
+        let items = buf.as_ptr().cast::<PDH_FMT_COUNTERVALUE_ITEM_W>();
+        let fits = buf.len() * 8 / size_of::<PDH_FMT_COUNTERVALUE_ITEM_W>();
         let n = (count as usize).min(fits);
         let mut name = self.name_buf.borrow_mut();
         let mut any_valid = false;

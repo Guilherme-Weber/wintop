@@ -1174,6 +1174,8 @@ impl State {
             procs: self.tab == Tab::Processes,
             gpu: self.tab == Tab::Gpu,
             conns: self.tab == Tab::Processes && self.proc_conns_col,
+            full_procs: self.tab == Tab::Processes
+                || (self.tab == Tab::Gpu && (self.proc_path_col || self.gpu_detail.is_some())),
         }
     }
 

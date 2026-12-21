@@ -1170,7 +1170,7 @@ impl RtssCollector {
         // Descartes (caixa cheia) só acontecem numa inundação: os frames que chegaram valem.
         let dropped = s.drain(&mut events);
         if dropped > 0 {
-            crate::debug::log("etw", &format!("dropped {dropped} events (inbox full)"));
+            crate::debug::debug_log!("etw", "dropped {dropped} events (inbox full)");
         }
         // Relógios lidos juntos: a idade de cada evento vira um `Instant` sem desvio.
         let (now, qpc) = (Instant::now(), etw::qpc_now());
