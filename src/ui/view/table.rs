@@ -71,8 +71,8 @@ impl Cursor {
     }
 
     /// O que `resolve` selecionaria, sem mudar nada (para montar o detalhe antes da tabela).
-    pub(in crate::ui) fn peek(&self, pids: &[u32]) -> Option<usize> {
-        let last = pids.len().checked_sub(1)?;
+    pub(in crate::ui) fn peek(&self, len: usize) -> Option<usize> {
+        let last = len.checked_sub(1)?;
         let base = self.index.min(last);
         Some(
             (base as isize)
@@ -86,29 +86,34 @@ impl Cursor {
         self.page
     }
 
-    /// Aplica o movimento sobre `pids` (na ordem exibida) com `rows` linhas visíveis; devolve
-    /// (selecionado, primeira linha visível).
-    pub(in crate::ui) fn resolve(&mut self, pids: &[u32], rows: usize) -> (Option<usize>, usize) {
+    /// Aplica o movimento sobre `len` linhas (na ordem exibida; `pid_at` dá o PID de uma delas)
+    /// com `rows` linhas visíveis; devolve (selecionado, primeira linha visível).
+    pub(in crate::ui) fn resolve(
+        &mut self,
+        len: usize,
+        pid_at: impl FnOnce(usize) -> u32,
+        rows: usize,
+    ) -> (Option<usize>, usize) {
         self.page = rows;
-        if pids.is_empty() {
+        if len == 0 {
             self.pending = 0;
             self.pid = None;
             return (None, 0);
         }
-        let last = pids.len() - 1;
+        let last = len - 1;
         let base = self.index.min(last);
         let idx = (base as isize)
             .saturating_add(self.pending)
             .clamp(0, last as isize) as usize;
         self.pending = 0;
         self.index = idx;
-        self.pid = Some(pids[idx]);
+        self.pid = Some(pid_at(idx));
         if idx < self.offset {
             self.offset = idx;
         } else if rows > 0 && idx >= self.offset + rows {
             self.offset = idx + 1 - rows;
         }
-        self.offset = self.offset.min(pids.len().saturating_sub(rows.max(1)));
+        self.offset = self.offset.min(len.saturating_sub(rows.max(1)));
         (Some(idx), self.offset)
     }
 }
@@ -374,15 +379,16 @@ pub(super) fn fit(cols: &[Col], avail: u16) -> Vec<Option<u16>> {
 /// Pads `s` (whose display width is `used`) into `w` terminal columns using `align`.
 fn pad_aligned(s: &str, used: usize, w: usize, align: Align) -> String {
     let rem = w.saturating_sub(used);
-    match align {
-        Align::Left => format!("{s}{}", " ".repeat(rem)),
-        Align::Right => format!("{}{s}", " ".repeat(rem)),
-        Align::Center => {
-            let left = rem / 2;
-            let right = rem - left;
-            format!("{}{s}{}", " ".repeat(left), " ".repeat(right))
-        }
-    }
+    let (left, right) = match align {
+        Align::Left => (0, rem),
+        Align::Right => (rem, 0),
+        Align::Center => (rem / 2, rem - rem / 2),
+    };
+    let mut out = String::with_capacity(s.len() + rem);
+    out.extend(std::iter::repeat_n(' ', left));
+    out.push_str(s);
+    out.extend(std::iter::repeat_n(' ', right));
+    out
 }
 
 /// Texto que cabe em `w` colunas do terminal (corta no fim com `…`) e alinhado.
@@ -424,14 +430,30 @@ pub(super) fn row(
     widths: &[Option<u16>],
     cells: Vec<(String, Style)>,
 ) -> Line<'static> {
-    let mut spans = Vec::new();
-    let mut first = true;
-    for ((c, w), (s, style)) in cols.iter().zip(widths).zip(cells) {
+    let mut cells = cells.into_iter();
+    let mut next = 0;
+    // `row_with` asks in column order: skip the cells of hidden columns in between.
+    row_with(cols, widths, |i| {
+        let cell = cells.nth(i - next);
+        next = i + 1;
+        cell
+    })
+}
+
+/// `row` with each visible column's cell built on demand (`cell(i)`, in column order): hidden
+/// columns are never formatted. `None` ends the row.
+pub(super) fn row_with(
+    cols: &[Col],
+    widths: &[Option<u16>],
+    mut cell: impl FnMut(usize) -> Option<(String, Style)>,
+) -> Line<'static> {
+    let mut spans = Vec::with_capacity(widths.len() * 2);
+    for (i, (c, w)) in cols.iter().zip(widths).enumerate() {
         let Some(w) = w else { continue };
-        if !first {
+        let Some((s, style)) = cell(i) else { break };
+        if !spans.is_empty() {
             spans.push(Span::raw(" "));
         }
-        first = false;
         spans.push(Span::styled(cell_aligned(&s, *w, c.align), style));
     }
     Line::from(spans)
@@ -524,11 +546,36 @@ pub(super) fn filter_header(shown: usize, total: usize, filter: &str, filtering:
     )
 }
 
-/// Filtro por nome (substring case-insensitive) ou PID exato (`filter_lower` já em minúsculas).
-pub(super) fn matches_filter(name: &str, pid: u32, filter_lower: &str) -> bool {
-    filter_lower.is_empty()
-        || name.to_lowercase().contains(filter_lower)
-        || pid.to_string() == filter_lower
+/// Filtro por nome (substring case-insensitive) ou PID exato, prepared once per list: matching
+/// does not allocate for ASCII names (Unicode names fall back to `to_lowercase`).
+pub(super) struct NameFilter {
+    lower: String,
+    /// The filter as a PID, when it is one written the way `u32::to_string` writes it.
+    pid: Option<u32>,
+}
+
+impl NameFilter {
+    pub(super) fn new(filter: &str) -> Self {
+        let lower = filter.to_lowercase();
+        let canonical = lower.bytes().all(|b| b.is_ascii_digit())
+            && (lower.len() == 1 || !lower.starts_with('0'));
+        let pid = if canonical { lower.parse().ok() } else { None };
+        Self { lower, pid }
+    }
+
+    pub(super) fn matches(&self, name: &str, pid: u32) -> bool {
+        let f = self.lower.as_str();
+        if f.is_empty() || self.pid == Some(pid) {
+            return true;
+        }
+        if name.is_ascii() && f.is_ascii() {
+            let (n, f) = (name.as_bytes(), f.as_bytes());
+            return n
+                .windows(f.len())
+                .any(|w| w.iter().zip(f).all(|(a, b)| a.to_ascii_lowercase() == *b));
+        }
+        name.to_lowercase().contains(f)
+    }
 }
 
 /// Comparação de nomes por ASCII case-insensitive (sem alocar, adequada para executáveis).
@@ -561,7 +608,7 @@ pub(super) fn render_table<S: SortCol, T>(
     cols: &[Col],
     rows: &[T],
     pid_of: impl Fn(&T) -> u32,
-    cells_of: impl Fn(&T) -> Vec<(String, Style)>,
+    cell_of: impl Fn(usize, &T, usize) -> (String, Style),
 ) {
     if area.height < 2 || area.width < 4 {
         return;
@@ -579,8 +626,9 @@ pub(super) fn render_table<S: SortCol, T>(
         area,
     );
     let body_h = usize::from(area.height - 1);
-    let pids: Vec<u32> = rows.iter().map(&pid_of).collect();
-    let (sel, offset) = table.cursor.resolve(&pids, body_h);
+    let (sel, offset) = table
+        .cursor
+        .resolve(rows.len(), |i| pid_of(&rows[i]), body_h);
     *hit = Some(super::ListHit {
         header_y: head.y,
         cols: col_ranges(area.x, &widths),
@@ -597,7 +645,7 @@ pub(super) fn render_table<S: SortCol, T>(
         return;
     }
     for (i, item) in rows.iter().enumerate().skip(offset).take(body_h) {
-        let mut line = row(cols, &widths, cells_of(item));
+        let mut line = row_with(cols, &widths, |c| Some(cell_of(i, item, c)));
         if Some(i) == sel {
             line = line.style(selected_row_style());
         }
@@ -670,6 +718,42 @@ mod tests {
         assert_eq!(used, avail);
         assert_eq!(visible[1], FLEX_MAX_WITH_FILL);
         assert!(visible[2].abs_diff(visible[3]) <= 1);
+    }
+
+    #[test]
+    fn name_filter_matches_like_lowercase_contains_or_exact_pid() {
+        let reference = |name: &str, pid: u32, filter: &str| {
+            let f = filter.to_lowercase();
+            f.is_empty() || name.to_lowercase().contains(&f) || pid.to_string() == f
+        };
+        let names = ["chrome.exe", "MsMpEng.exe", "Ícone.EXE", "svchost.exe", "a"];
+        let filters = [
+            "", "CHROME", "mpeng", "ícone", "íc", ".exe", "4", "42", "042", "+42", "xyz", "a",
+        ];
+        for name in names {
+            for filter in filters {
+                let f = NameFilter::new(filter);
+                for pid in [4, 42, 420] {
+                    assert_eq!(
+                        f.matches(name, pid),
+                        reference(name, pid, filter),
+                        "{name} {pid} {filter}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn name_filter_does_not_allocate_on_ascii_names() {
+        let f = NameFilter::new("Host");
+        let (hits, n) = crate::alloc_count::allocations(|| {
+            ["svchost.exe", "explorer.exe", "RuntimeBroker.exe"]
+                .iter()
+                .filter(|s| f.matches(s, 1234))
+                .count()
+        });
+        assert_eq!((hits, n), (1, 0));
     }
 
     #[test]

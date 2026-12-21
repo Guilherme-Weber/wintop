@@ -204,6 +204,8 @@ struct ActiveGame {
 pub struct EventLog {
     entries: VecDeque<EventEntry>,
     next_id: u64,
+    /// Bumped on every change to `entries` (drawn lines are cached against it).
+    revision: u64,
     /// Ongoing GPU throttle episode event ID per GPU index.
     gpu_throttle_id: HashMap<u32, u64>,
     /// Ongoing CPU temperature episode event ID (`Some(None)` = alerted, entry evicted/cleared).
@@ -227,6 +229,10 @@ impl EventLog {
         self.entries.len()
     }
 
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
@@ -234,6 +240,7 @@ impl EventLog {
     /// Clears recorded entries without resetting hardware state flags so ongoing conditions
     /// (e.g. a disk already below 10%) do not immediately re-fire duplicate alerts.
     pub fn clear(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
         self.entries.clear();
         self.gpu_throttle_id.clear();
         if self.cpu_temp_active.is_some() {
@@ -247,6 +254,7 @@ impl EventLog {
     fn push(&mut self, time: &str, cat: EventCat, level: EventLevel, kind: EventKind) -> u64 {
         let id = self.next_id;
         self.next_id = self.next_id.wrapping_add(1);
+        self.revision = self.revision.wrapping_add(1);
         if self.entries.len() == MAX_EVENTS {
             self.entries.pop_front();
         }
@@ -261,7 +269,9 @@ impl EventLog {
         id
     }
 
+    /// The entry to extend in place (counts as a change: its text will differ).
     fn by_id_mut(&mut self, id: u64) -> Option<&mut EventEntry> {
+        self.revision = self.revision.wrapping_add(1);
         self.entries.iter_mut().rev().find(|e| e.id == id)
     }
 
@@ -317,20 +327,17 @@ impl EventLog {
 
         // 2. GPU throttle + GPU temperature threshold.
         if let Ok(gpus) = &fast.gpus {
-            let mut seen_gpus = HashSet::with_capacity(gpus.len());
             for g in gpus {
-                seen_gpus.insert(g.index);
                 // Throttle: ignore "idle" and APU "power cap" (normal STAPM operation).
-                let active_reasons: Vec<&'static str> = match &g.throttle {
-                    Ok(reasons) => reasons
+                let all_reasons = g.throttle.as_deref().unwrap_or_default();
+                let active_reasons = || {
+                    all_reasons
                         .iter()
                         .copied()
                         .filter(|&r| r != "idle" && !(g.power_is_apu && r == "power cap"))
-                        .collect(),
-                    Err(_) => Vec::new(),
                 };
                 let watts = g.power.as_ref().ok().map(|(w, _)| *w);
-                if active_reasons.is_empty() {
+                if active_reasons().next().is_none() {
                     self.gpu_throttle_id.remove(&g.index);
                 } else if let Some(&id) = self.gpu_throttle_id.get(&g.index) {
                     if let Some(entry) = self.by_id_mut(id)
@@ -341,7 +348,7 @@ impl EventLog {
                             ..
                         } = &mut entry.kind
                     {
-                        for r in active_reasons {
+                        for r in active_reasons() {
                             if !reasons.contains(&r) {
                                 reasons.push(r);
                             }
@@ -354,7 +361,8 @@ impl EventLog {
                         self.gpu_throttle_id.remove(&g.index);
                     }
                 } else {
-                    let level = if active_reasons
+                    let reasons: Vec<&'static str> = active_reasons().collect();
+                    let level = if reasons
                         .iter()
                         .any(|r| r.contains("thermal") || r.contains("HW"))
                     {
@@ -368,7 +376,7 @@ impl EventLog {
                         level,
                         EventKind::GpuThrottle {
                             gpu_index: g.index,
-                            reasons: active_reasons,
+                            reasons,
                             duration_ms: step_ms,
                             peak_watts: watts,
                         },
@@ -416,15 +424,14 @@ impl EventLog {
                     }
                 }
             }
-            self.gpu_throttle_id.retain(|k, _| seen_gpus.contains(k));
-            self.gpu_temp_active.retain(|k, _| seen_gpus.contains(k));
+            let seen = |k: &u32| gpus.iter().any(|g| g.index == *k);
+            self.gpu_throttle_id.retain(|k, _| seen(k));
+            self.gpu_temp_active.retain(|k, _| seen(k));
         }
 
         // 3. Disk low free space (< 10%, re-arms above 12%).
         if let Ok(disks) = &fast.disks {
-            let mut seen_disks = HashSet::with_capacity(disks.len());
             for d in disks {
-                seen_disks.insert(d.number);
                 let Ok((free, total)) = d.free else {
                     continue;
                 };
@@ -449,7 +456,8 @@ impl EventLog {
                     self.disk_low_active.remove(&d.number);
                 }
             }
-            self.disk_low_active.retain(|n| seen_disks.contains(n));
+            self.disk_low_active
+                .retain(|n| disks.iter().any(|d| d.number == *n));
         }
     }
 
@@ -458,9 +466,7 @@ impl EventLog {
         let Ok(temps) = &slow.disk_temps else {
             return;
         };
-        let mut seen = HashSet::with_capacity(temps.len());
         for t in temps {
-            seen.insert(t.number);
             if t.health == Ok(true) {
                 if self.disk_smart_active.insert(t.number) {
                     let label = disks
@@ -485,7 +491,8 @@ impl EventLog {
                 self.disk_smart_active.remove(&t.number);
             }
         }
-        self.disk_smart_active.retain(|n| seen.contains(n));
+        self.disk_smart_active
+            .retain(|n| temps.iter().any(|t| t.number == *n));
     }
 
     /// Processes game state on each fast tick: game start/stop and FPS drops below rolling average.
@@ -774,14 +781,12 @@ pub(super) fn format_event_plain(entry: &EventEntry) -> String {
 pub(super) fn draw_events(frame: &mut Frame<'_>, area: Rect, st: &mut State) {
     let total = st.events.len();
     let filter = st.events_filter;
-    let filtered: Vec<&EventEntry> = st
+    let shown_count = st
         .events
         .entries()
         .iter()
-        .rev()
         .filter(|e| filter.matches(e.cat))
-        .collect();
-    let shown_count = filtered.len();
+        .count();
     let right = if filter == EventFilter::All {
         format!("{total} {}", tr("events"))
     } else {
@@ -853,7 +858,7 @@ pub(super) fn draw_events(frame: &mut Frame<'_>, area: Rect, st: &mut State) {
     );
 
     let body = Rect::new(inner.x, inner.y + 2, inner.width, inner.height - 2);
-    if filtered.is_empty() {
+    if shown_count == 0 {
         st.events_scroll.offset = 0;
         st.events_scroll.record(0);
         let msg = if total == 0 {
@@ -876,10 +881,24 @@ pub(super) fn draw_events(frame: &mut Frame<'_>, area: Rect, st: &mut State) {
         return;
     }
 
-    let mut lines: Vec<Line<'static>> = Vec::with_capacity(filtered.len());
-    for e in filtered {
-        lines.extend(wrap(event_spans(e), body.width, 1, 18));
+    let key = (
+        st.events.revision(),
+        filter,
+        body.width,
+        crate::i18n::get(),
+        th(),
+    );
+    if st.events_lines.key != Some(key) {
+        let lines = &mut st.events_lines.lines;
+        lines.clear();
+        for e in st.events.entries().iter().rev() {
+            if filter.matches(e.cat) {
+                lines.extend(wrap(event_spans(e), body.width, 1, 18));
+            }
+        }
+        st.events_lines.key = Some(key);
     }
+    let lines = &st.events_lines.lines;
     let visible = usize::from(body.height);
     let max_offset = lines.len().saturating_sub(visible);
     st.events_scroll.offset = st.events_scroll.offset.min(max_offset);
@@ -887,12 +906,23 @@ pub(super) fn draw_events(frame: &mut Frame<'_>, area: Rect, st: &mut State) {
         .len()
         .saturating_sub(st.events_scroll.offset + visible);
     st.events_scroll.record(beyond);
-    let slice: Vec<Line<'static>> = lines
-        .into_iter()
-        .skip(st.events_scroll.offset)
-        .take(visible)
-        .collect();
+    let start = st.events_scroll.offset;
+    let slice = lines[start..(start + visible).min(lines.len())].to_vec();
     put(frame, Paragraph::new(slice), body, body);
+}
+
+/// Wrapped event lines of the last draw, rebuilt only when the log (`EventLog::revision`), the
+/// filter, the width, the language or the theme changed.
+#[derive(Default)]
+pub(in crate::ui) struct LinesCache {
+    key: Option<(
+        u64,
+        EventFilter,
+        u16,
+        crate::i18n::Lang,
+        crate::ui::theme::Theme,
+    )>,
+    lines: Vec<Line<'static>>,
 }
 
 #[cfg(test)]

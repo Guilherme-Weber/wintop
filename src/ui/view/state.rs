@@ -611,13 +611,49 @@ impl Series {
         if window == GraphWindow::Auto || slots == 0 {
             return GraphPts::Borrowed(self.values());
         }
+        let mut out = Vec::new();
+        if self.resample(window, interval_ms, slots, &mut out) {
+            GraphPts::Owned(out)
+        } else {
+            GraphPts::Borrowed(Samples::default())
+        }
+    }
+
+    /// `window_samples` into a caller-owned scratch buffer: a fixed window reuses its capacity
+    /// across series (no allocation once grown); `Auto` borrows the ring.
+    pub(super) fn window_samples_into<'a>(
+        &'a self,
+        window: GraphWindow,
+        interval_ms: u64,
+        slots: usize,
+        scratch: &'a mut Vec<f32>,
+    ) -> Samples<'a> {
+        if window == GraphWindow::Auto || slots == 0 {
+            return self.values();
+        }
+        if self.resample(window, interval_ms, slots, scratch) {
+            Samples::from(scratch.as_slice())
+        } else {
+            Samples::default()
+        }
+    }
+
+    /// Max-per-slot resampling of a fixed window into `out` (cleared first); false = no data.
+    fn resample(
+        &self,
+        window: GraphWindow,
+        interval_ms: u64,
+        slots: usize,
+        out: &mut Vec<f32>,
+    ) -> bool {
+        out.clear();
         let (src, win_len) = self.source_for_window(window, interval_ms);
         let tail = src.tail(win_len);
         if tail.is_empty() {
-            return GraphPts::Borrowed(Samples::default());
+            return false;
         }
         let pad = win_len - tail.len();
-        let mut out = Vec::with_capacity(slots);
+        out.reserve(slots);
         for i in 0..slots {
             let start = i * win_len / slots;
             let end = ((i + 1) * win_len / slots).max(start + 1).min(win_len);
@@ -635,7 +671,7 @@ impl Series {
             }
             out.push(best);
         }
-        GraphPts::Owned(out)
+        true
     }
 
     /// Maior valor entre as últimas `n` amostras.
@@ -774,6 +810,8 @@ pub struct State {
     /// Shared with the slow collection (`Arc`): a new list costs no copy.
     pub procs: Option<Arc<Metric<Vec<Proc>>>>,
     pub proc_table: TableState<ProcSort>,
+    /// Rows of the last drawn Processes table (reused while nothing they depend on changed).
+    pub(super) proc_rows_cache: procs_tab::RowCache,
     /// Árvore de processos (tecla `e`), sem filtro.
     pub proc_tree: bool,
     /// Docked bottom Process Detail drawer (`Enter` on Processes tab); focus stays pinned on this
@@ -791,6 +829,7 @@ pub struct State {
     pub sensors_view: SensorsView,
     /// Events tab (`5 Events`): session event log, category filter, and scroll state.
     pub events: EventLog,
+    pub(super) events_lines: super::events_tab::LinesCache,
     pub events_filter: EventFilter,
     pub events_scroll: SensorScroll,
     pub filter: String,
@@ -1279,9 +1318,12 @@ impl State {
             &self.filter,
             unified_video,
         );
-        let pids: Vec<u32> = rows.iter().map(|p| p.pid).collect();
         let page = self.gpu_table.cursor.page();
-        let (Some(i), _) = self.gpu_table.cursor.resolve(&pids, page) else {
+        let (Some(i), _) = self
+            .gpu_table
+            .cursor
+            .resolve(rows.len(), |i| rows[i].pid, page)
+        else {
             return None;
         };
         Some(rows[i].clone())
@@ -1515,9 +1557,8 @@ impl State {
             return None;
         };
         let rows = procs_tab::proc_rows(self, list);
-        let pids: Vec<u32> = rows.iter().map(|(p, _)| p.pid).collect();
-        let i = self.proc_table.cursor.peek(&pids)?;
-        Some(subtree_targets(list, rows[i].0))
+        let i = self.proc_table.cursor.peek(rows.len())?;
+        Some(subtree_targets(list, &list[rows[i].idx as usize]))
     }
 
     /// Processo da linha selecionada na aba Processos (na ordem e com o filtro da tela).
@@ -1526,11 +1567,10 @@ impl State {
             return None;
         };
         let rows = procs_tab::proc_rows(self, list);
-        let pids: Vec<u32> = rows.iter().map(|(p, _)| p.pid).collect();
         self.proc_table
             .cursor
-            .peek(&pids)
-            .map(|i| rows[i].0.clone())
+            .peek(rows.len())
+            .map(|i| list[rows[i].idx as usize].clone())
     }
 
     /// Zera os extremos da sessão (tecla `r`). O histórico do jogo também: só o `r` o zera
@@ -1599,29 +1639,17 @@ impl State {
             }
             self.gpu_video.resize_with(list.len(), Default::default);
             for (s, g) in self.gpu_video.iter_mut().zip(list) {
-                let other = g
-                    .other_engine
-                    .as_ref()
-                    .map(|(_, v)| *v)
-                    .map_err(Clone::clone);
-                let other2 = g
-                    .other_engine_2
-                    .as_ref()
-                    .map(|(_, v)| *v)
-                    .map_err(Clone::clone);
+                let ok = |m: &Metric<u32>| m.as_ref().ok().copied();
                 let all = [
-                    &g.encoder,
-                    &g.decoder,
-                    &g.mem_activity,
-                    &g.usage,
-                    &other,
-                    &other2,
+                    ok(&g.encoder),
+                    ok(&g.decoder),
+                    ok(&g.mem_activity),
+                    ok(&g.usage),
+                    g.other_engine.as_ref().ok().map(|(_, v)| *v),
+                    g.other_engine_2.as_ref().ok().map(|(_, v)| *v),
                 ];
                 for (s, m) in s.iter_mut().zip(all) {
-                    s.push_timed(
-                        m.as_ref().map_or(f64::NAN, |v| f64::from(*v) / 100.0),
-                        new_bucket,
-                    );
+                    s.push_timed(m.map_or(f64::NAN, |v| f64::from(v) / 100.0), new_bucket);
                 }
             }
         }
@@ -1682,29 +1710,22 @@ impl State {
         if let Ok(list) = &f.nics {
             self.send.retain(|a, _| list.iter().any(|n| &n.alias == a));
             self.recv.retain(|a, _| list.iter().any(|n| &n.alias == a));
+            // The alias key is cloned only the first time a NIC appears.
+            fn slot<'m, V: Default>(map: &'m mut HashMap<String, V>, alias: &str) -> &'m mut V {
+                if !map.contains_key(alias) {
+                    map.insert(alias.to_owned(), V::default());
+                }
+                map.get_mut(alias).expect("inserted above")
+            }
             for n in list {
                 let v = |m: &Metric<f64>| m.as_ref().copied().unwrap_or(f64::NAN);
-                self.send
-                    .entry(n.alias.clone())
-                    .or_default()
-                    .push_timed(v(&n.send), new_bucket);
-                self.recv
-                    .entry(n.alias.clone())
-                    .or_default()
-                    .push_timed(v(&n.recv), new_bucket);
+                slot(&mut self.send, &n.alias).push_timed(v(&n.send), new_bucket);
+                slot(&mut self.recv, &n.alias).push_timed(v(&n.recv), new_bucket);
                 if let Ok(s) = &n.send {
-                    self.session
-                        .send
-                        .entry(n.alias.clone())
-                        .or_default()
-                        .update(*s);
+                    slot(&mut self.session.send, &n.alias).update(*s);
                 }
                 if let Ok(r) = &n.recv {
-                    self.session
-                        .recv
-                        .entry(n.alias.clone())
-                        .or_default()
-                        .update(*r);
+                    slot(&mut self.session.recv, &n.alias).update(*r);
                 }
             }
         }
@@ -1774,7 +1795,8 @@ impl State {
     }
 
     /// Mínimo, máximo e histórico de longo prazo (5 s/ponto, até 1 h) de cada sensor, pelo mesmo
-    /// percurso da aba Sensores (`sensors_tab::walk`): só a identidade e o valor, sem montar texto.
+    /// percurso numérico da aba Sensores (`sensors_tab::walk_numeric`): só a identidade e o valor,
+    /// sem montar texto.
     /// `advance_ms > 0` (coleta rápida) avança o relógio dos baldes de temperatura; `0` (coleta
     /// lenta) apenas atualiza min/max e o balde corrente.
     fn update_sensors(&mut self, advance_ms: u64) {
@@ -1797,10 +1819,13 @@ impl State {
         }
 
         let mut saw_temp = false;
-        super::sensors_tab::walk(self, &mut |r| {
-            if let (Some(id), Some(v)) = (r.id, r.now) {
+        // Disk readings change only with the slow collection: a fast tick walks them only to
+        // seed a new temperature bucket.
+        let include_disks = advance_ms == 0 || new_bucket;
+        super::sensors_tab::walk_numeric(self, include_disks, &mut |id, now, is_temp| {
+            if let Some(v) = now {
                 map.entry(id).or_default().update(v);
-                if r.temp_limit.is_some() {
+                if is_temp {
                     saw_temp = true;
                     temps.entry(id).or_default().update_current(v);
                 }
@@ -1810,7 +1835,6 @@ impl State {
             buckets = 1;
             bucket_ms = 0;
         }
-        let _ = new_bucket;
         self.session.sensors = map;
         self.session.temps = temps;
         self.session.temp_bucket_ms = bucket_ms;
@@ -1888,6 +1912,18 @@ pub struct Hits {
     pub gpu_detail: Option<GpuDetailHit>,
     /// Áreas clicáveis do balão ativo (afinidade, prioridade ou opções).
     pub modal: Option<ModalHit>,
+}
+
+impl Hits {
+    /// Forgets the last frame's areas, keeping the tab list's allocation for the next frame.
+    pub fn clear(&mut self) {
+        let mut tabs = std::mem::take(&mut self.tabs);
+        tabs.clear();
+        *self = Self {
+            tabs,
+            ..Self::default()
+        };
+    }
 }
 
 /// Clickable regions inside the docked Process Detail bottom drawer.

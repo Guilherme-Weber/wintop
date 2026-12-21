@@ -9,10 +9,10 @@ use ratatui::widgets::Paragraph;
 
 use super::state::{MinMax, Series, Session, State};
 use super::{
-    TEMP_BAR_W, aligned_bar_text_w, bar_line, bar_sep, boxed, boxed_subject, brief, col_label,
-    col_w, draw_bar_row, draw_temp_bar, empty_box, faded, failed_span, label, line, metric,
-    metric_styled, minmax, missing, put, section_divider, sep, temp_color, text, usage_pct_style,
-    v_divider, with_failure, with_window_label, wrap,
+    BarValue, TEMP_BAR_W, bar_line, bar_sep, bar_value, bar_values, boxed, boxed_subject, brief,
+    col_label, col_w, draw_bar_row, draw_temp_bar, empty_box, faded, failed_span, label, line,
+    metric, metric_styled, minmax, missing, put, section_divider, sep, temp_color, text,
+    usage_pct_style, v_divider, with_failure, with_window_label, wrap,
 };
 use crate::fmt::{bytes, num};
 use crate::i18n::tr;
@@ -151,7 +151,8 @@ pub(super) struct PreparedGpu {
     phys_only: Vec<Line<'static>>,
     /// Baseline legend height computed without `game_pid` so `snap_top_height` never shifts the
     /// Overview split (`top_h` / `game` box) when a game starts, allocates VRAM, or exits.
-    snap_legends_h: u16,
+    /// `None` with a game: built on demand by `snap_legends`.
+    snap_legends_h: Option<u16>,
     has_slow_vram: bool,
 }
 
@@ -192,8 +193,20 @@ impl PreparedGpu {
         self.layout_with_legends(inner_h, legends_h)
     }
 
-    fn snap_layout(&self, inner_h: u16) -> GpuLayout {
-        self.layout_with_legends(inner_h, self.snap_legends_h)
+    /// Legend height for `snap_top_height`: without a game it is the one shown; with one, the
+    /// game-free legends are built here, only when the split is recomputed.
+    fn snap_legends(&self, st: &State) -> u16 {
+        if let Some(h) = self.snap_legends_h {
+            return h;
+        }
+        let slow = st
+            .fast
+            .as_ref()
+            .and_then(|f| f.gpus.as_ref().ok())
+            .and_then(|l| l.get(st.gpu_index(l.len())))
+            .and_then(|g| st.slow_of(g));
+        (vram_legend(slow.map(|s| &s.vram), None, self.inner_w).len()
+            + vram_legend(slow.map(|s| &s.shared), None, self.inner_w).len()) as u16
     }
 
     pub(super) fn has_slow_vram(&self) -> bool {
@@ -218,15 +231,13 @@ fn prepare_gpu_inner(st: &State, g: &Gpu, inner_w: u16) -> PreparedGpu {
     let phys_only = phys_and_session_lines(st, details.phys_spans.as_deref(), inner_w, false);
     let cells = engine_cells(g, engine);
     let unified_vram = g.power_is_apu && g.dedicated.is_ok() && g.shared.is_ok();
-    let slow = st.slow_of(g);
-    let has_slow_vram = slow.is_some();
+    let has_slow_vram = st.slow_of(g).is_some();
     let snap_legends_h = if unified_vram {
-        details.vram_legend.len() as u16
+        Some(details.vram_legend.len() as u16)
     } else if details.game_pid.is_some() {
-        (vram_legend(slow.map(|s| &s.vram), None, inner_w).len()
-            + vram_legend(slow.map(|s| &s.shared), None, inner_w).len()) as u16
+        None
     } else {
-        (details.vram_legend.len() + details.shared_legend.len()) as u16
+        Some((details.vram_legend.len() + details.shared_legend.len()) as u16)
     };
     PreparedGpu {
         inner_w,
@@ -246,6 +257,7 @@ fn prepare_gpu_inner(st: &State, g: &Gpu, inner_w: u16) -> PreparedGpu {
 /// área de gráficos da GPU divida exato pelo número de engines — eliminando qualquer linha em
 /// branco acima de `clk` ou `── vram ──` e mantendo todas as engines com a mesma altura.
 pub(super) fn snap_top_height(
+    st: &State,
     prepared: Option<&PreparedGpu>,
     top_h: u16,
     min_top: u16,
@@ -254,8 +266,10 @@ pub(super) fn snap_top_height(
     let Some(p) = prepared else {
         return top_h;
     };
+    let legends_h = p.snap_legends(st);
+    let snap_layout = |inner_h: u16| p.layout_with_legends(inner_h, legends_h);
     let n_cells = p.cells.len() as u16;
-    let avail_top = p.snap_layout(top_h.saturating_sub(2)).avail_top;
+    let avail_top = snap_layout(top_h.saturating_sub(2)).avail_top;
     if n_cells < 2 || avail_top < n_cells * 2 || avail_top.is_multiple_of(n_cells) {
         return top_h;
     }
@@ -267,7 +281,7 @@ pub(super) fn snap_top_height(
         if cand < min_top || cand > max_top {
             continue;
         }
-        let avail = p.snap_layout(cand.saturating_sub(2)).avail_top;
+        let avail = snap_layout(cand.saturating_sub(2)).avail_top;
         if n_cells >= 2 && avail >= n_cells * 2 && avail.is_multiple_of(n_cells) {
             return cand;
         }
@@ -485,14 +499,15 @@ pub(super) fn draw_gpu(
             y += 1;
         }
     } else {
-        let min_text_w = aligned_bar_text_w(&[&g.dedicated, &g.shared]);
+        let ([ded_v, shr_v], min_text_w) = bar_values([&g.dedicated, &g.shared]);
         match (slow.map(|s| &s.vram), y < b.height) {
             (Some(Ok(v)), true) => vram_bar(
                 frame,
                 Rect::new(b.x, b.y + y, b.width, 1),
                 "VRAM",
-                (v, details.game_pid),
+                (v, &details.vram_parts),
                 &g.dedicated,
+                ded_v,
                 min_text_w,
             ),
             _ => bar_line(
@@ -502,6 +517,7 @@ pub(super) fn draw_gpu(
                 "VRAM",
                 Some(vram_label_w()),
                 &g.dedicated,
+                ded_v,
                 min_text_w,
             ),
         }
@@ -520,8 +536,9 @@ pub(super) fn draw_gpu(
                 frame,
                 Rect::new(b.x, b.y + y, b.width, 1),
                 "shared",
-                (sv, details.game_pid),
+                (sv, &details.shared_parts),
                 &g.shared,
+                shr_v,
                 min_text_w,
             ),
             _ => bar_line(
@@ -531,6 +548,7 @@ pub(super) fn draw_gpu(
                 "shared",
                 Some(vram_label_w()),
                 &g.shared,
+                shr_v,
                 min_text_w,
             ),
         }
@@ -794,16 +812,27 @@ pub(super) fn draw_unified_vram_bar(
     let (su, st_tot) = shared;
     let total = dt.saturating_add(st_tot);
     let combined: Metric<(u64, u64)> = Ok((du.saturating_add(su), total));
-    draw_bar_row(frame, area, 0, name, label_w, &combined, 0, |frame, bar| {
-        let parts = [(du, th().vram_app), (su, th().vram_browser)];
-        frame.render_widget(
-            Segmented {
-                parts: &parts,
-                total,
-            },
-            bar,
-        );
-    });
+    let value = bar_value(&combined);
+    draw_bar_row(
+        frame,
+        area,
+        0,
+        name,
+        label_w,
+        &combined,
+        value,
+        0,
+        |frame, bar| {
+            let parts = [(du, th().vram_app), (su, th().vram_browser)];
+            frame.render_widget(
+                Segmented {
+                    parts: &parts,
+                    total,
+                },
+                bar,
+            );
+        },
+    );
 }
 
 /// Legenda da barra unificada de VRAM em APUs integradas (`■ fixed ... ■ from RAM ...`).
@@ -830,6 +859,10 @@ pub(super) fn unified_vram_legend(
 /// (abaixo), já quebradas na largura (nada é cortado).
 struct GpuDetails {
     game_pid: Option<u32>,
+    /// VRAM and shared split by category (empty without the slow reading), computed once for the
+    /// legends and the bars.
+    vram_parts: Vec<(VramKind, u64)>,
+    shared_parts: Vec<(VramKind, u64)>,
     card: Vec<Line<'static>>,
     vram_legend: Vec<Line<'static>>,
     shared_legend: Vec<Line<'static>>,
@@ -847,6 +880,12 @@ fn gpu_details(st: &State, g: &Gpu, width: u16) -> GpuDetails {
         .as_ref()
         .and_then(|f| f.game.as_ref().ok())
         .map(|g| g.pid);
+    let parts_of = |m: Option<&Metric<VramBreakdown>>| match m {
+        Some(Ok(b)) => vram_parts(b, game_pid),
+        _ => Vec::new(),
+    };
+    let vram_parts = parts_of(slow.map(|s| &s.vram));
+    let shared_parts = parts_of(slow.map(|s| &s.shared));
     let (vram_leg, shared_leg) = if g.power_is_apu
         && let (Ok(ded), Ok(shr)) = (&g.dedicated, &g.shared)
     {
@@ -856,8 +895,8 @@ fn gpu_details(st: &State, g: &Gpu, width: u16) -> GpuDetails {
         )
     } else {
         (
-            vram_legend(slow.map(|s| &s.vram), game_pid, width),
-            vram_legend(slow.map(|s| &s.shared), game_pid, width),
+            vram_legend_of(slow.map(|s| &s.vram), &vram_parts, width),
+            vram_legend_of(slow.map(|s| &s.shared), &shared_parts, width),
         )
     };
     // GPU sem NVML: os campos só dele numa linha, com o motivo (não repetido em cada um).
@@ -880,6 +919,8 @@ fn gpu_details(st: &State, g: &Gpu, width: u16) -> GpuDetails {
         .collect();
     GpuDetails {
         game_pid,
+        vram_parts,
+        shared_parts,
         card,
         vram_legend: vram_leg,
         shared_legend: shared_leg,
@@ -1060,12 +1101,25 @@ pub(in crate::ui) fn vram_legend(
     game_pid: Option<u32>,
     width: u16,
 ) -> Vec<Line<'static>> {
+    let parts = match vram {
+        Some(Ok(v)) => vram_parts(v, game_pid),
+        _ => Vec::new(),
+    };
+    vram_legend_of(vram, &parts, width)
+}
+
+/// `vram_legend` from the parts already computed for the bar (`vram_parts`).
+fn vram_legend_of(
+    vram: Option<&Metric<crate::model::VramBreakdown>>,
+    parts: &[(VramKind, u64)],
+    width: u16,
+) -> Vec<Line<'static>> {
     match vram {
-        Some(Ok(v)) => {
-            let spans: Vec<Span<'static>> = vram_parts(v, game_pid)
-                .into_iter()
+        Some(Ok(_)) => {
+            let spans: Vec<Span<'static>> = parts
+                .iter()
                 .filter(|(_, v)| *v > 0)
-                .flat_map(|(k, v)| {
+                .flat_map(|&(k, v)| {
                     [
                         Span::styled("  ■ ", Style::new().fg(vram_color(k))),
                         label(&format!("{} ", k.label())),
@@ -1108,7 +1162,7 @@ fn vram_color(k: VramKind) -> Color {
 }
 
 /// Partes da barra: o jogo do RTSS sai do "app" e vira a própria categoria.
-fn vram_parts(b: &VramBreakdown, game_pid: Option<u32>) -> Vec<(VramKind, u64)> {
+pub(super) fn vram_parts(b: &VramBreakdown, game_pid: Option<u32>) -> Vec<(VramKind, u64)> {
     let game: u64 = b
         .processes
         .iter()
@@ -1130,16 +1184,17 @@ fn vram_parts(b: &VramBreakdown, game_pid: Option<u32>) -> Vec<(VramKind, u64)> 
     parts
 }
 
-/// Barra de memória da GPU (`VRAM` ou `shared`) cortada por categoria, na linha `row`.
+/// Barra de memória da GPU (`VRAM` ou `shared`) cortada por categoria (`vram_parts`), na linha
+/// `row`.
 pub(super) fn vram_bar(
     frame: &mut Frame<'_>,
     row: Rect,
     title: &str,
-    (b, game_pid): (&VramBreakdown, Option<u32>),
+    (b, parts): (&VramBreakdown, &[(VramKind, u64)]),
     metric_val: &Metric<(u64, u64)>,
+    value: BarValue,
     min_text_w: u16,
 ) {
-    let parts = vram_parts(b, game_pid);
     draw_bar_row(
         frame,
         row,
@@ -1147,6 +1202,7 @@ pub(super) fn vram_bar(
         title,
         Some(vram_label_w()),
         metric_val,
+        value,
         min_text_w,
         |frame, bar| {
             let colored: Vec<(u64, Color)> = parts

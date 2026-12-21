@@ -20,7 +20,7 @@ use super::widgets::{Meter, VerticalBar};
 use crate::fmt::{bytes, num};
 use crate::i18n::tr;
 use crate::model::{Cpu, CpuSensors, Disk, Gpu, Memory, Metric, Missing, Nic, OwnUsage};
-use crate::win::printable;
+use crate::win::{printable, printable_cow, sanitize_string};
 
 mod controller;
 mod cpu;
@@ -61,8 +61,8 @@ pub use proc_detail::{DetailCmd, DetailConns, DetailPath, ProcDetailUi};
 pub use procs_tab::ProcSort;
 use state::MinMax;
 pub use state::{
-    AffinityUi, ApplyScope, Hits, ListHit, Modal, ModalHit, Prefs, PriorityUi, RuntimeJob,
-    RuntimeStatus, SensorsView, State, Tab, UpdateUi, Zoom,
+    AffinityUi, ApplyScope, ListHit, Modal, ModalHit, Prefs, PriorityUi, RuntimeJob, RuntimeStatus,
+    SensorsView, State, Tab, UpdateUi, Zoom,
 };
 #[cfg(test)]
 pub use state::{SensorScroll, TOAST_FOR, Toast};
@@ -80,10 +80,13 @@ fn metric<T>(m: &Metric<T>, f: impl FnOnce(&T) -> String) -> Span<'static> {
 /// traduzíveis aplicam `tr` explicitamente antes de devolver a string.
 fn metric_styled<T>(m: &Metric<T>, color: Color, f: impl FnOnce(&T) -> String) -> Span<'static> {
     match m {
-        Ok(v) => Span::styled(printable(&f(v)), Style::new().fg(color)),
-        Err(Missing::Neutral(s)) => Span::styled(printable(&tr(s)), Style::new().fg(th().neutral)),
+        Ok(v) => Span::styled(sanitize_string(f(v)), Style::new().fg(color)),
+        Err(Missing::Neutral(s)) => Span::styled(
+            printable_cow(&tr(s)).into_owned(),
+            Style::new().fg(th().neutral),
+        ),
         Err(Missing::Fail(s)) => Span::styled(
-            format!("! {}", printable(&tr(s))),
+            format!("! {}", printable_cow(&tr(s))),
             Style::new().fg(th().fail),
         ),
     }
@@ -297,8 +300,14 @@ fn label(s: &str) -> Span<'static> {
     Span::styled(tr(s).into_owned(), Style::new().fg(th().label))
 }
 
-/// Rótulo já traduzido (montado a partir de partes que passaram pelo `tr`).
-fn label_raw(s: String) -> Span<'static> {
+/// `label` for a static text: borrowed in en-US and on an exact `PT_BR` hit (no allocation).
+fn label_static(s: &'static str) -> Span<'static> {
+    Span::styled(crate::i18n::tr_static(s), Style::new().fg(th().label))
+}
+
+/// Rótulo já traduzido (montado a partir de partes que passaram pelo `tr`) ou só numérico: não
+/// passa pelo `tr`.
+fn label_raw(s: impl Into<std::borrow::Cow<'static, str>>) -> Span<'static> {
     Span::styled(s, Style::new().fg(th().label))
 }
 
@@ -464,7 +473,7 @@ pub fn min_size(tab: Tab) -> (u16, u16) {
 
 pub fn draw(frame: &mut Frame<'_>, st: &mut State) {
     COLOR_USAGE_PCT.with(|c| c.set(st.color_usage_pct));
-    st.hits = Hits::default();
+    st.hits.clear();
     let a = frame.area();
     let (min_w, min_h) = min_size(st.tab);
     if a.width < min_w || a.height < min_h {
@@ -489,7 +498,7 @@ pub fn draw(frame: &mut Frame<'_>, st: &mut State) {
     let mut notice: Vec<Line<'static>> = st.notice.as_ref().map_or_else(Vec::new, |n| {
         wrap(
             vec![Span::styled(
-                format!("! {}", printable(&tr(n))),
+                format!("! {}", printable_cow(&tr(n))),
                 Style::new().fg(th().fail),
             )],
             frame.area().width,
@@ -506,7 +515,7 @@ pub fn draw(frame: &mut Frame<'_>, st: &mut State) {
         };
         notice.extend(wrap(
             vec![Span::styled(
-                format!("{mark}{}", printable(&tr(&toast.text))),
+                format!("{mark}{}", printable_cow(&tr(&toast.text))),
                 Style::new().fg(color),
             )],
             frame.area().width,
@@ -812,7 +821,7 @@ pub(super) fn cpu_pane(frame: &mut Frame<'_>, area: Rect, st: &State) -> Rect {
 pub(super) fn gpu_pane(frame: &mut Frame<'_>, area: Rect, st: &State) -> (Rect, bool) {
     let prep = prepare_gpu(st, area.width);
     let (pane, rest) = pane_split(area, area.height * 2 / 5, |h, max| {
-        snap_top_height(prep.as_ref(), h, OVERVIEW_TOP_MIN, max)
+        snap_top_height(st, prep.as_ref(), h, OVERVIEW_TOP_MIN, max)
     });
     if let Some(p) = pane {
         draw_gpu(frame, p, st, None, prep);
@@ -898,7 +907,13 @@ fn draw_overview(frame: &mut Frame<'_>, body: Rect, st: &mut State) {
     let (top_h, latch_top) = match st.overview_top_h {
         Some((k, h)) if k == top_key && h >= TOP_MIN.min(max_top) && h <= max_top => (h, None),
         _ => {
-            let h = snap_top_height(gpu_prep.as_ref(), want_top, TOP_MIN.min(max_top), max_top);
+            let h = snap_top_height(
+                st,
+                gpu_prep.as_ref(),
+                want_top,
+                TOP_MIN.min(max_top),
+                max_top,
+            );
             (h, gpu_prep.is_some().then_some((top_key, h)))
         }
     };
@@ -936,7 +951,8 @@ fn draw_tabs(frame: &mut Frame<'_>, area: Rect, st: &mut State) {
                 Style::new().fg(th().title).add_modifier(Modifier::BOLD),
             )
         } else {
-            label(&format!(" {pad}{n} {name}{pad} "))
+            // `name` is already translated.
+            label_raw(format!(" {pad}{n} {name}{pad} "))
         }
     };
     let spans = vec![
@@ -994,7 +1010,7 @@ fn draw_tabs(frame: &mut Frame<'_>, area: Rect, st: &mut State) {
     // Intervalo com as teclas que o mudam ao lado (como o btop).
     right.extend([
         key("- "),
-        label(&format!("{} ms", st.interval_ms)),
+        label_raw(format!("{} ms", st.interval_ms)),
         key(" +"),
     ]);
     // Reserve space for `[F2 Options]` at the right edge of the tab bar so it stays visible and
@@ -1051,7 +1067,7 @@ fn draw_tabs(frame: &mut Frame<'_>, area: Rect, st: &mut State) {
     if let Some(s) = up {
         let extra = [
             bar_sep(),
-            label(&format!(
+            label_raw(format!(
                 "up {}d {:02}:{:02}:{:02}",
                 s / 86400,
                 s / 3600 % 24,
@@ -1092,49 +1108,33 @@ fn draw_tabs(frame: &mut Frame<'_>, area: Rect, st: &mut State) {
 }
 
 fn draw_footer(frame: &mut Frame<'_>, area: Rect, st: &State) {
-    let key = |k: &str| {
+    let key = |k: &'static str| {
         Span::styled(
-            tr(k).into_owned(),
+            crate::i18n::tr_static(k),
             Style::new().fg(th().title).add_modifier(Modifier::BOLD),
         )
     };
     // Atalhos em grupos inteiros (tecla + rótulo): um grupo que não cabe sai inteiro.
     // Digitando o filtro, as teclas viram texto: só os atalhos do filtro (e Ctrl+C).
     let filtering = st.is_filtering();
-    let mut groups: Vec<[Span<'static>; 2]> = if filtering {
-        Vec::new()
-    } else {
-        vec![[key(" 1-5"), label(" tabs  ")]]
-    };
-    let fps_lbl = if st.hide_game() {
-        " show fps  "
-    } else {
-        " hide fps  "
-    };
-    let overview: Vec<(&str, &str)> =
-        vec![("r", " reset min/max  "), ("z", " zoom  "), ("f", fps_lbl)];
-    let sensors_zoom = match st.sensors_view {
-        SensorsView::Split => " graphs  ",
-        SensorsView::GraphsOnly => " table  ",
-        SensorsView::TableOnly => " split  ",
-    };
-    let mut sensors: Vec<(&str, &str)> = Vec::new();
-    if st.sensors.overflow || st.sensors.offset > 0 {
-        sensors.push(("↑↓", " scroll  "));
+    let mut groups: Vec<[Span<'static>; 2]> = Vec::with_capacity(16);
+    if !filtering {
+        groups.push([key(" 1-5"), label_static(" tabs  ")]);
     }
-    sensors.push(("z", sensors_zoom));
-    sensors.push(("r", " reset min/max  "));
-    let mut events_bar: Vec<(&str, &str)> = Vec::new();
-    if st.events_scroll.overflow || st.events_scroll.offset > 0 {
-        events_bar.push(("↑↓", " scroll  "));
-    }
-    events_bar.push(("←→", " category  "));
-    if !st.events.is_empty() {
-        events_bar.push(("y", " copy  "));
-        events_bar.push(("c", " clear  "));
-    }
-    let pairs: &[(&str, &str)] = match st.tab {
-        Tab::Overview => &overview,
+    // Only the active tab's shortcuts are built (stack arrays, sliced to what applies).
+    let overview: [(&'static str, &'static str); 3];
+    let sensors: [(&'static str, &'static str); 3];
+    let events_bar: [(&'static str, &'static str); 4];
+    let pairs: &[(&'static str, &'static str)] = match st.tab {
+        Tab::Overview => {
+            let fps_lbl = if st.hide_game() {
+                " show fps  "
+            } else {
+                " hide fps  "
+            };
+            overview = [("r", " reset min/max  "), ("z", " zoom  "), ("f", fps_lbl)];
+            &overview
+        }
         Tab::Processes | Tab::Gpu if filtering => &[
             (" type", " to filter  "),
             ("enter", " keep  "),
@@ -1195,34 +1195,57 @@ fn draw_footer(frame: &mut Frame<'_>, area: Rect, st: &State) {
             ("/", " filter  "),
             ("enter", " detail  "),
         ],
-        Tab::Sensors => &sensors,
-        Tab::Events => &events_bar,
+        Tab::Sensors => {
+            let sensors_zoom = match st.sensors_view {
+                SensorsView::Split => " graphs  ",
+                SensorsView::GraphsOnly => " table  ",
+                SensorsView::TableOnly => " split  ",
+            };
+            sensors = [
+                ("↑↓", " scroll  "),
+                ("z", sensors_zoom),
+                ("r", " reset min/max  "),
+            ];
+            let scroll = st.sensors.overflow || st.sensors.offset > 0;
+            &sensors[usize::from(!scroll)..]
+        }
+        Tab::Events => {
+            events_bar = [
+                ("↑↓", " scroll  "),
+                ("←→", " category  "),
+                ("y", " copy  "),
+                ("c", " clear  "),
+            ];
+            let scroll = st.events_scroll.overflow || st.events_scroll.offset > 0;
+            let end = if st.events.is_empty() { 2 } else { 4 };
+            &events_bar[usize::from(!scroll)..end]
+        }
     };
-    for (k, l) in pairs {
-        groups.push([key(k), label(l)]);
+    for &(k, l) in pairs {
+        groups.push([key(k), label_static(l)]);
     }
     if !filtering && matches!(st.tab, Tab::Overview | Tab::Gpu) && st.gpu_count() > 1 {
-        groups.push([key("g"), label(" next gpu  ")]);
+        groups.push([key("g"), label_static(" next gpu  ")]);
     }
     if !filtering {
         groups.push([
             key("p"),
-            label(if st.paused { " resume  " } else { " pause  " }),
+            label_static(if st.paused { " resume  " } else { " pause  " }),
         ]);
-        groups.push([key("?"), label(" help  ")]);
-        groups.push([key("q"), label(" quit")]);
+        groups.push([key("?"), label_static(" help  ")]);
+        groups.push([key("q"), label_static(" quit")]);
     }
     // O estado completo à direita, ou o curto quando as teclas não cabem com ele (uma falha
     // aparece sempre inteira).
     let failing = failing_sources(st);
     let status = |narrow: bool| -> Vec<Span<'static>> {
         let mut right = Vec::new();
-        let app_label = format!("wintop v{} ", env!("CARGO_PKG_VERSION"));
+        let app_label = concat!("wintop v", env!("CARGO_PKG_VERSION"), " ");
         if let Some(f) = &st.fast {
             match &f.own {
                 Ok(o) => {
                     right.extend([
-                        label(&app_label),
+                        label_static(app_label),
                         metric(&o.cpu, |v| format!("{}%", num(*v, 2))),
                         Span::raw(" "),
                         metric(&o.private_ws, |v| bytes(*v)),
@@ -1237,7 +1260,7 @@ fn draw_footer(frame: &mut Frame<'_>, area: Rect, st: &State) {
                         ]);
                     }
                 }
-                Err(e) => right.extend([label(&app_label), missing(e)]),
+                Err(e) => right.extend([label_static(app_label), missing(e)]),
             }
             if !narrow {
                 let hist_s = state::HISTORY as u64 * st.interval_ms / 1000;
@@ -1457,6 +1480,16 @@ fn empty_box_block<T>(
     }
 }
 
+const SPACES: &str = "                                                                ";
+
+/// `n` spaces, borrowed from a static slice when short (the usual padding).
+fn spaces(n: usize) -> Span<'static> {
+    match SPACES.get(..n) {
+        Some(s) => Span::raw(s),
+        None => Span::raw(" ".repeat(n)),
+    }
+}
+
 /// Quebra `spans` em linhas de até `width` colunas mantendo grupos iniciados por espaço juntos
 /// (e quebrando por palavra quando um grupo inteiro não cabe). O separador inicial ("│"/espaço)
 /// some e a continuação começa com `indent` espaços. `first` é o recuo da primeira linha.
@@ -1466,6 +1499,36 @@ pub(super) fn wrap(
     first: u16,
     indent: u16,
 ) -> Vec<Line<'static>> {
+    let lead_trim = |s: &str| -> usize {
+        s.len() - s.trim_start().trim_start_matches('│').trim_start().len()
+    };
+    // Fast path: everything fits on the first line. Same result as the loop below: the spans
+    // before the first one with text are dropped, that one loses its leading separator, and the
+    // rest stay as they are.
+    let Some(lead) = spans
+        .iter()
+        .position(|sp| lead_trim(&sp.content) < sp.content.len())
+    else {
+        return Vec::new();
+    };
+    let lead_cut = lead_trim(&spans[lead].content);
+    let total = usize::from(first)
+        + Span::raw(&spans[lead].content[lead_cut..]).width()
+        + spans[lead + 1..].iter().map(Span::width).sum::<usize>();
+    if total <= usize::from(width) {
+        let mut cur = Vec::with_capacity(spans.len() - lead + 1);
+        cur.push(spaces(usize::from(first)));
+        let mut rest = spans.into_iter().skip(lead);
+        if let Some(sp) = rest.next() {
+            cur.push(if lead_cut == 0 {
+                sp
+            } else {
+                Span::styled(sp.content[lead_cut..].to_string(), sp.style)
+            });
+        }
+        cur.extend(rest);
+        return vec![Line::from(cur)];
+    }
     let starts_group = |sp: &Span<'_>| sp.content.starts_with(char::is_whitespace);
     let mut groups: std::collections::VecDeque<Vec<Span<'static>>> = Default::default();
     for sp in spans {
@@ -1524,7 +1587,7 @@ pub(super) fn wrap(
         (out.len() > 1).then_some(out)
     };
     let width = usize::from(width);
-    let pad = |n: u16| Span::raw(" ".repeat(usize::from(n)));
+    let pad = |n: u16| spaces(usize::from(n));
     let mut lines = Vec::new();
     let mut cur = vec![pad(first)];
     let mut used = usize::from(first);
@@ -1603,15 +1666,21 @@ fn bar_value(m: &Metric<(u64, u64)>) -> (Line<'static>, u16) {
     }
 }
 
-/// Largura comum do texto à direita de um grupo de barras (ex.: RAM + commit + pagefile) para que
-/// todas terminem exatamente na mesma coluna vertical, sem oscilar quando valores mudam de dígito.
-fn aligned_bar_text_w(metrics: &[&Metric<(u64, u64)>]) -> u16 {
-    metrics
+/// The text right of a bar and its width (`bar_value`), computed once per bar and frame.
+type BarValue = (Line<'static>, u16);
+
+/// The value texts of a group of bars (ex.: RAM + commit + pagefile) and their common width, so
+/// that all of them end at the same column without moving when a value changes digit count.
+fn bar_values<const N: usize>(metrics: [&Metric<(u64, u64)>; N]) -> ([BarValue; N], u16) {
+    let values = metrics.map(bar_value);
+    let w = values
         .iter()
-        .filter(|&&m| m.is_ok())
-        .map(|m| bar_value(m).1)
+        .zip(metrics)
+        .filter(|(_, m)| m.is_ok())
+        .map(|(v, _)| v.1)
         .max()
-        .unwrap_or(0)
+        .unwrap_or(0);
+    (values, w)
 }
 
 /// Largura do texto ao lado de uma barra: o valor inteiro antes da barra; quando o valor não
@@ -1637,6 +1706,7 @@ pub(super) fn draw_bar_row(
     name: &str,
     label_w: Option<u16>,
     m: &Metric<(u64, u64)>,
+    (val_line, raw_w): BarValue,
     min_text_w: u16,
     draw_bar: impl FnOnce(&mut Frame<'_>, Rect),
 ) {
@@ -1644,7 +1714,6 @@ pub(super) fn draw_bar_row(
         return;
     }
     let y = area.y + row_y;
-    let (val_line, raw_w) = bar_value(m);
     let label_span = label(name);
     let lw = label_w
         .unwrap_or_else(|| label_span.width() as u16 + 1)
@@ -1669,6 +1738,10 @@ pub(super) fn draw_bar_row(
 
 /// Linha "rótulo ⣿⣿ usado/total" dentro de `area`, na linha `row`, com largura mínima de texto
 /// opcional (`min_text_w`) para alinhar várias barras do mesmo bloco.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "bar row: area, position, title, metric, its value text and the common width"
+)]
 fn bar_line(
     frame: &mut Frame<'_>,
     area: Rect,
@@ -1676,6 +1749,7 @@ fn bar_line(
     name: &str,
     label_w: Option<u16>,
     m: &Metric<(u64, u64)>,
+    value: BarValue,
     min_text_w: u16,
 ) {
     draw_bar_row(
@@ -1685,6 +1759,7 @@ fn bar_line(
         name,
         label_w,
         m,
+        value,
         min_text_w,
         |frame, bar| {
             if let Ok((u, t)) = m {

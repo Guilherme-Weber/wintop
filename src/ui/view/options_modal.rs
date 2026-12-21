@@ -586,7 +586,7 @@ pub(super) fn draw_options(
     let items_area = if two_pane {
         let side_w = OptionsSection::ALL
             .iter()
-            .map(|s| Span::raw(tr(s.label()).into_owned()).width() as u16 + 4)
+            .map(|s| Span::raw(tr(s.label()).as_ref()).width() as u16 + 4)
             .max()
             .unwrap_or(20)
             .clamp(20, (body_area.width / 3).clamp(20, 30));
@@ -597,16 +597,13 @@ pub(super) fn draw_options(
         ])
         .areas(body_area);
 
-        // Thin vertical separator between sections and items.
+        // Thin vertical separator between sections and items, straight into the buffer.
+        let border = th().border;
+        let buf = frame.buffer_mut();
         for y in sep_area.y..sep_area.bottom() {
-            line(
-                frame,
-                vec![Span::styled("│", Style::new().fg(th().border))],
-                sep_area.x,
-                y,
-                1,
-                sep_area,
-            );
+            if let Some(cell) = buf.cell_mut((sep_area.x, y)) {
+                cell.set_symbol("│").set_fg(border);
+            }
         }
 
         // Left pane: section list.
@@ -696,7 +693,7 @@ pub(super) fn draw_options(
     // Right pane (or full width when narrow): items in the active section.
     let label_col = items
         .iter()
-        .map(|it| Span::raw(tr(it.label()).into_owned()).width())
+        .map(|it| Span::raw(tr(it.label()).as_ref()).width())
         .max()
         .unwrap_or(14)
         .max(16)

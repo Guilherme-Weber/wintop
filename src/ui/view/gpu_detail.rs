@@ -29,7 +29,7 @@ use crate::i18n::tr;
 use crate::model::{GpuProc, Proc};
 use crate::ui::theme::th;
 use crate::ui::widgets::{Graph, GraphColor, Meter};
-use crate::win::printable;
+use crate::win::{printable, printable_cow};
 
 /// Maximum samples kept in the per-process GPU % / VRAM mini-graphs while the drawer is open.
 const MINI_HISTORY: usize = 120;
@@ -223,7 +223,7 @@ pub(super) fn draw_gpu_detail_drawer(
 
     let lbl_w = ["Path", "VRAM", "Engines", "Process", "Runtimes"]
         .iter()
-        .map(|k| Span::raw(tr(k).into_owned()).width())
+        .map(|k| Span::raw(tr(k).as_ref()).width())
         .max()
         .unwrap_or(8)
         + 1;
@@ -368,8 +368,9 @@ pub(super) fn draw_gpu_detail_drawer(
                 for (i, (k, v)) in sorted.into_iter().enumerate() {
                     let sep = if i == 0 { "" } else { " · " };
                     let (pct_txt, pct_style) = pct_cell(v);
+                    let name = printable_cow(k);
                     let chunk_w =
-                        sep.len() + Span::raw(printable(k)).width() + 1 + pct_txt.len() + 1;
+                        sep.len() + Span::raw(name.as_ref()).width() + 1 + pct_txt.len() + 1;
                     if used > 0 && used + chunk_w > val_max {
                         spans.push(Span::styled("…", Style::new().fg(th().label)));
                         break;
@@ -378,7 +379,7 @@ pub(super) fn draw_gpu_detail_drawer(
                         spans.push(Span::styled(sep, Style::new().fg(th().label)));
                     }
                     spans.push(Span::styled(
-                        format!("{} ", printable(k)),
+                        format!("{name} "),
                         Style::new().fg(if v >= 0.05 { th().text } else { th().label }),
                     ));
                     spans.push(Span::styled(format!("{pct_txt}%"), pct_style));
@@ -537,12 +538,8 @@ pub(super) fn draw_gpu_detail_drawer(
                 col,
             );
             let g_rect = Rect::new(col.x + lw, col.y, col.width - lw, col.height);
-            let cap = max_v.max(1.0);
-            let norm: Vec<f32> = data
-                .iter()
-                .map(|&v| (v / cap).clamp(0.0, 1.0) as f32)
-                .collect();
-            frame.render_widget(Graph::new(&norm, color), g_rect);
+            let (norm, n) = super::proc_detail::mini_samples(data, max_v);
+            frame.render_widget(Graph::new(&norm[..n], color), g_rect);
         };
 
         draw_mini(frame, gpu_col, "GPU %", gpu_slice, 100.0, GraphColor::Value);

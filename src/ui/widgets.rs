@@ -331,13 +331,18 @@ impl Widget for Graph<'_> {
             let t3 = super::theme::th();
             (rgb_f64(t3.low), rgb_f64(t3.mid), rgb_f64(t3.high))
         });
+        let height_grad = matches!(self.color, GraphColor::Height) && h > 1;
         let mut row_colors = [Color::Reset; 64];
-        if matches!(self.color, GraphColor::Height)
-            && h > 1
-            && let Some((low, mid, high)) = grad_stops
-        {
+        // The kernel shade of each row, only when there is an `under` series.
+        let mut row_colors_dark = [Color::Reset; 64];
+        if height_grad && let Some((low, mid, high)) = grad_stops {
             for (row, slot) in row_colors.iter_mut().enumerate().take(h) {
                 *slot = gradient_rgb(row as f64 / (h - 1) as f64, low, mid, high);
+            }
+            if under.is_some() {
+                for (d, c) in row_colors_dark.iter_mut().zip(&row_colors).take(h) {
+                    *d = darker(*c);
+                }
             }
         }
         for col in 0..w {
@@ -383,6 +388,7 @@ impl Widget for Graph<'_> {
             };
             // Kernel da coluna: o menor dos dois (a célula só escurece se estiver toda por baixo).
             let k = under_dots(col * 2).min(under_dots(col * 2 + 1));
+            let col_dark = if k > 0 { darker(col_color) } else { col_color };
             for row in 0..h {
                 // Linha 0 = a da base (a de baixo; a de cima se invertido).
                 let base = row * lv;
@@ -404,23 +410,22 @@ impl Widget for Graph<'_> {
                         None => continue,
                     },
                 };
-                let color = if matches!(self.color, GraphColor::Height) && h > 1 {
-                    if row < row_colors.len() {
-                        row_colors[row]
-                    } else if let Some((low, mid, high)) = grad_stops {
-                        gradient_rgb(row as f64 / (h - 1) as f64, low, mid, high)
-                    } else {
-                        col_color
-                    }
-                } else {
-                    col_color
-                };
                 // Pelo menos metade da célula na parte de kernel: o mesmo tom, mais escuro (com a
                 // célula inteira, kernel baixo nunca apareceria na grade por núcleo).
-                let color = if k >= base + lv / 2 {
-                    darker(color)
+                let dark = k >= base + lv / 2;
+                let color = if !height_grad {
+                    if dark { col_dark } else { col_color }
+                } else if row < row_colors.len() {
+                    if dark {
+                        row_colors_dark[row]
+                    } else {
+                        row_colors[row]
+                    }
                 } else {
-                    color
+                    let c = grad_stops.map_or(col_color, |(low, mid, high)| {
+                        gradient_rgb(row as f64 / (h - 1) as f64, low, mid, high)
+                    });
+                    if dark { darker(c) } else { c }
                 };
                 let color = match self.baseline {
                     Some(b) if base_only => b,
