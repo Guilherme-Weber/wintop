@@ -353,40 +353,102 @@ fn find_private_ws(b: &[u8], target_pid: u32) -> Result<Option<u64>, String> {
     }
 }
 
-/// Executes `NtQuerySystemInformation(class)` reusing `buf`, returning the populated slice.
-fn query_raw_buf_class(
-    buf: &mut Vec<u64>,
-    class: SYSTEM_INFORMATION_CLASS,
-) -> Result<&[u8], windows::core::HRESULT> {
-    if buf.is_empty() {
-        *buf = vec![0; (512 << 10) / 8];
+/// Consecutive reads that use under half of a buffer above 1 MiB before it shrinks.
+const SHRINK_AFTER: u8 = 5;
+
+/// Reused `NtQuerySystemInformation` buffer (8-aligned: the entries have 8-byte fields) that
+/// gives memory back once the process list stays much smaller than it.
+#[derive(Default)]
+pub(super) struct ProcBuf {
+    buf: Vec<u64>,
+    /// Consecutive reads that used under half of the buffer (and it is above 1 MiB).
+    small_streak: u8,
+    /// Bytes returned by the last read.
+    last_len: usize,
+}
+
+impl ProcBuf {
+    /// Frees the buffer.
+    pub(super) fn clear(&mut self) {
+        *self = Self::default();
     }
-    loop {
-        let bytes = buf.len() * 8;
-        let mut need = 0u32;
-        // SAFETY: owned buffer of `bytes` bytes; local `need`.
-        let st = unsafe {
-            NtQuerySystemInformation(class, buf.as_mut_ptr().cast(), bytes as u32, &raw mut need)
+
+    fn capacity_bytes(&self) -> usize {
+        self.buf.capacity() * 8
+    }
+
+    /// Replaces the storage with `bytes` zeroed bytes, dropping the old storage first (growth
+    /// never holds both at once).
+    fn realloc(&mut self, bytes: usize) {
+        self.buf = Vec::new();
+        self.buf = vec![0; bytes.div_ceil(8)];
+    }
+
+    /// Counts a read of `len` bytes for the shrink hysteresis.
+    fn note_read(&mut self, len: usize) {
+        self.last_len = len;
+        self.small_streak = if self.capacity_bytes() > (len * 2).max(1 << 20) {
+            self.small_streak.saturating_add(1)
+        } else {
+            0
         };
-        if st == STATUS_INFO_LENGTH_MISMATCH {
-            let want = (need as usize).max(bytes) + (64 << 10);
-            if want > MAX_BUF {
+    }
+
+    /// After `SHRINK_AFTER` small reads, sizes the buffer to the last read plus 128 KiB.
+    fn shrink_if_idle(&mut self) {
+        if self.small_streak >= SHRINK_AFTER {
+            self.small_streak = 0;
+            self.realloc(self.last_len + (128 << 10));
+        }
+    }
+
+    /// Executes `NtQuerySystemInformation(class)`, returning the populated slice.
+    fn query(&mut self, class: SYSTEM_INFORMATION_CLASS) -> Result<&[u8], windows::core::HRESULT> {
+        self.shrink_if_idle();
+        if self.buf.is_empty() {
+            self.realloc(512 << 10);
+        }
+        loop {
+            let bytes = self.buf.len() * 8;
+            let mut need = 0u32;
+            // SAFETY: owned buffer of `bytes` bytes; local `need`.
+            let st = unsafe {
+                NtQuerySystemInformation(
+                    class,
+                    self.buf.as_mut_ptr().cast(),
+                    bytes as u32,
+                    &raw mut need,
+                )
+            };
+            if st == STATUS_INFO_LENGTH_MISMATCH {
+                let want = (need as usize).max(bytes) + (64 << 10);
+                if want > MAX_BUF {
+                    return Err(windows::core::HRESULT(st.0));
+                }
+                self.realloc(want);
+                continue;
+            }
+            if st.is_err() {
                 return Err(windows::core::HRESULT(st.0));
             }
-            *buf = vec![0; want.div_ceil(8)];
-            continue;
+            let len = (need as usize).min(bytes);
+            self.note_read(len);
+            return Ok(crate::win::u64_bytes(&self.buf, len));
         }
-        if st.is_err() {
-            return Err(windows::core::HRESULT(st.0));
-        }
-        let len = (need as usize).min(bytes);
-        return Ok(crate::win::u64_bytes(buf, len));
     }
+}
+
+/// Executes `NtQuerySystemInformation(class)` reusing `buf`, returning the populated slice.
+fn query_raw_buf_class(
+    buf: &mut ProcBuf,
+    class: SYSTEM_INFORMATION_CLASS,
+) -> Result<&[u8], windows::core::HRESULT> {
+    buf.query(class)
 }
 
 /// Executa `NtQuerySystemInformation(SystemProcessInformation)` reaproveitando `buf` e retorna a
 /// fatia de bytes válida.
-fn query_raw_buf(buf: &mut Vec<u64>) -> Result<&[u8], String> {
+fn query_raw_buf(buf: &mut ProcBuf) -> Result<&[u8], String> {
     query_raw_buf_class(buf, SystemProcessInformation)
         .map_err(|st| format!("NtQuerySystemInformation: 0x{:08X}", st.0))
 }
@@ -470,14 +532,14 @@ pub fn end_process(pid: u32, name: &str, create: u64) -> Result<(), String> {
 /// Working set privado do processo `pid` reaproveitando `buf` (sem alocar nomes de todos os
 /// processos; usado pelo `OwnCollector` no Windows 10, onde `PROCESS_MEMORY_COUNTERS_EX2` não
 /// existe).
-pub(super) fn private_ws_in_buf(buf: &mut Vec<u64>, pid: u32) -> Result<u64, String> {
+pub(super) fn private_ws_in_buf(buf: &mut ProcBuf, pid: u32) -> Result<u64, String> {
     let b = query_raw_buf(buf)?;
     find_private_ws(b, pid)?.ok_or_else(|| format!("process {pid} not in the process list"))
 }
 
 #[cfg(test)]
 pub(super) fn private_ws_of(pid: u32) -> Result<u64, String> {
-    let mut buf = Vec::new();
+    let mut buf = ProcBuf::default();
     private_ws_in_buf(&mut buf, pid)
 }
 
@@ -498,8 +560,8 @@ fn system_time() -> Result<u64, String> {
 type Prev = (u64, u64, u64, u64, Option<u64>, Option<u64>);
 
 pub(super) struct ProcCollector {
-    /// Buffer reaproveitado (alinhado a 8: as entradas têm campos de 8 bytes).
-    buf: Vec<u64>,
+    /// Reused process list buffer.
+    buf: ProcBuf,
     prev: HashMap<u32, Prev>,
     /// Tempo do sistema e instante da leitura anterior.
     prev_sys: Option<(u64, Instant)>,
@@ -520,8 +582,8 @@ const DEVICES_TTL: std::time::Duration = std::time::Duration::from_secs(30);
 impl ProcCollector {
     pub(super) fn new() -> Self {
         Self {
-            // Alocado na 1ª leitura (aba aberta) e liberado no `reset` (aba fechada).
-            buf: Vec::new(),
+            // Allocated on the first read (tab opened) and freed by `reset` (tab closed).
+            buf: ProcBuf::default(),
             prev: HashMap::new(),
             prev_sys: None,
             use_full: true,
@@ -543,13 +605,14 @@ impl ProcCollector {
             .map_or(std::time::Duration::MAX, |(_, t)| t.elapsed())
     }
 
-    /// Esquece as leituras (aba fechada: a próxima abertura começa do zero). Se `keep_buf` for
-    /// `true` (jogo em foco precisando da RAM dele), reaproveita o buffer.
+    /// Forgets the readings (tab closed: the next opening starts from scratch). With `keep_buf`
+    /// (a game in focus needs its RAM through the class 5 list) the buffer is kept, unless it is
+    /// above 2 MiB (left over from class 148): class 5 then reallocates its smaller one.
     pub(super) fn reset(&mut self, keep_buf: bool) {
         self.prev = HashMap::new();
         self.prev_sys = None;
-        if !keep_buf {
-            self.buf = Vec::new();
+        if !keep_buf || self.buf.capacity_bytes() > (2 << 20) {
+            self.buf.clear();
         }
     }
 
@@ -713,6 +776,58 @@ impl ProcCollector {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The buffer shrinks only after `SHRINK_AFTER` consecutive small reads, to the last read
+    /// plus 128 KiB; a large read in between resets the streak; growth drops the old storage.
+    #[test]
+    fn proc_buf_shrinks_with_hysteresis() {
+        let mut b = ProcBuf::default();
+        b.realloc(6 << 20);
+        assert_eq!(b.capacity_bytes(), 6 << 20);
+        let small = 700 << 10;
+        for _ in 0..SHRINK_AFTER - 1 {
+            b.note_read(small);
+            b.shrink_if_idle();
+        }
+        assert_eq!(b.capacity_bytes(), 6 << 20, "not yet");
+        // A read that fills over half of the buffer resets the streak.
+        b.note_read(4 << 20);
+        b.shrink_if_idle();
+        for _ in 0..SHRINK_AFTER - 1 {
+            b.note_read(small);
+            b.shrink_if_idle();
+        }
+        assert_eq!(b.capacity_bytes(), 6 << 20, "streak was reset");
+        b.note_read(small);
+        b.shrink_if_idle();
+        assert_eq!(b.capacity_bytes(), small + (128 << 10));
+        assert_eq!(b.small_streak, 0);
+        assert!(b.buf.iter().all(|&w| w == 0));
+        // At or below 1 MiB the buffer is never considered oversized.
+        b.realloc(1 << 20);
+        for _ in 0..3 * SHRINK_AFTER {
+            b.note_read(16);
+            b.shrink_if_idle();
+        }
+        assert_eq!(b.capacity_bytes(), 1 << 20);
+        b.clear();
+        assert_eq!(b.capacity_bytes(), 0);
+    }
+
+    /// `reset(true)` keeps a class 5 sized buffer but drops a class 148 sized one.
+    #[test]
+    fn reset_keeps_only_a_small_buffer() {
+        let mut c = ProcCollector::new();
+        c.buf.realloc(1 << 20);
+        c.reset(true);
+        assert_eq!(c.buf.capacity_bytes(), 1 << 20);
+        c.buf.realloc(4 << 20);
+        c.reset(true);
+        assert_eq!(c.buf.capacity_bytes(), 0);
+        c.buf.realloc(1 << 20);
+        c.reset(false);
+        assert_eq!(c.buf.capacity_bytes(), 0);
+    }
 
     /// Sockets are counted only when asked for (the `Conns` column), and then the own
     /// process's listener is seen.

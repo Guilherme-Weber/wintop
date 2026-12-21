@@ -426,7 +426,13 @@ pub(super) fn draw_gpu(
         .get(sel)
         .map(|s| s.window_samples(st.graph_window, st.interval_ms, slots));
     frame.render_widget(
-        Graph::new(gpu_pts.as_deref().unwrap_or(&[]), GraphColor::Height).with_baseline(th().dim),
+        Graph::new(
+            gpu_pts
+                .as_ref()
+                .map_or_else(Default::default, |p| p.samples()),
+            GraphColor::Height,
+        )
+        .with_baseline(th().dim),
         gr,
     );
     // Folga de 1 coluna antes do divisor do termômetro (espelhando a grade da CPU).

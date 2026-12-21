@@ -1,6 +1,7 @@
 //! Testes da interface: snapshots do `insta` sobre um terminal de teste, com dados fixos
 //! parecidos com os da máquina de desenvolvimento.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use ratatui::Terminal;
@@ -846,9 +847,9 @@ fn tab_state(tab: view::Tab) -> State {
     let mut st = filled();
     st.set_tab(tab);
     let mut s = slow();
-    s.procs = Some(Ok(proc_list()));
+    s.procs = Some(Arc::new(Ok(proc_list())));
     if let Ok(g) = &mut s.gpus {
-        g[0].procs = Some(Ok(gpu_list()));
+        g[0].procs = Some(Arc::new(Ok(gpu_list())));
     }
     st.push_slow(s);
     st
@@ -1030,7 +1031,7 @@ fn selecao_fica_na_linha_entre_coletas() {
     let mut list = proc_list();
     list[3].cpu = 90.0;
     let mut s = slow();
-    s.procs = Some(Ok(list.clone()));
+    s.procs = Some(Arc::new(Ok(list.clone())));
     st.push_slow(s);
     let _ = render(&mut st, 140, 16);
     let mut by_cpu = list;
@@ -1862,13 +1863,15 @@ fn mouse_abas_cabecalho_linhas_e_rodinha() {
     let _ = st.on_mouse(click(body.x + 2, body.y + 2), &[]);
     let _ = render(&mut st, 160, 48);
     let sel = st.selected_proc().expect("selecionado");
-    let rows = super::view::procs_tab::proc_rows(&st, st.procs.as_ref().unwrap().as_ref().unwrap());
+    let rows =
+        super::view::procs_tab::proc_rows(&st, st.procs.as_deref().unwrap().as_ref().unwrap());
     assert_eq!(sel.pid, rows[2].0.pid);
     // Rodinha: desce 3 linhas.
     let _ = st.on_mouse(ev(MouseEventKind::ScrollDown, 10, 10), &[]);
     let _ = render(&mut st, 160, 48);
     let after = st.selected_proc().expect("selecionado");
-    let rows = super::view::procs_tab::proc_rows(&st, st.procs.as_ref().unwrap().as_ref().unwrap());
+    let rows =
+        super::view::procs_tab::proc_rows(&st, st.procs.as_deref().unwrap().as_ref().unwrap());
     let pos = rows
         .iter()
         .position(|(p, _)| p.pid == after.pid)
@@ -1959,15 +1962,15 @@ fn two_gpus(tab: view::Tab) -> State {
     }
     st.set_tab(tab);
     let mut s = slow();
-    s.procs = Some(Ok(proc_list()));
+    s.procs = Some(Arc::new(Ok(proc_list())));
     if let Ok(g) = &mut s.gpus {
-        g[0].procs = Some(Ok(gpu_list()));
+        g[0].procs = Some(Arc::new(Ok(gpu_list())));
         let why = Missing::Neutral("needs NVML (NVIDIA only)".into());
         let mut amd = g[0].clone();
         amd.index = 1;
         amd.pcie_tx = Err(why.clone());
         amd.pcie_rx = Err(why);
-        amd.procs = Some(Ok(gpu_list().into_iter().take(2).collect()));
+        amd.procs = Some(Arc::new(Ok(gpu_list().into_iter().take(2).collect())));
         g.push(amd);
     }
     st.push_slow(s);
@@ -2002,7 +2005,7 @@ fn aba_gpu_segunda_gpu() {
         .and_then(|g| g.procs.clone());
     assert_eq!(st.gpu_procs, expected);
     let mut s = (*st.slow.clone().expect("coleta lenta")).clone();
-    s.procs = Some(Ok(proc_list()));
+    s.procs = Some(Arc::new(Ok(proc_list())));
     st.push_slow(s);
     insta::assert_snapshot!(render(&mut st, 160, 20));
 }
@@ -2453,9 +2456,9 @@ fn bateria_aba_gpu_uma_e_throttle_diferenciado() {
     }
     st.push_fast(fa);
     let mut sl = slow();
-    sl.procs = Some(Ok(proc_list()));
+    sl.procs = Some(Arc::new(Ok(proc_list())));
     if let Ok(g) = &mut sl.gpus {
-        g[0].procs = Some(Ok(gpu_list()));
+        g[0].procs = Some(Arc::new(Ok(gpu_list())));
     }
     st.push_slow(sl);
 
@@ -2517,9 +2520,9 @@ fn bateria_aba_gpu_uma_e_throttle_diferenciado() {
     st.push_fast(fa_uma);
     st.set_tab(view::Tab::Gpu);
     let mut sl_gpu = slow();
-    sl_gpu.procs = Some(Ok(proc_list()));
+    sl_gpu.procs = Some(Arc::new(Ok(proc_list())));
     if let Ok(g) = &mut sl_gpu.gpus {
-        g[0].procs = Some(Ok(gpu_list()));
+        g[0].procs = Some(Arc::new(Ok(gpu_list())));
     }
     st.push_slow(sl_gpu);
     let gpu_out = render(&mut st, 160, 48);
@@ -2814,7 +2817,7 @@ fn tema_mono_usa_trilha_distinta_e_selecao_invertida() {
 #[test]
 fn nomes_cjk_e_combining_nao_quebram_bordas() {
     let mut st = tab_state(view::Tab::Processes);
-    if let Some(Ok(list)) = &mut st.procs {
+    if let Some(Ok(list)) = st.procs.as_mut().map(Arc::make_mut) {
         list[0].name = "游戏测试_café\u{0301}_日本語プロセス.exe".into();
     }
     bordas_intactas(&mut st, 80, 24);
@@ -2873,7 +2876,7 @@ fn pt_br_preserva_nomes_com_palavras_de_traducao() {
     assert!(out.contains("ativada"), "enum virt não traduzido:\n{out}");
 
     let mut st_procs = tab_state(view::Tab::Processes);
-    if let Some(Ok(list)) = &mut st_procs.procs {
+    if let Some(Ok(list)) = st_procs.procs.as_mut().map(Arc::make_mut) {
         list[0].name = "free_used_none.exe".into();
     }
     let out_procs = render(&mut st_procs, 120, 24);
@@ -3163,7 +3166,7 @@ fn conns_column_drives_collection_and_shows_table_failure() {
     );
 
     let mut s = slow();
-    s.procs = Some(Ok(proc_list()));
+    s.procs = Some(Arc::new(Ok(proc_list())));
     s.proc_conns = Some(crate::model::Missing::Fail(
         "GetExtendedTcpTable(2): error 87".into(),
     ));
@@ -3474,9 +3477,9 @@ fn capturas_da_documentacao() {
             let mut st = overview_shot_state();
             st.set_tab(tab);
             let mut s = slow();
-            s.procs = Some(Ok(proc_list()));
+            s.procs = Some(Arc::new(Ok(proc_list())));
             if let Ok(g) = &mut s.gpus {
-                g[0].procs = Some(Ok(gpu_list()));
+                g[0].procs = Some(Arc::new(Ok(gpu_list())));
             }
             st.push_slow(s);
             st
@@ -3514,7 +3517,7 @@ fn capturas_da_documentacao() {
         }
     };
     for (_, st, _, _) in &mut shots {
-        if let Some(Ok(l)) = &mut st.procs {
+        if let Some(Ok(l)) = st.procs.as_mut().map(Arc::make_mut) {
             for p in l.iter_mut() {
                 let old = p.name.clone();
                 rename(&mut p.name);
@@ -3523,7 +3526,7 @@ fn capturas_da_documentacao() {
                 }
             }
         }
-        if let Some(Ok(l)) = &mut st.gpu_procs {
+        if let Some(Ok(l)) = st.gpu_procs.as_mut().map(Arc::make_mut) {
             l.iter_mut().for_each(|p| rename(&mut p.name));
         }
     }

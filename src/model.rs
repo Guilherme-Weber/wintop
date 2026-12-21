@@ -5,6 +5,7 @@
 
 use std::borrow::Cow;
 use std::fmt;
+use std::sync::Arc;
 use std::time::Duration;
 
 /// Texto do motivo: quase sempre um literal fixo (emprestado, sem alocar a cada coleta); só
@@ -309,8 +310,9 @@ pub struct GpuSlow {
     pub vram: Metric<VramBreakdown>,
     /// Memória compartilhada da GPU por categoria (`\GPU Process Memory(*)\Shared Usage`).
     pub shared: Metric<VramBreakdown>,
-    /// Processos com VRAM ou uso de engine (só com a aba GPU visível; `None` fora dela).
-    pub procs: Option<Metric<Vec<GpuProc>>>,
+    /// Processes with VRAM or engine usage (only with the GPU tab visible; `None` outside it).
+    /// Shared with the UI without copying the list.
+    pub procs: Option<Arc<Metric<Vec<GpuProc>>>>,
 }
 
 /// Um processo na GPU (aba GPU).
@@ -656,8 +658,9 @@ pub struct Fast {
 pub struct Slow {
     pub gpus: Metric<Vec<GpuSlow>>,
     pub disk_temps: Metric<Vec<DiskTemp>>,
-    /// Processos (só com a aba Processos ou GPU visível; `None` fora delas).
-    pub procs: Option<Metric<Vec<Proc>>>,
+    /// Processes (only with the Processes or GPU tab visible; `None` outside them). Shared with
+    /// the UI without copying the list.
+    pub procs: Option<Arc<Metric<Vec<Proc>>>>,
     /// Working set privado (bytes) do jogo em foco (`(pid, bytes)`), via `SystemProcessInformation`.
     pub game_ram: Option<(u32, u64)>,
     /// Failure of the socket tables behind the `Conns` column (`None`: read fine or not read).
@@ -690,7 +693,7 @@ impl Slow {
         Self {
             gpus: Err(m.clone()),
             disk_temps: Err(m.clone()),
-            procs: Some(Err(m)),
+            procs: Some(Arc::new(Err(m))),
             game_ram: None,
             proc_conns: None,
             took: Duration::ZERO,

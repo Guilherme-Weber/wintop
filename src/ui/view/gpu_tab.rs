@@ -194,12 +194,12 @@ pub(super) fn draw_gpu_tab(frame: &mut Frame<'_>, area: Rect, st: &mut State) {
         "gpu processes".to_string()
     };
     let gpu_name = gpu.and_then(|g| g.name.as_ref().ok()).map(String::as_str);
-    let Some(Ok(list)) = &st.gpu_procs else {
+    let Some(Ok(list)) = st.gpu_procs.as_deref() else {
         empty_box_block(
             frame,
             top_area,
             boxed_subject(&head, gpu_name, ""),
-            st.gpu_procs.as_ref(),
+            st.gpu_procs.as_deref(),
         );
         if let (Some(bot), Some(ui)) = (detail_area, st.gpu_detail.as_ref()) {
             st.hits.gpu_detail = gpu_detail::draw_gpu_detail_drawer(frame, bot, ui, &st.runtimes);
@@ -367,7 +367,7 @@ pub(super) fn draw_gpu_tab(frame: &mut Frame<'_>, area: Rect, st: &mut State) {
         let table_h = inner.height.saturating_sub(head_h + 1 + detail_h);
         (detail, detail_h, table_h)
     };
-    let procs: HashMap<u32, &Proc> = match &st.procs {
+    let procs: HashMap<u32, &Proc> = match st.procs.as_deref() {
         Some(Ok(l)) => l.iter().map(|p| (p.pid, p)).collect(),
         _ => HashMap::new(),
     };
@@ -511,7 +511,7 @@ fn gpu_detail(st: &State, sel: Option<&GpuProc>, width: u16) -> Vec<Line<'static
         }
         out.extend(super::wrap(l2, width, 0, 2));
     }
-    if let Some(Err(e)) = &st.procs {
+    if let Some(Err(e)) = st.procs.as_deref() {
         out.extend(super::wrap(
             vec![label("CPU% · RAM "), missing(e)],
             width,

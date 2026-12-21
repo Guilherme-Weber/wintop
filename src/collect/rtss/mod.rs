@@ -74,9 +74,30 @@ const FG_RATIO: f64 = 1.6;
 /// (1% low, 0,1% low) em FPS: média dos frametimes do 1% (0,1%) mais lento. Exige 100
 /// amostras; com menos de 1000, o 0,1% usa o pior frame. Usa `select_nth_unstable_by` (O(n))
 /// reaproveitando `buf` para evitar alocar até 240 KB por segundo.
+/// The buffer is reserved from the iterator's upper bound (the filter would hide it and the
+/// first windows would grow geometrically) and shrinks when far above what it holds.
 fn lows_into(buf: &mut Vec<u32>, samples_us: impl Iterator<Item = u32>) -> Option<(f64, f64)> {
     buf.clear();
+    buf.reserve(samples_us.size_hint().1.unwrap_or(0));
     buf.extend(samples_us.filter(|&u| u > 0));
+    let lows = lows_of(buf);
+    shrink_scratch(buf);
+    lows
+}
+
+/// Smallest capacity the lows buffer keeps (a few seconds of frames).
+const LOWS_SCRATCH_MIN: usize = 2048;
+
+/// Gives back a lows buffer more than 4× larger than its contents (the game closed or its
+/// frame rate dropped).
+fn shrink_scratch(buf: &mut Vec<u32>) {
+    let keep = buf.len().max(LOWS_SCRATCH_MIN);
+    if buf.capacity() > 4 * keep {
+        buf.shrink_to(keep);
+    }
+}
+
+fn lows_of(buf: &mut [u32]) -> Option<(f64, f64)> {
     let n = buf.len();
     if n < 100 {
         return None;
@@ -265,6 +286,20 @@ impl EtwFrames {
             self.pm_orig.clear();
             self.pm_gen.clear();
             self.mult = None;
+            // No target any more (reached only after `ETW_HOLD` without a game, so Alt-Tab does
+            // not thrash): give the per-game buffers back.
+            if pid.is_none() {
+                self.chains.shrink_to_fit();
+                self.in_flight.shrink_to_fit();
+                self.sim_starts.shrink_to_fit();
+                self.render_lat.shrink_to_fit();
+                self.app_cpu.shrink_to_fit();
+                self.real.shrink_to_fit();
+                self.pm_real.shrink_to_fit();
+                self.pm_orig.shrink_to_fit();
+                self.pm_gen.shrink_to_fit();
+                self.scratch = Vec::new();
+            }
         }
     }
 
@@ -594,6 +629,7 @@ impl FrameTracker {
         self.exact.clear();
         self.approx.clear();
         self.lows = None;
+        self.lows_scratch = Vec::new();
         self.last_game = None;
         self.frames.retarget(None, now);
         // Sem Shared Memory válida, nenhum índice é "conhecido" (o teto vale para todos).
@@ -670,6 +706,8 @@ impl FrameTracker {
         if let Some(g) = chosen {
             self.last_game = Some((g.pid, now));
         } else {
+            // No game: the lows buffer is not used until one comes back.
+            self.lows_scratch = Vec::new();
             // Só um app 3D ainda acompanhado (fora dos ignorados); expirado ou sumido, esquece.
             self.last_game = self.last_game.filter(|(pid, t)| {
                 now.duration_since(*t) < ETW_HOLD && ok.iter().any(|a| a.pid == *pid && a.api != 0)
@@ -1130,6 +1168,28 @@ mod tests {
     use super::pipe::{PipeServer, decode_records};
     use super::shm::*;
     use super::*;
+
+    /// The lows buffer is sized from the window up front, keeps its capacity for a steady
+    /// window (no reallocation), and gives memory back when the window becomes much smaller.
+    #[test]
+    fn lows_scratch_reserves_and_shrinks() {
+        let mut buf = Vec::new();
+        let big = vec![16_667u32; 60_000];
+        assert!(lows_into(&mut buf, big.iter().copied()).is_some());
+        assert!(buf.capacity() >= 60_000 && buf.capacity() < 2 * 60_000);
+        let cap = buf.capacity();
+        let (_, n) = crate::alloc_count::allocations(|| {
+            let _ = lows_into(&mut buf, big.iter().copied());
+        });
+        assert_eq!((n, buf.capacity()), (0, cap), "steady window reallocated");
+        let small = vec![16_667u32; 500];
+        let _ = lows_into(&mut buf, small.iter().copied());
+        assert!((LOWS_SCRATCH_MIN..4 * LOWS_SCRATCH_MIN).contains(&buf.capacity()));
+        assert_eq!(
+            lows_into(&mut buf, small.iter().copied()),
+            lows(small.iter().copied())
+        );
+    }
 
     fn app(index: u32, name: &str, api: u32, fps: f64, age: Option<u32>) -> App {
         App {

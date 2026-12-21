@@ -1400,10 +1400,10 @@ pub(super) fn failing_sources(st: &State) -> usize {
     // Fontes das abas Processos e GPU (só quando visíveis). A lista da GPU herda a falha da
     // coleta lenta da GPU, já contada acima.
     if matches!(st.tab, Tab::Processes | Tab::Gpu) {
-        add(matches!(&st.procs, Some(Err(Missing::Fail(_)))));
+        add(matches!(st.procs.as_deref(), Some(Err(Missing::Fail(_)))));
     }
     if st.tab == Tab::Gpu {
-        match &st.gpu_procs {
+        match st.gpu_procs.as_deref() {
             Some(Err(Missing::Fail(_))) if !slow_gpus_failed => add(true),
             Some(Ok(list)) => add(list.iter().any(|p| failed(&p.engines))),
             _ => {}

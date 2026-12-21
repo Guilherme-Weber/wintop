@@ -1528,7 +1528,7 @@ mod controller_tests {
         use crate::collect::proc_ctl::{AffinityInfo, Priority, ProcTarget};
         let mut st = view::State::new(1000);
         st.set_tab(view::Tab::Processes);
-        st.procs = Some(Ok(vec![
+        st.procs = Some(Arc::new(Ok(vec![
             crate::model::Proc {
                 pid: 100,
                 parent: 4,
@@ -1553,7 +1553,7 @@ mod controller_tests {
                 handles: 10,
                 ..Default::default()
             },
-        ]));
+        ])));
 
         // `o` opens the location of the selected process only (CPU order: app.exe first).
         let (dirty, eff) = st.on_key(key(KeyCode::Char('o')), &[], false);
@@ -1735,7 +1735,7 @@ mod controller_tests {
     fn proc_detail_enter_command_anticheat_and_hidden_columns() {
         let mut st = view::State::new(1000);
         st.set_tab(view::Tab::Processes);
-        st.procs = Some(Ok(vec![
+        st.procs = Some(Arc::new(Ok(vec![
             crate::model::Proc {
                 pid: 100,
                 parent: 4,
@@ -1753,7 +1753,7 @@ mod controller_tests {
                 cpu: 1.0,
                 ..Default::default()
             },
-        ]));
+        ])));
 
         // Enter on Processes tab opens docked ProcDetail and requests kernel image path + sockets (no handles).
         let (dirty, eff) = st.on_key(key(KeyCode::Enter), &[], false);
@@ -1863,7 +1863,7 @@ mod controller_tests {
     fn gpu_detail_drawer_lifecycle_and_anticheat() {
         let mut st = view::State::new(1000);
         st.set_tab(view::Tab::Gpu);
-        st.procs = Some(Ok(vec![crate::model::Proc {
+        st.procs = Some(Arc::new(Ok(vec![crate::model::Proc {
             pid: 4242,
             parent: 4,
             name: "deadlock.exe".into(),
@@ -1871,8 +1871,8 @@ mod controller_tests {
             cpu: 31.2,
             mem: 6 << 30,
             ..Default::default()
-        }]));
-        st.gpu_procs = Some(Ok(vec![crate::model::GpuProc {
+        }])));
+        st.gpu_procs = Some(Arc::new(Ok(vec![crate::model::GpuProc {
             pid: 4242,
             name: "deadlock.exe".into(),
             local: 5 << 30,
@@ -1880,7 +1880,7 @@ mod controller_tests {
             committed: (5 << 30) + (320 << 20),
             paged_override: None,
             engines: Ok(vec![("3D".into(), 94.2), ("Copy".into(), 2.1)]),
-        }]));
+        }])));
 
         // Enter on GPU tab opens docked GpuDetail drawer with zero process handles (path only, NO RunRuntimes).
         let (dirty, eff) = st.on_key(key(KeyCode::Enter), &[], false);

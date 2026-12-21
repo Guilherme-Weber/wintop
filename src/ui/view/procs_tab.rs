@@ -208,7 +208,7 @@ pub(super) fn draw_processes(frame: &mut Frame<'_>, area: Rect, st: &mut State) 
         }
         _ => (area, None),
     };
-    match &st.procs {
+    match st.procs.as_deref() {
         Some(Ok(list)) => {
             let rows = proc_rows(st, list);
             // Keep the selected row highlight pinned on the inspected process while the drawer is open.
@@ -310,7 +310,7 @@ pub(super) fn draw_processes(frame: &mut Frame<'_>, area: Rect, st: &mut State) 
             }
         }
         other => {
-            empty_box(frame, table_area, "processes", other.as_ref());
+            empty_box(frame, table_area, "processes", other);
         }
     }
     if let (Some(bot), Some(ui)) = (detail_area, st.proc_detail.as_ref()) {

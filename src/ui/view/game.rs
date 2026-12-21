@@ -423,11 +423,13 @@ mod game_graph_tests {
         // Dois ticks sem publicação: o FPS atual se repete e o frametime fica sem valor.
         st.push_fast(crate::ui::tests::fast(1));
         st.push_fast(crate::ui::tests::fast(2));
-        let (f, t): (Vec<f64>, Vec<f64>) =
-            (st.game_fps.values().to_vec(), st.game_ft.values().to_vec());
+        let (f, t): (Vec<f32>, Vec<f32>) = (
+            st.game_fps.values().iter().collect(),
+            st.game_ft.values().iter().collect(),
+        );
         assert_eq!(f, [143.6, 143.6, 143.6]);
         assert!(
-            (t[0] - 11.4).abs() < 1e-9 && t[1].is_nan() && t[2].is_nan(),
+            (t[0] - 11.4).abs() < 1e-5 && t[1].is_nan() && t[2].is_nan(),
             "{t:?}"
         );
         // Congelado (sem frames no último segundo): FPS 0, ainda 1 ponto por tick.
@@ -437,7 +439,7 @@ mod game_graph_tests {
         }
         st.push_fps(fps.clone());
         st.push_fast(crate::ui::tests::fast(3));
-        assert_eq!(st.game_fps.values().last(), Some(&0.0));
+        assert_eq!(st.game_fps.values().iter().last(), Some(0.0));
         assert_eq!(st.game_ft.values().len(), 4);
         // FPS real (frame gen) alinhado com o FPS: lacuna sem frame gen, valor com ele.
         if let Ok(g) = &mut fps.game {
@@ -450,7 +452,7 @@ mod game_graph_tests {
         }
         st.push_fps(fps);
         st.push_fast(crate::ui::tests::fast(4));
-        let real = st.game_real.values().to_vec();
+        let real: Vec<f32> = st.game_real.values().iter().collect();
         assert_eq!(real.len(), st.game_fps.values().len());
         assert!(real[..4].iter().all(|v| v.is_nan()), "{real:?}");
         assert_eq!(real[4], 47.0);
@@ -461,8 +463,10 @@ mod game_graph_tests {
         st.push_fast(crate::ui::tests::fast(5));
         st.push_fast(crate::ui::tests::fast(6));
         assert_eq!(st.game_fps.values().len(), 7);
-        assert!(st.game_fps.values()[5].is_nan() && st.game_fps.values()[6].is_nan());
-        assert!(st.game_real.values()[5].is_nan() && st.game_ft.values()[6].is_nan());
+        let nan_at =
+            |s: &super::super::state::Series, i| s.values().get(i).is_some_and(f32::is_nan);
+        assert!(nan_at(&st.game_fps, 5) && nan_at(&st.game_fps, 6));
+        assert!(nan_at(&st.game_real, 5) && nan_at(&st.game_ft, 6));
         // Numa janela de 2 amostras (apenas os 2 últimos ticks ociosos), já não há histórico visível.
         assert!(!st.game_fps.has_finite_in(2));
         assert!(st.game_fps.has_finite_in(4));

@@ -196,7 +196,12 @@ fn probe_aparece_na_aba_gpu() {
         )
         .expect("coleta lenta");
     let gpus = s.gpus.expect("GPUs");
-    let procs = gpus[0].procs.clone().expect("aba GPU").expect("processos");
+    let procs = gpus[0]
+        .procs
+        .clone()
+        .map(std::sync::Arc::unwrap_or_clone)
+        .expect("aba GPU")
+        .expect("processos");
     let p = procs
         .iter()
         .find(|p| p.pid == pid)
@@ -215,7 +220,11 @@ fn probe_aparece_na_aba_gpu() {
     );
     assert!(p.local >= VRAM_MB << 20, "VRAM local {}", p.local);
     assert!(three_d > 0.0, "engine 3D {engines:?}");
-    let list = s.procs.expect("aba Processos").expect("processos");
+    let list = s
+        .procs
+        .map(std::sync::Arc::unwrap_or_clone)
+        .expect("aba Processos")
+        .expect("processos");
     let row = list.iter().find(|r| r.pid == pid).expect("probe na lista");
     // O laço de espera ocupa a CPU só no último ~1 ms de cada frame.
     assert!(row.cpu < 100.0 && row.threads >= 1, "{row:?}");
@@ -458,6 +467,7 @@ fn probe_dois_jogos_segue_o_foco() {
     let procs = s.gpus.expect("GPUs")[0]
         .procs
         .clone()
+        .map(std::sync::Arc::unwrap_or_clone)
         .expect("aba GPU")
         .expect("processos");
     let vram = |pid: u32| procs.iter().find(|p| p.pid == pid).map(|p| p.local >> 20);

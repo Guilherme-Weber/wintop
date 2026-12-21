@@ -172,6 +172,10 @@ fn table() -> &'static HashMap<&'static str, &'static str> {
 /// Começos de textos montados (o resto é traduzido de novo, se der).
 const PREFIXES: &[(&str, &str)] = &[
     ("skipped: ", "pulado: "),
+    (
+        "config not saved, syntax error in the file: ",
+        "config não gravado, erro de sintaxe no arquivo: ",
+    ),
     ("Fan ", "Vent. "),
     ("this tab needs ", "esta aba precisa de "),
     ("; the terminal is ", "; o terminal tem "),

@@ -14,8 +14,9 @@ use crate::win::filetime;
 pub struct OwnCollector {
     /// (tempo do processo, tempo total do sistema) da leitura anterior, em 100 ns.
     last: Option<(u64, u64)>,
-    /// Buffer reaproveitado no fallback do Windows 10 (alocado só se EX2 falhar).
-    win10_buf: Vec<u64>,
+    /// Reused buffer of the Windows 10 fallback (allocated only if EX2 fails; shrinks with the
+    /// process list).
+    win10_buf: super::procs::ProcBuf,
 }
 
 /// CPU do processo em % do sistema: Δprocesso / Δ(kernel + user do sistema). O tempo do
@@ -30,7 +31,7 @@ impl OwnCollector {
     pub fn new() -> Self {
         Self {
             last: None,
-            win10_buf: Vec::new(),
+            win10_buf: super::procs::ProcBuf::default(),
         }
     }
 
