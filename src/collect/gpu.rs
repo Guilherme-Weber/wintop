@@ -27,7 +27,7 @@ use windows::Win32::System::LibraryLoader::{
 use windows::core::{Interface, PCSTR, PCWSTR};
 
 use std::collections::HashMap;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use super::amd_gpu::{AMD_VENDOR, AmdBackend};
 use super::gpu_engine::{AdapterUse, EngineCollector, Engines, aggregate_adapter_use};
@@ -571,7 +571,7 @@ fn init_amd_if_present() -> Option<AmdBackend> {
     match AmdBackend::init() {
         Ok(b) => Some(b),
         Err(e) => {
-            crate::debug::log("gpu", &format!("AMD ADLX unavailable: {e}"));
+            crate::debug::debug_log!("gpu", "AMD ADLX unavailable: {e}");
             None
         }
     }
@@ -589,6 +589,8 @@ pub struct GpuCollector {
     /// coletas desde que entrou (taxa). ~540 instâncias, ~1 ms por coleta (medido na RTX 5070 Ti).
     engines: Option<Slot>,
     engine_samples: u32,
+    /// One per inventory position; cleared when the inventory is rebuilt.
+    nvml_cache: Vec<NvmlCache>,
 }
 
 impl GpuCollector {
@@ -609,6 +611,7 @@ impl GpuCollector {
             shared,
             engines: None,
             engine_samples: 0,
+            nvml_cache: Vec::new(),
         };
         c.open_engines();
         c
@@ -626,10 +629,15 @@ impl GpuCollector {
         // Lista vazia (GPU fora do DXGI no meio de um reset, eGPU ainda não conectada): procura
         // de novo, no mesmo ritmo da nova associação.
         match self.inv.ensure_ready(self.nvml.as_ref(), self.amd.as_ref()) {
-            Ok(true) => self.open_engines(),
+            Ok(true) => {
+                self.nvml_cache.clear();
+                self.open_engines();
+            }
             Ok(false) => {}
             Err(m) => return Err(m),
         }
+        self.nvml_cache
+            .resize_with(self.inv.gpus.len(), NvmlCache::default);
         let sampled = self.query.collect();
         let prefixes = self.inv.prefixes();
         let dedicated = sampled
@@ -651,12 +659,14 @@ impl GpuCollector {
                     .or_else(fail),
             },
         };
+        let nvml_cache = &mut self.nvml_cache;
         let out = self
             .inv
             .gpus
             .iter()
+            .zip(nvml_cache.iter_mut())
             .enumerate()
-            .map(|(pos, s)| {
+            .map(|(pos, (s, cache))| {
                 let vram = |sums: &Result<Vec<Option<f64>>, PdhError>| -> Metric<u64> {
                     s.adapter.as_ref().map_err(Clone::clone)?;
                     let sums = sums
@@ -669,7 +679,9 @@ impl GpuCollector {
                 let shared_total = s.adapter.as_ref().map_or(0, |a| a.1);
                 let used_vram = vram(&dedicated);
                 let mut g = match (&s.source, self.nvml.as_ref(), self.amd.as_ref()) {
-                    (Source::Nvml(i), Ok(n), _) => read_device(n, *i, self.nvml_margin.as_ref()),
+                    (Source::Nvml(i), Ok(n), _) => {
+                        read_device(n, *i, self.nvml_margin.as_ref(), cache)
+                    }
                     (Source::Nvml(i), Err(e), _) => failed_gpu(*i, e.clone()),
                     (Source::Amd(h), _, Some(amd)) => {
                         let mut g = amd.read(*h);
@@ -731,6 +743,7 @@ impl GpuCollector {
             .inv
             .maybe_rematch(self.nvml.as_ref(), self.amd.as_ref(), lost_any)
         {
+            self.nvml_cache.clear();
             self.open_engines();
         }
         Ok(out)
@@ -780,17 +793,66 @@ fn dxgi_gpu(why: &Missing, used: &Metric<AdapterUse>) -> Gpu {
     g
 }
 
+/// How long the enforced power limit is reused (it only changes by a user action).
+const POWER_LIMIT_EVERY: Duration = Duration::from_secs(15);
+
+/// NVML fields fixed while the device is present (slowdown threshold, fan count, max clocks),
+/// read once per GPU, plus the enforced power limit, refreshed every `POWER_LIMIT_EVERY`. Only
+/// successful reads are kept (an error is read again next time); cleared when the inventory
+/// changes.
+#[derive(Default)]
+struct NvmlCache {
+    temp_slowdown: Option<u32>,
+    num_fans: Option<u32>,
+    /// Graphics, SM, memory, video.
+    max_clocks: [Option<u32>; 4],
+    power_limit: Option<(u32, Instant)>,
+}
+
+fn cached<T: Copy, E>(slot: &mut Option<T>, read: impl FnOnce() -> Result<T, E>) -> Result<T, E> {
+    if let Some(v) = *slot {
+        return Ok(v);
+    }
+    let v = read()?;
+    *slot = Some(v);
+    Ok(v)
+}
+
 /// Leituras do NVML de uma GPU (os campos fixos e a VRAM do PDH são preenchidos por quem chama).
-fn read_device(nvml: &Nvml, index: u32, margin: Option<&NvmlMargin>) -> Gpu {
+fn read_device(nvml: &Nvml, index: u32, margin: Option<&NvmlMargin>, cache: &mut NvmlCache) -> Gpu {
     let d = match nvml.device_by_index(index) {
         Ok(d) => d,
         Err(e) => return failed_gpu(index, format!("NVML device_by_index: {e}")),
     };
     // O máximo (clock) e o limite (potência) podem não ter suporte (GPUs móveis): o valor atual
     // continua valendo, com 0 = "não informado" (a interface mostra só o atual).
-    let clock = |c: Clock| -> Metric<(u32, u32)> {
-        Ok((nv(d.clock_info(c))?, d.max_clock_info(c).unwrap_or(0)))
+    let max_clocks = &mut cache.max_clocks;
+    let mut clock = |c: Clock, i: usize| -> Metric<(u32, u32)> {
+        let cur = nv(d.clock_info(c))?;
+        Ok((
+            cur,
+            cached(&mut max_clocks[i], || d.max_clock_info(c)).unwrap_or(0),
+        ))
     };
+    let clock_graphics = clock(Clock::Graphics, 0);
+    let clock_sm = clock(Clock::SM, 1);
+    let clock_mem = clock(Clock::Memory, 2);
+    let clock_video = clock(Clock::Video, 3);
+    let temp_slowdown = nv(cached(&mut cache.temp_slowdown, || {
+        d.temperature_threshold(TemperatureThreshold::Slowdown)
+    }));
+    let power = nv(d.power_usage()).map(|p| {
+        let l = match cache.power_limit {
+            Some((l, at)) if at.elapsed() < POWER_LIMIT_EVERY => l,
+            _ => {
+                let l = d.enforced_power_limit().ok();
+                cache.power_limit = l.map(|l| (l, Instant::now()));
+                l.unwrap_or(0)
+            }
+        };
+        (f64::from(p) / 1000.0, f64::from(l) / 1000.0)
+    });
+    let fans = read_fans(&d, &mut cache.num_fans);
     let util = nv(d.utilization_rates());
     let temp_margin = margin.map_or_else(|| neutral("not supported by NVML"), |m| m.read(&d));
     Gpu {
@@ -806,17 +868,14 @@ fn read_device(nvml: &Nvml, index: u32, margin: Option<&NvmlMargin>) -> Gpu {
         shared: fail(""),
         physical: nv(d.memory_info()).map(|m| [m.used, m.free, m.reserved, m.total]),
         temp: nv(d.temperature(TemperatureSensor::Gpu)),
-        temp_slowdown: nv(d.temperature_threshold(TemperatureThreshold::Slowdown)),
+        temp_slowdown,
         temp_margin,
-        clock_graphics: clock(Clock::Graphics),
-        clock_sm: clock(Clock::SM),
-        clock_mem: clock(Clock::Memory),
-        clock_video: clock(Clock::Video),
-        power: nv(d.power_usage()).map(|p| {
-            let l = d.enforced_power_limit().unwrap_or(0);
-            (f64::from(p) / 1000.0, f64::from(l) / 1000.0)
-        }),
-        fans: read_fans(&d),
+        clock_graphics,
+        clock_sm,
+        clock_mem,
+        clock_video,
+        power,
+        fans,
         pcie_link: nv(d.current_pcie_link_gen())
             .and_then(|g| Ok((g, nv(d.current_pcie_link_width())?))),
         encoder: nv(d.encoder_utilization()).map(|u| u.utilization),
@@ -829,8 +888,8 @@ fn read_device(nvml: &Nvml, index: u32, margin: Option<&NvmlMargin>) -> Gpu {
     }
 }
 
-fn read_fans(d: &Device<'_>) -> Metric<Vec<Fan>> {
-    let n = nv(d.num_fans())?;
+fn read_fans(d: &Device<'_>, num_fans: &mut Option<u32>) -> Metric<Vec<Fan>> {
+    let n = nv(cached(num_fans, || d.num_fans()))?;
     Ok((0..n)
         .map(|i| Fan {
             percent: nv(d.fan_speed(i)),
@@ -917,7 +976,7 @@ impl GpuSlowCollector {
     pub fn read(
         &mut self,
         detail: bool,
-        names: Option<&HashMap<u32, String>>,
+        names: Option<&HashMap<u32, &str>>,
     ) -> Metric<Vec<GpuSlow>> {
         // Como no coletor rápido: lista vazia procura de novo.
         match self.inv.ensure_ready(self.nvml.as_ref(), None) {

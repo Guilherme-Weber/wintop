@@ -14,6 +14,7 @@
 //! do `windows::Win32::System::WindowsProgramming`, onde parte dos campos é "Reserved").
 
 use std::collections::HashMap;
+use std::ops::ControlFlow;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -69,7 +70,8 @@ const EXT_MIN: usize = 60;
 /// Buffer cap (thousands of processes with hundreds of threads fit in a few MB).
 const MAX_BUF: usize = 64 << 20;
 
-/// One raw process entry before rate computation.
+/// One raw process entry before rate computation (owned copy of an `Entry`, for the tests).
+#[cfg(test)]
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Raw {
     pub pid: u32,
@@ -121,12 +123,13 @@ fn u64_at(b: &[u8], o: usize) -> Option<u64> {
 }
 
 /// Walks `SYSTEM_PROCESS_INFORMATION` entries (class 5).
+#[cfg(test)]
 pub(super) fn parse(b: &[u8], base: usize) -> Result<Vec<Raw>, String> {
     parse_with_ext(b, base, false)
 }
 
 /// Parses a validated binary Windows SID slice inside `ext` starting at `rel_off`.
-fn read_sid(ext: &[u8], rel_off: usize) -> Option<Vec<u8>> {
+fn read_sid(ext: &[u8], rel_off: usize) -> Option<&[u8]> {
     if rel_off == 0 {
         return None;
     }
@@ -137,25 +140,36 @@ fn read_sid(ext: &[u8], rel_off: usize) -> Option<Vec<u8>> {
         return None;
     }
     let total = 8usize.checked_add(sub_count.checked_mul(4)?)?;
-    let bytes = ext.get(rel_off..rel_off.checked_add(total)?)?;
-    Some(bytes.to_vec())
+    ext.get(rel_off..rel_off.checked_add(total)?)
 }
 
-/// Reads a NUL-terminated UTF-16LE string inside `ext` starting at `rel_off` (capped at 512 units).
-fn read_utf16z(ext: &[u8], rel_off: usize) -> Option<String> {
+/// The UTF-16LE bytes of a NUL-terminated string inside `ext` starting at `rel_off` (capped at
+/// 512 units; `None` when empty).
+fn read_utf16z(ext: &[u8], rel_off: usize) -> Option<&[u8]> {
     if rel_off == 0 {
         return None;
     }
     let slice = ext.get(rel_off..)?;
-    let mut units = Vec::new();
-    for &pair in slice.as_chunks::<2>().0.iter().take(512) {
-        let u = u16::from_le_bytes(pair);
-        if u == 0 {
-            break;
-        }
-        units.push(u);
-    }
-    (!units.is_empty()).then(|| String::from_utf16_lossy(&units))
+    let units = slice
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .take(512)
+        .take_while(|&&pair| u16::from_le_bytes(pair) != 0)
+        .count();
+    (units > 0).then(|| &slice[..units * 2])
+}
+
+/// Decodes UTF-16LE bytes straight into a `String` (unpaired surrogates become U+FFFD).
+fn decode_utf16le(raw: &[u8]) -> String {
+    char::decode_utf16(
+        raw.as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| u16::from_le_bytes(*c)),
+    )
+    .map(|r| r.unwrap_or(char::REPLACEMENT_CHARACTER))
+    .collect()
 }
 
 /// Formats a validated binary Windows SID (`S-1-5-21-...`) in pure Rust (fallback when
@@ -225,11 +239,123 @@ fn resolve_sid(raw: &[u8]) -> Arc<str> {
     Arc::from(format_sid(raw).unwrap_or_else(|| "?".into()))
 }
 
+/// One process entry borrowed from the list buffer: nothing is decoded or allocated until a
+/// caller asks for the name, SID or package.
+pub(super) struct Entry<'a> {
+    pub pid: u32,
+    pub parent: u32,
+    pub create: u64,
+    /// User / kernel CPU time (100 ns units).
+    pub user_time: u64,
+    pub kernel_time: u64,
+    pub threads: u32,
+    pub handles: u32,
+    pub mem: u64,
+    pub commit: u64,
+    pub peak_ws: u64,
+    pub virtual_size: u64,
+    pub hard_faults: u32,
+    pub base_priority: i32,
+    pub session_id: u32,
+    pub read: u64,
+    pub write: u64,
+    /// Extension fields from class 148 (`None` when class 5 is used).
+    pub disk_read: Option<u64>,
+    pub disk_write: Option<u64>,
+    pub ctx_switches: Option<u64>,
+    /// Validated binary SID.
+    pub user_sid: Option<&'a [u8]>,
+    /// Package full name, UTF-16LE.
+    package: Option<&'a [u8]>,
+    /// `ImageName`, UTF-16LE (empty: Idle and System, named by PID).
+    image_name: &'a [u8],
+}
+
+impl Entry<'_> {
+    /// Kernel + user, 100 ns.
+    fn time(&self) -> u64 {
+        self.user_time.wrapping_add(self.kernel_time)
+    }
+
+    /// File name and, when `ImageName` is a path (class 148), the full NT path.
+    fn names(&self) -> (String, Option<String>) {
+        split_image(self.file_name_raw())
+    }
+
+    fn file_name_raw(&self) -> String {
+        if self.pid == 0 {
+            "Idle".to_string()
+        } else if self.image_name.is_empty() {
+            "System".to_string()
+        } else {
+            decode_utf16le(self.image_name)
+        }
+    }
+
+    fn package(&self) -> Option<String> {
+        self.package.map(decode_utf16le)
+    }
+
+    fn prev(&self) -> Prev {
+        (
+            self.create,
+            self.time(),
+            self.read,
+            self.write,
+            self.disk_read,
+            self.disk_write,
+        )
+    }
+}
+
 /// Walks `SYSTEM_PROCESS_INFORMATION` entries; when `full` is true (class 148), also parses
-/// `SYSTEM_PROCESS_INFORMATION_EXTENSION` after the extended threads array.
+/// `SYSTEM_PROCESS_INFORMATION_EXTENSION` after the extended threads array. Owned copies, for
+/// the tests and the fuzz targets (the collector streams through `for_each_entry`).
+#[cfg(test)]
 pub(super) fn parse_with_ext(b: &[u8], base: usize, full: bool) -> Result<Vec<Raw>, String> {
-    let oob = || "process list read out of bounds".to_string();
     let mut out = Vec::new();
+    for_each_entry(b, base, full, |e| {
+        let (name, image) = e.names();
+        out.push(Raw {
+            pid: e.pid,
+            parent: e.parent,
+            name,
+            create: e.create,
+            user_time: e.user_time,
+            kernel_time: e.kernel_time,
+            time: e.time(),
+            threads: e.threads,
+            handles: e.handles,
+            mem: e.mem,
+            commit: e.commit,
+            peak_ws: e.peak_ws,
+            virtual_size: e.virtual_size,
+            hard_faults: e.hard_faults,
+            base_priority: e.base_priority,
+            session_id: e.session_id,
+            read: e.read,
+            write: e.write,
+            disk_read: e.disk_read,
+            disk_write: e.disk_write,
+            ctx_switches: e.ctx_switches,
+            user_sid: e.user_sid.map(<[u8]>::to_vec),
+            package: e.package(),
+            image,
+        });
+        ControlFlow::Continue(())
+    })?;
+    Ok(out)
+}
+
+/// Calls `f` for each entry, in order, until it breaks. A malformed entry is an error (the
+/// entries before it were already visited: callers commit their state only on `Ok`).
+pub(super) fn for_each_entry<'a>(
+    b: &'a [u8],
+    base: usize,
+    full: bool,
+    mut f: impl FnMut(Entry<'a>) -> ControlFlow<()>,
+) -> Result<(), String> {
+    let oob = || "process list read out of bounds".to_string();
     let mut off = 0usize;
     loop {
         let end = off.checked_add(ENTRY).ok_or_else(oob)?;
@@ -246,24 +372,13 @@ pub(super) fn parse_with_ext(b: &[u8], base: usize, full: bool) -> Result<Vec<Ra
         let pid = u64_at(e, PID).ok_or_else(oob)? as u32;
         let len = usize::from(u16::from_le_bytes([e[NAME_LEN], e[NAME_LEN + 1]]));
         let ptr = u64_at(e, NAME_PTR).ok_or_else(oob)? as usize;
-        let name = if pid == 0 {
-            "Idle".to_string()
-        } else if len == 0 || ptr == 0 {
-            "System".to_string()
+        let image_name: &[u8] = if pid == 0 || len == 0 || ptr == 0 {
+            &[]
         } else {
             let start = ptr.checked_sub(base).ok_or_else(oob)?;
             let end = start.checked_add(len).ok_or_else(oob)?;
-            let raw = b.get(start..end).ok_or_else(oob)?;
-            char::decode_utf16(
-                raw.as_chunks::<2>()
-                    .0
-                    .iter()
-                    .map(|c| u16::from_le_bytes(*c)),
-            )
-            .map(|r| r.unwrap_or(char::REPLACEMENT_CHARACTER))
-            .collect()
+            b.get(start..end).ok_or_else(oob)?
         };
-        let (name, image) = split_image(name);
         let threads = u32_at(e, THREADS).ok_or_else(oob)?;
         let user_time = u64_at(e, USER_TIME).ok_or_else(oob)?;
         let kernel_time = u64_at(e, KERNEL_TIME).ok_or_else(oob)?;
@@ -297,14 +412,12 @@ pub(super) fn parse_with_ext(b: &[u8], base: usize, full: bool) -> Result<Vec<Ra
             (None, None, None, None, None)
         };
 
-        out.push(Raw {
+        let flow = f(Entry {
             pid,
             parent: u64_at(e, PARENT).ok_or_else(oob)? as u32,
-            name,
             create: u64_at(e, CREATE_TIME).ok_or_else(oob)?,
             user_time,
             kernel_time,
-            time: user_time.wrapping_add(kernel_time),
             threads,
             handles: u32_at(e, HANDLES).ok_or_else(oob)?,
             mem: u64_at(e, WS_PRIVATE).ok_or_else(oob)?,
@@ -321,10 +434,10 @@ pub(super) fn parse_with_ext(b: &[u8], base: usize, full: bool) -> Result<Vec<Ra
             ctx_switches,
             user_sid,
             package,
-            image,
+            image_name,
         });
-        if next == 0 {
-            return Ok(out);
+        if next == 0 || flow.is_break() {
+            return Ok(());
         }
         off = off.checked_add(next).ok_or_else(oob)?;
     }
@@ -402,8 +515,13 @@ impl ProcBuf {
         }
     }
 
-    /// Executes `NtQuerySystemInformation(class)`, returning the populated slice.
-    fn query(&mut self, class: SYSTEM_INFORMATION_CLASS) -> Result<&[u8], windows::core::HRESULT> {
+    /// The first `len` bytes of the last read.
+    fn bytes(&self, len: usize) -> &[u8] {
+        crate::win::u64_bytes(&self.buf, len)
+    }
+
+    /// Executes `NtQuerySystemInformation(class)`, returning the populated length (`bytes`).
+    fn query(&mut self, class: SYSTEM_INFORMATION_CLASS) -> Result<usize, windows::core::HRESULT> {
         self.shrink_if_idle();
         if self.buf.is_empty() {
             self.realloc(512 << 10);
@@ -433,51 +551,55 @@ impl ProcBuf {
             }
             let len = (need as usize).min(bytes);
             self.note_read(len);
-            return Ok(crate::win::u64_bytes(&self.buf, len));
+            return Ok(len);
         }
     }
-}
-
-/// Executes `NtQuerySystemInformation(class)` reusing `buf`, returning the populated slice.
-fn query_raw_buf_class(
-    buf: &mut ProcBuf,
-    class: SYSTEM_INFORMATION_CLASS,
-) -> Result<&[u8], windows::core::HRESULT> {
-    buf.query(class)
 }
 
 /// Executa `NtQuerySystemInformation(SystemProcessInformation)` reaproveitando `buf` e retorna a
 /// fatia de bytes válida.
 fn query_raw_buf(buf: &mut ProcBuf) -> Result<&[u8], String> {
-    query_raw_buf_class(buf, SystemProcessInformation)
-        .map_err(|st| format!("NtQuerySystemInformation: 0x{:08X}", st.0))
+    let len = buf
+        .query(SystemProcessInformation)
+        .map_err(|st| format!("NtQuerySystemInformation: 0x{:08X}", st.0))?;
+    Ok(buf.bytes(len))
 }
 
-/// Um processo da lista atual (sem abrir o processo).
-fn raw_of(pid: u32) -> Result<Option<Raw>, String> {
-    let mut c = ProcCollector::new();
-    Ok(c.query()?.into_iter().find(|r| r.pid == pid))
+/// Name and creation time of every process in the current class 5 list, or (with `only`) of
+/// that PID alone: one kernel query, no process opened, and only the names asked for decoded.
+fn identities(only: Option<u32>) -> Result<HashMap<u32, (String, u64)>, String> {
+    let mut buf = ProcBuf::default();
+    let b = query_raw_buf(&mut buf)?;
+    let mut out = HashMap::new();
+    for_each_entry(b, b.as_ptr() as usize, false, |e| match only {
+        Some(pid) if e.pid != pid => ControlFlow::Continue(()),
+        _ => {
+            out.insert(e.pid, (e.names().0, e.create));
+            if only.is_some() {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        }
+    })?;
+    Ok(out)
 }
 
 /// Nome atual do processo `pid`.
 #[cfg(test)]
 pub fn name_of(pid: u32) -> Result<Option<String>, String> {
-    Ok(raw_of(pid)?.map(|r| r.name))
+    Ok(identity_of(pid)?.map(|(name, _)| name))
 }
 
 /// Nome e instante de criação (FILETIME) do processo `pid` agora.
 pub fn identity_of(pid: u32) -> Result<Option<(String, u64)>, String> {
-    Ok(raw_of(pid)?.map(|r| (r.name, r.create)))
+    Ok(identities(Some(pid))?.remove(&pid))
 }
 
 /// Mapa `pid -> (nome, instante de criação)` da lista atual (uma única consulta ao kernel, sem
 /// abrir nenhum processo). Usado para validar a identidade de vários processos em lote.
 pub(super) fn identities_now() -> Result<HashMap<u32, (String, u64)>, String> {
-    let mut c = ProcCollector::new();
-    Ok(c.query()?
-        .into_iter()
-        .map(|r| (r.pid, (r.name, r.create)))
-        .collect())
+    identities(None)
 }
 
 /// Processos do sistema cujo fim ou alteração derruba o Windows (tela azul) ou a sessão.
@@ -494,7 +616,7 @@ const CRITICAL: [&str; 8] = [
 
 /// `true` para processos críticos do sistema (Idle/System ou serviços vitais da sessão).
 pub(super) fn is_critical(pid: u32, name: &str) -> bool {
-    pid <= 4 || CRITICAL.contains(&name.to_ascii_lowercase().as_str())
+    pid <= 4 || CRITICAL.iter().any(|c| name.eq_ignore_ascii_case(c))
 }
 
 /// Encerra o processo `pid` (aba Processos, depois da confirmação). Confere antes que ainda é
@@ -563,14 +685,21 @@ pub(super) struct ProcCollector {
     /// Reused process list buffer.
     buf: ProcBuf,
     prev: HashMap<u32, Prev>,
+    /// The map the next read fills (swapped with `prev`: no reallocation every slow tick).
+    prev_scratch: HashMap<u32, Prev>,
     /// Tempo do sistema e instante da leitura anterior.
     prev_sys: Option<(u64, Instant)>,
     /// Use class 148 (`SystemFullProcessInformation`); turns `false` on non-elevated/unsupported.
     use_full: bool,
+    /// The last read used class 148 (its disk counters are in `prev`).
+    full_read: bool,
     /// Cache of binary SID -> `DOMAIN\Account` (typically ~6 entries across all processes).
-    sid_cache: HashMap<Vec<u8>, Arc<str>>,
+    sid_cache: HashMap<Box<[u8]>, Arc<str>>,
     /// Failure of the last socket count (`None`: counted fine, or not asked for).
     conns_err: Option<Missing>,
+    /// Socket table buffer and per-PID counts, reused while the `Conns` column is on screen.
+    net_buf: Vec<u8>,
+    conn_counts: HashMap<u32, u32>,
     /// Drive letter of each volume device, for the `Path` column, and when it was read.
     devices: Vec<(char, String)>,
     devices_at: Option<Instant>,
@@ -585,18 +714,23 @@ impl ProcCollector {
             // Allocated on the first read (tab opened) and freed by `reset` (tab closed).
             buf: ProcBuf::default(),
             prev: HashMap::new(),
+            prev_scratch: HashMap::new(),
             prev_sys: None,
             use_full: true,
+            full_read: false,
             sid_cache: HashMap::new(),
             conns_err: None,
+            net_buf: Vec::new(),
+            conn_counts: HashMap::new(),
             devices: Vec::new(),
             devices_at: None,
         }
     }
 
-    /// Sem leitura anterior (a aba acabou de abrir): as taxas só existem a partir da 2ª.
-    pub(super) fn primed(&self) -> bool {
-        self.prev_sys.is_some()
+    /// Sem leitura anterior (a aba acabou de abrir): as taxas só existem a partir da 2ª. With
+    /// `full`, the previous read must also have been class 148 (the disk rates need its counters).
+    pub(super) fn primed(&self, full: bool) -> bool {
+        self.prev_sys.is_some() && (self.full_read || !(full && self.use_full))
     }
 
     /// Tempo desde a última leitura (`MAX` sem leitura).
@@ -610,6 +744,9 @@ impl ProcCollector {
     /// above 2 MiB (left over from class 148): class 5 then reallocates its smaller one.
     pub(super) fn reset(&mut self, keep_buf: bool) {
         self.prev = HashMap::new();
+        self.prev_scratch = HashMap::new();
+        self.net_buf = Vec::new();
+        self.conn_counts = HashMap::new();
         self.prev_sys = None;
         if !keep_buf || self.buf.capacity_bytes() > (2 << 20) {
             self.buf.clear();
@@ -624,15 +761,12 @@ impl ProcCollector {
         find_private_ws(b, pid).ok()?
     }
 
-    fn query(&mut self) -> Result<Vec<Raw>, String> {
-        let b = query_raw_buf(&mut self.buf)?;
-        parse(b, b.as_ptr() as usize)
-    }
-
-    fn query_full(&mut self) -> Result<Vec<Raw>, String> {
-        if self.use_full {
-            match query_raw_buf_class(&mut self.buf, SYSTEM_FULL_PROCESS_INFORMATION) {
-                Ok(b) => return parse_with_ext(b, b.as_ptr() as usize, true),
+    /// Reads the process list into the buffer: class 148 with `full` (while available), else
+    /// class 5. Returns the populated length and whether it is class 148.
+    fn query_list(&mut self, full: bool) -> Result<(usize, bool), String> {
+        if full && self.use_full {
+            match self.buf.query(SYSTEM_FULL_PROCESS_INFORMATION) {
+                Ok(len) => return Ok((len, true)),
                 Err(st)
                     if st.0 == STATUS_ACCESS_DENIED.0
                         || st.0 == STATUS_INVALID_INFO_CLASS.0
@@ -645,7 +779,29 @@ impl ProcCollector {
                 }
             }
         }
-        self.query()
+        self.buf
+            .query(SystemProcessInformation)
+            .map(|len| (len, false))
+            .map_err(|st| format!("NtQuerySystemInformation: 0x{:08X}", st.0))
+    }
+
+    /// Warm-up read (a tab just opened): only the counters the rates need, without decoding
+    /// names, SIDs or paths and without the socket tables.
+    pub(super) fn prime(&mut self, full: bool) -> Metric<()> {
+        let (len, ext) = self.query_list(full).or_else(fail)?;
+        let sys = system_time().or_else(fail)?;
+        let b = self.buf.bytes(len);
+        let next = &mut self.prev_scratch;
+        next.clear();
+        for_each_entry(b, b.as_ptr() as usize, ext, |e| {
+            next.insert(e.pid, e.prev());
+            ControlFlow::Continue(())
+        })
+        .or_else(fail)?;
+        std::mem::swap(&mut self.prev, &mut self.prev_scratch);
+        self.prev_sys = Some((sys, Instant::now()));
+        self.full_read = ext;
+        Ok(())
     }
 
     /// Failure of the socket count in the last `read(true)`.
@@ -654,51 +810,61 @@ impl ProcCollector {
     }
 
     /// Reads every process. `conns`: also count each one's sockets (only while the `Conns`
-    /// column is visible: four system-wide tables per read).
-    pub(super) fn read(&mut self, conns: bool) -> Metric<Vec<Proc>> {
-        let raw = self.query_full().or_else(fail)?;
+    /// column is visible: four system-wide tables per read). `full`: class 148 (user, disk,
+    /// path, package); without it, the lighter class 5.
+    pub(super) fn read(&mut self, conns: bool, full: bool) -> Metric<Vec<Proc>> {
+        let (len, ext) = self.query_list(full).or_else(fail)?;
         let sys = system_time().or_else(fail)?;
-        if raw.iter().any(|r| r.image.is_some())
-            && self.devices_at.is_none_or(|t| t.elapsed() >= DEVICES_TTL)
-        {
-            self.devices = super::proc_path::dos_devices();
-            self.devices_at = Some(Instant::now());
-        }
-        let counts = if conns {
-            match super::proc_net::connection_counts() {
-                Ok(c) => {
+        let counted = if conns {
+            match super::proc_net::connection_counts(&mut self.net_buf, &mut self.conn_counts) {
+                Ok(()) => {
                     self.conns_err = None;
-                    Some(c)
+                    true
                 }
                 Err(e) => {
                     self.conns_err = Some(Missing::Fail(e.into()));
-                    None
+                    false
                 }
             }
         } else {
+            // Column hidden: give the table memory back.
             self.conns_err = None;
-            None
+            self.net_buf = Vec::new();
+            self.conn_counts = HashMap::new();
+            false
         };
         let now = Instant::now();
-        let prev_sys = self.prev_sys.replace((sys, now));
-        let mut next = HashMap::with_capacity(raw.len());
-        let mut out = Vec::with_capacity(raw.len());
-        for r in raw {
-            next.insert(
-                r.pid,
-                (r.create, r.time, r.read, r.write, r.disk_read, r.disk_write),
-            );
+        let prev_sys = self.prev_sys;
+        // Drive letters for the `Path` column, refreshed at the first path after the TTL.
+        let mut devices_due = self.devices_at.is_none_or(|t| t.elapsed() >= DEVICES_TTL);
+        let Self {
+            buf,
+            prev,
+            prev_scratch,
+            sid_cache,
+            devices,
+            devices_at,
+            conn_counts,
+            ..
+        } = self;
+        let counts = counted.then_some(&*conn_counts);
+        let b = buf.bytes(len);
+        prev_scratch.clear();
+        let mut out = Vec::with_capacity(prev.len());
+        for_each_entry(b, b.as_ptr() as usize, ext, |r| {
+            prev_scratch.insert(r.pid, r.prev());
             // O Idle (PID 0) não é processo: o tempo dele é o ocioso da máquina.
             if r.pid == 0 {
-                continue;
+                return ControlFlow::Continue(());
             }
-            let old = self.prev.get(&r.pid).filter(|p| p.0 == r.create);
+            let time = r.time();
+            let old = prev.get(&r.pid).filter(|p| p.0 == r.create);
             let (cpu, io_read, io_write, disk_read, disk_write) = match (old, prev_sys) {
                 (Some(p), Some((s0, t0))) => {
                     let ds = sys.saturating_sub(s0);
                     let secs = now.duration_since(t0).as_secs_f64();
                     let cpu = if ds > 0 {
-                        (r.time.saturating_sub(p.1) as f64 / ds as f64 * 100.0).clamp(0.0, 100.0)
+                        (time.saturating_sub(p.1) as f64 / ds as f64 * 100.0).clamp(0.0, 100.0)
                     } else {
                         0.0
                     };
@@ -722,21 +888,27 @@ impl ProcCollector {
                 _ => (0.0, 0.0, 0.0, 0.0, 0.0),
             };
             let user = r.user_sid.map(|sid| {
-                if let Some(cached) = self.sid_cache.get(&sid) {
+                if let Some(cached) = sid_cache.get(sid) {
                     Arc::clone(cached)
                 } else {
-                    let resolved = resolve_sid(&sid);
+                    let resolved = resolve_sid(sid);
                     // Cap cache to guard against pathological ephemeral SIDs.
-                    if self.sid_cache.len() < 256 {
-                        self.sid_cache.insert(sid, Arc::clone(&resolved));
+                    if sid_cache.len() < 256 {
+                        sid_cache.insert(sid.into(), Arc::clone(&resolved));
                     }
                     resolved
                 }
             });
+            let (name, image) = r.names();
+            if image.is_some() && devices_due {
+                *devices = super::proc_path::dos_devices();
+                *devices_at = Some(Instant::now());
+                devices_due = false;
+            }
             out.push(Proc {
                 pid: r.pid,
                 parent: r.parent,
-                name: r.name,
+                name,
                 create: r.create,
                 cpu,
                 mem: r.mem,
@@ -760,15 +932,17 @@ impl ProcCollector {
                 disk_write_total: r.disk_write,
                 ctx_switches: r.ctx_switches,
                 user,
-                package: r.package,
-                connections: counts.as_ref().map(|c| c.get(&r.pid).copied().unwrap_or(0)),
+                package: r.package(),
+                connections: counts.map(|c| c.get(&r.pid).copied().unwrap_or(0)),
                 // DOS path when a drive letter maps the volume; else the NT path as it is.
-                path: r
-                    .image
-                    .map(|nt| super::proc_path::dos_path(&nt, &self.devices).unwrap_or(nt)),
+                path: image.map(|nt| super::proc_path::dos_path(&nt, devices).unwrap_or(nt)),
             });
-        }
-        self.prev = next;
+            ControlFlow::Continue(())
+        })
+        .or_else(fail)?;
+        std::mem::swap(prev, prev_scratch);
+        self.prev_sys = Some((sys, now));
+        self.full_read = ext;
         Ok(out)
     }
 }
@@ -836,28 +1010,48 @@ mod tests {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
         let me = std::process::id();
         let mut c = ProcCollector::new();
-        let off = c.read(false).expect("read without sockets");
+        let off = c.read(false, true).expect("read without sockets");
         assert!(off.iter().all(|p| p.connections.is_none()));
         assert_eq!(c.conns_error(), None);
-        let on = c.read(true).expect("read with sockets");
+        let on = c.read(true, true).expect("read with sockets");
         let own = on.iter().find(|p| p.pid == me).expect("own process");
         assert!(own.connections.is_some_and(|n| n >= 1), "{own:?}");
         assert_eq!(c.conns_error(), None);
         drop(listener);
     }
 
+    /// The warm-up read fills only the rate counters; a class 5 read (`full = false`) has no
+    /// user, disk or path; going back to class 148 needs a new warm-up (its disk counters).
+    #[test]
+    fn prime_and_class_5_read() {
+        let mut c = ProcCollector::new();
+        c.prime(false).expect("prime");
+        assert!(c.primed(false));
+        assert!(!c.prev.is_empty());
+        assert_eq!(c.primed(true), !c.use_full);
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        let list = c.read(false, false).expect("class 5 read");
+        let me = list
+            .iter()
+            .find(|p| p.pid == std::process::id())
+            .expect("own process");
+        assert!(me.user.is_none() && me.path.is_none() && me.disk_read_total.is_none());
+        c.prime(true).expect("prime 148");
+        assert!(c.primed(true) && c.primed(false));
+    }
+
     /// PID reaproveitado (instante de criação diferente): não herda o tempo do processo antigo.
     #[test]
     fn pid_reaproveitado_nao_herda_o_tempo() {
         let mut c = ProcCollector::new();
-        c.read(false).expect("1ª leitura");
+        c.read(false, true).expect("1ª leitura");
         let me = std::process::id();
         // O "antigo" dono do PID tinha tempo 0 e outro instante de criação.
         let (create, ..) = c.prev[&me];
         c.prev
             .insert(me, (create.wrapping_add(1), 0, 0, 0, Some(0), Some(0)));
         std::thread::sleep(std::time::Duration::from_millis(50));
-        let list = c.read(false).expect("2ª leitura");
+        let list = c.read(false, true).expect("2ª leitura");
         let p = list
             .iter()
             .find(|p| p.pid == me)
@@ -1098,7 +1292,7 @@ mod tests {
             }
         });
         let mut c = ProcCollector::new();
-        c.read(false).expect("1ª leitura");
+        c.read(false, true).expect("1ª leitura");
         let t0 = std::time::Instant::now();
         let path = std::env::temp_dir().join(format!("wintop_io_{}.bin", std::process::id()));
         {
@@ -1111,7 +1305,7 @@ mod tests {
             f.sync_all().expect("sync");
         }
         std::thread::sleep(std::time::Duration::from_millis(1500));
-        let list = c.read(false).expect("2ª leitura");
+        let list = c.read(false, true).expect("2ª leitura");
         let secs = t0.elapsed().as_secs_f64();
         stop.store(true, Ordering::Relaxed);
         spin.join().expect("thread");
@@ -1137,11 +1331,11 @@ mod tests {
     #[test]
     fn lista_real_tem_o_proprio_processo() {
         let mut c = ProcCollector::new();
-        assert!(!c.primed());
-        c.read(false).expect("1ª leitura");
-        assert!(c.primed());
+        assert!(!c.primed(true));
+        c.read(false, true).expect("1ª leitura");
+        assert!(c.primed(true));
         std::thread::sleep(std::time::Duration::from_millis(200));
-        let list = c.read(false).expect("2ª leitura");
+        let list = c.read(false, true).expect("2ª leitura");
         let me = std::process::id();
         let p = list
             .iter()

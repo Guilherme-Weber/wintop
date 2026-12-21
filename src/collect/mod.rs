@@ -247,8 +247,8 @@ impl SlowCollectors {
         }
         // Aquecimento das taxas que acabaram de entrar em vista.
         let mut warm = false;
-        if want_procs && !self.procs.primed() {
-            let _ = guarded("process", || self.procs.read(view.conns));
+        if want_procs && !self.procs.primed(view.full_procs) {
+            let _ = guarded("process", || self.procs.prime(view.full_procs));
             warm = true;
         }
         if let Ok(g) = &mut self.gpu {
@@ -265,7 +265,8 @@ impl SlowCollectors {
         {
             return None;
         }
-        let procs = want_procs.then(|| guarded("process", || self.procs.read(view.conns)));
+        let procs =
+            want_procs.then(|| guarded("process", || self.procs.read(view.conns, view.full_procs)));
         let proc_conns = (want_procs && view.conns)
             .then(|| self.procs.conns_error())
             .flatten();
@@ -281,8 +282,9 @@ impl SlowCollectors {
                 .map(|mem| (game_pid, mem))
         };
         // Nomes dos processos: da lista recém-lida (aba aberta); senão o cache do coletor.
-        let names: Option<std::collections::HashMap<u32, String>> = match &procs {
-            Some(Ok(list)) => Some(list.iter().map(|p| (p.pid, p.name.clone())).collect()),
+        // Borrowed: no copy of every process name.
+        let names: Option<std::collections::HashMap<u32, &str>> = match &procs {
+            Some(Ok(list)) => Some(list.iter().map(|p| (p.pid, p.name.as_str())).collect()),
             _ => None,
         };
         let gpus = run("GPU PCIe", &mut self.gpu, |g| {

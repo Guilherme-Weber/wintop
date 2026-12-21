@@ -1852,6 +1852,7 @@ fn mouse_abas_cabecalho_linhas_e_rodinha() {
                 procs: false,
                 gpu: true,
                 conns: false,
+                full_procs: true,
             })]
         )
     );
@@ -3180,6 +3181,28 @@ fn path_column_shows_executable_path_and_name_stays_short() {
     assert!(pt.contains("Caminho"), "{pt}");
 }
 
+/// The class 148 process list (user, disk, path) is asked for only when something on screen
+/// shows it: the Processes tab, or the GPU tab with its `Path` column or detail drawer.
+#[test]
+fn full_process_info_only_when_shown() {
+    let mut st = tab_state(view::Tab::Processes);
+    assert!(st.view().full_procs);
+    st.proc_path_col = false;
+    assert!(
+        st.view().full_procs,
+        "Processes tab always (user, disk, detail)"
+    );
+    st.set_tab(view::Tab::Gpu);
+    assert!(
+        !st.view().full_procs,
+        "GPU tab without Path column: class 5"
+    );
+    st.proc_path_col = true;
+    assert!(st.view().full_procs);
+    st.set_tab(view::Tab::Overview);
+    assert!(!st.view().full_procs);
+}
+
 /// The socket tables are read only while the `Conns` column is on screen, and a table that
 /// cannot be read shows up as a failure instead of a count of 0.
 #[test]
@@ -3203,6 +3226,7 @@ fn conns_column_drives_collection_and_shows_table_failure() {
             procs: true,
             gpu: false,
             conns: true,
+            full_procs: true,
         })),
         "{eff:?}"
     );

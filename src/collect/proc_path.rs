@@ -46,17 +46,35 @@ const MAX_UNITS: usize = (u16::MAX as usize) / 2;
 
 /// NT image path of `pid` (`\Device\HarddiskVolume7\...`), without opening the process.
 fn nt_image_path(pid: u32) -> Result<String, String> {
+    // Almost every path fits on the stack; a longer one (or any failure) retries with the
+    // largest buffer a `UNICODE_STRING` can describe.
+    let mut small = [0u16; 512];
+    if let Ok(units) = query_image_name(pid, &mut small) {
+        return Ok(String::from_utf16_lossy(&small[..units]));
+    }
     let mut buf = vec![0u16; MAX_UNITS];
+    let units = query_image_name(pid, &mut buf)
+        .map_err(|st| format!("image path: NtQuerySystemInformation 0x{:08X}", st.0))?;
+    Ok(String::from_utf16_lossy(&buf[..units]))
+}
+
+/// One `SystemProcessIdInformation` call into `buf` (at most `MAX_UNITS`): the UTF-16 units
+/// written.
+fn query_image_name(
+    pid: u32,
+    buf: &mut [u16],
+) -> Result<usize, windows::Win32::Foundation::NTSTATUS> {
+    let cap = buf.len().min(MAX_UNITS);
     let mut info = ProcessIdInformation {
         process_id: HANDLE(std::ptr::without_provenance_mut(pid as usize)),
         image_name: UNICODE_STRING {
             Length: 0,
-            MaximumLength: (MAX_UNITS * 2) as u16,
+            MaximumLength: (cap * 2) as u16,
             Buffer: PWSTR(buf.as_mut_ptr()),
         },
     };
     // SAFETY: `info` is a local structure of the documented layout, with the size passed; its
-    // buffer is `buf`, alive for the call and `MaximumLength` bytes long.
+    // buffer is `buf`, alive for the call and at least `MaximumLength` bytes long.
     let st = unsafe {
         NtQuerySystemInformation(
             SYSTEM_PROCESS_ID_INFORMATION,
@@ -66,13 +84,9 @@ fn nt_image_path(pid: u32) -> Result<String, String> {
         )
     };
     if st.is_err() {
-        return Err(format!(
-            "image path: NtQuerySystemInformation 0x{:08X}",
-            st.0
-        ));
+        return Err(st);
     }
-    let units = (usize::from(info.image_name.Length) / 2).min(buf.len());
-    Ok(String::from_utf16_lossy(&buf[..units]))
+    Ok((usize::from(info.image_name.Length) / 2).min(cap))
 }
 
 /// DOS image path of `pid` (`C:\Program Files\...`), resolved through kernel
@@ -88,12 +102,13 @@ pub(crate) fn dos_devices() -> Vec<(char, String)> {
     // SAFETY: no preconditions.
     let mask = unsafe { GetLogicalDrives() };
     let mut out = Vec::new();
-    let mut target = vec![0u16; 1024];
+    let mut target = [0u16; 1024];
     for (i, letter) in ('A'..='Z').enumerate() {
         if mask & (1 << i) == 0 {
             continue;
         }
-        let name = crate::win::wide(&format!("{letter}:"));
+        // `X:` zero-terminated, on the stack.
+        let name = [letter as u16, u16::from(b':'), 0];
         // SAFETY: zero-terminated name; local buffer with its length.
         let n = unsafe { QueryDosDeviceW(PCWSTR(name.as_ptr()), Some(&mut target)) } as usize;
         if n == 0 {

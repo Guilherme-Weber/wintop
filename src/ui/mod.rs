@@ -137,7 +137,7 @@ pub fn run(
         glyphs::Glyphs::Braille
     };
     glyphs::set(symbols);
-    crate::debug::log("ui", &format!("graph symbols: {why}"));
+    crate::debug::debug_log!("ui", "graph symbols: {why}");
     // Harden our own portable Windows Terminal window (remove title-bar Settings menu item) and
     // apply `start_maximized` before entering the alternate screen.
     let wt_host = crate::terminal::portable_host();
@@ -154,15 +154,13 @@ pub fn run(
             .name("taskbar-pins".into())
             .spawn(|| {
                 let r = crate::install::repair_taskbar_pins();
-                crate::debug::log("ui", &format!("taskbar pins repaired: {r:?}"));
+                crate::debug::debug_log!("ui", "taskbar pins repaired: {r:?}");
             });
-        crate::debug::log(
+        crate::debug::debug_log!(
             "ui",
-            &format!(
-                "portable WT host pid={} hardened={locked} icon={} taskbar={taskbar}",
-                host.pid,
-                icon.is_some()
-            ),
+            "portable WT host pid={} hardened={locked} icon={} taskbar={taskbar}",
+            host.pid,
+            icon.is_some()
         );
         icon
     });
@@ -182,7 +180,7 @@ pub fn run(
     let is_tty = std::io::stdout().is_terminal();
     let caps = if is_tty {
         let probed = crate::terminal::caps::probe();
-        crate::debug::log("ui", &format!("terminal caps: {}", probed.summary()));
+        crate::debug::debug_log!("ui", "terminal caps: {}", probed.summary());
         probed
     } else {
         crate::terminal::caps::TerminalCaps::default()
@@ -236,7 +234,7 @@ pub fn run(
             ratatui_hook(info);
             restore_title(is_tty);
         } else {
-            crate::debug::log("panic", &format!("{info}"));
+            crate::debug::debug_log!("panic", "{info}");
         }
     }));
     set_paste(true);
@@ -329,7 +327,7 @@ fn handle_store_event(
             st.notice = cfg.warnings().first().cloned();
         }
         crate::config::StoreEvent::SaveFailed(e) => {
-            crate::debug::log("config", &format!("save failed: {e}"));
+            crate::debug::debug_log!("config", "save failed: {e}");
             st.notice = Some(e);
         }
         crate::config::StoreEvent::Reloaded => {}
@@ -1063,7 +1061,7 @@ fn poll_apply(
     };
     *applying = None;
     Some(r.map_err(|e| {
-        crate::debug::log("update", &format!("apply failed: {e}"));
+        crate::debug::debug_log!("update", "apply failed: {e}");
         st.modal = view::Modal::None;
         st.show_toast(format!("update failed: {e}"), true, Instant::now());
     }))
@@ -1255,6 +1253,7 @@ mod controller_tests {
                 procs: true,
                 gpu: false,
                 conns: false,
+                full_procs: true,
             })]
         );
         let _ = st.on_key(key(KeyCode::Char('/')), &[], false);

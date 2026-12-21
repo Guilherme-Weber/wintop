@@ -418,6 +418,10 @@ pub struct View {
     pub gpu: bool,
     /// The Processes tab shows the `Conns` column: only then the socket tables are read.
     pub conns: bool,
+    /// Something on screen needs the class 148 process fields (user, disk, path, package): the
+    /// Processes tab, or the GPU tab with its `Path` column or detail drawer. Otherwise the
+    /// lighter class 5 list is read.
+    pub full_procs: bool,
 }
 
 /// Categoria de uso da VRAM.

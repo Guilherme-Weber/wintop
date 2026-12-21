@@ -61,11 +61,16 @@ pub(super) struct Handle(OwnedHandle);
 
 impl Handle {
     pub(super) fn open(n: u32, access: u32) -> Option<Self> {
-        Self::open_path(&format!(r"\\.\PhysicalDrive{n}"), access)
+        Self::open_wide(&physical_drive_path(n), access)
     }
 
     fn open_path(path: &str, access: u32) -> Option<Self> {
-        let path = wide(path);
+        Self::open_wide(&wide(path), access)
+    }
+
+    /// `path` must end with a NUL.
+    fn open_wide(path: &[u16], access: u32) -> Option<Self> {
+        debug_assert_eq!(path.last(), Some(&0));
         // SAFETY: caminho terminado em zero; o handle passa a ter dono.
         unsafe {
             CreateFileW(
@@ -139,9 +144,17 @@ impl Handle {
 
     /// STORAGE_PROPERTY_QUERY { PropertyId, QueryType = PropertyStandardQuery, ... }.
     pub(super) fn property(&self, id: u32) -> Result<Vec<u8>, String> {
+        let mut out = vec![0u8; 1024];
+        let n = self.property_into(id, &mut out)?;
+        out.truncate(n);
+        Ok(out)
+    }
+
+    /// Like `property`, into a caller buffer (stack); returns the bytes written.
+    pub(super) fn property_into(&self, id: u32, out: &mut [u8]) -> Result<usize, String> {
         let mut q = [0u8; 12];
         q[..4].copy_from_slice(&id.to_le_bytes());
-        self.ioctl(IOCTL_STORAGE_QUERY_PROPERTY, Some(&q), 1024)
+        self.ioctl_into(IOCTL_STORAGE_QUERY_PROPERTY, Some(&q), out)
     }
 
     /// `Some(true)` acordado, `Some(false)` em repouso, `None` sem resposta.
@@ -152,6 +165,33 @@ impl Handle {
             .as_bool()
             .then(|| on.as_bool())
     }
+}
+
+/// `\\.\PhysicalDrive{n}` as NUL-terminated UTF-16 on the stack (`refresh` probes 64 numbers
+/// a minute). 17 prefix units + up to 10 digits + NUL fit in 28.
+fn physical_drive_path(n: u32) -> [u16; 28] {
+    let mut out = [0u16; 28];
+    let mut len = 0;
+    for c in r"\\.\PhysicalDrive".encode_utf16() {
+        out[len] = c;
+        len += 1;
+    }
+    let mut digits = [0u16; 10];
+    let mut count = 0;
+    let mut v = n;
+    loop {
+        digits[count] = u16::from(b'0') + (v % 10) as u16;
+        count += 1;
+        v /= 10;
+        if v == 0 {
+            break;
+        }
+    }
+    for &d in digits[..count].iter().rev() {
+        out[len] = d;
+        len += 1;
+    }
+    out
 }
 
 fn u32_at(b: &[u8], off: usize) -> Option<u32> {
@@ -495,13 +535,21 @@ impl Inventory {
     fn alive(&self) -> bool {
         match &self.handle {
             Some(h) => h.property(PROP_DEVICE).is_ok(),
-            None => Handle::open(self.number, 0).is_some_and(|h| {
-                let now = h.property(PROP_DEVICE).ok().and_then(|d| model_name(&d));
-                match (&self.desc_model, now) {
-                    (Some(m), Some(n)) => *m == n,
-                    _ => true,
-                }
-            }),
+            None => Handle::open(self.number, 0).is_some_and(|h| self.same_model(&h)),
+        }
+    }
+
+    /// A handle opened by number still reaches the disk this inventory describes (same
+    /// descriptor model; unknown on either side counts as the same).
+    fn same_model(&self, h: &Handle) -> bool {
+        let mut buf = [0u8; 1024];
+        let now = h
+            .property_into(PROP_DEVICE, &mut buf)
+            .ok()
+            .and_then(|n| model_name(&buf[..n]));
+        match (&self.desc_model, now) {
+            (Some(m), Some(n)) => *m == n,
+            _ => true,
         }
     }
 
@@ -515,13 +563,14 @@ impl Inventory {
         }
     }
 
-    /// Executa `f` com o handle de metadados (guardado ou aberto na hora para USB), devolvendo
-    /// `None` se o disco não puder ser aberto (já marcado como perdido). O handle guardado volta
-    /// ao inventário ao fim, a menos que o disco seja marcado como perdido durante `f`.
+    /// Runs `f` with the metadata handle (held, or opened now for USB), returning `None` if the
+    /// disk cannot be opened or a handle opened now reaches another disk (both mark it lost:
+    /// the number may belong to another disk now). The held handle goes back to the inventory
+    /// unless the disk is marked lost during `f`.
     pub(super) fn with_handle<R>(&mut self, f: impl FnOnce(&mut Self, &Handle) -> R) -> Option<R> {
         let held = self.handle.take();
         let temp = if held.is_none() {
-            Handle::open(self.number, 0)
+            Handle::open(self.number, 0).filter(|h| self.same_model(h))
         } else {
             None
         };
@@ -906,6 +955,16 @@ impl DiskCollector {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn physical_drive_path_matches_format() {
+        for n in [0, 7, 10, 63, 1234, u32::MAX] {
+            let p = physical_drive_path(n);
+            let expected = wide(&format!(r"\\.\PhysicalDrive{n}"));
+            assert_eq!(&p[..expected.len()], &expected[..], "{n}");
+            assert!(p[expected.len()..].iter().all(|&c| c == 0));
+        }
+    }
 
     #[test]
     fn fuzz_layout_descritor_e_extensoes() {
