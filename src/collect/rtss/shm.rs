@@ -84,12 +84,19 @@ pub(super) fn read_apps(v: &SharedView) -> Result<(Vec<App>, Option<u32>, u32), 
     read_apps_at(v, || unsafe { GetTickCount() })
 }
 
-/// Como `read_apps`, com o relógio dado (o fuzz usa um instante fixo: sementes reproduzíveis).
-pub(super) fn read_apps_at(
-    v: &SharedView,
-    tick: impl Fn() -> u32,
-) -> Result<(Vec<App>, Option<u32>, u32), String> {
-    let oob = || "RTSS shared memory read out of bounds".to_string();
+fn oob() -> String {
+    "RTSS shared memory read out of bounds".to_string()
+}
+
+/// Validated header: version, entry size, array offset and entry count (capped at `MAX_APPS`).
+struct Header {
+    ver: u32,
+    esize: usize,
+    arr: usize,
+    count: usize,
+}
+
+fn header(v: &SharedView) -> Result<Header, String> {
     let sig = v.u32_at(0).ok_or_else(oob)?;
     if sig == RTSS_DEAD {
         return Err("RTSS is shutting down".into());
@@ -111,6 +118,25 @@ pub(super) fn read_apps_at(
     if esize < E_FRAME_TIME + 4 {
         return Err(format!("RTSS app entry of {esize} bytes is too small"));
     }
+    Ok(Header {
+        ver,
+        esize,
+        arr,
+        count,
+    })
+}
+
+/// Como `read_apps`, com o relógio dado (o fuzz usa um instante fixo: sementes reproduzíveis).
+pub(super) fn read_apps_at(
+    v: &SharedView,
+    tick: impl Fn() -> u32,
+) -> Result<(Vec<App>, Option<u32>, u32), String> {
+    let Header {
+        ver,
+        esize,
+        arr,
+        count,
+    } = header(v)?;
     let has_res = ver >= V2_20 && esize >= E_RES_Y + 4;
     let has_gpu = ver >= V2_21 && esize >= E_GPU_FRAME + 4;
     let fg = if ver >= V2_16 {
@@ -125,8 +151,9 @@ pub(super) fn read_apps_at(
         if pid == 0 {
             continue;
         }
-        let name = v.cstr(e + E_NAME, 260).ok_or_else(oob)?;
-        let name = name.rsplit('\\').next().unwrap_or(&name).to_string();
+        let name = v
+            .cstr_file_name(e + E_NAME, crate::shm::MAX_CSTR)
+            .ok_or_else(oob)?;
         let t0 = v.u32_at(e + E_TIME0).ok_or_else(oob)?;
         let t1 = v.u32_at(e + E_TIME1).ok_or_else(oob)?;
         let frames = v.u32_at(e + E_FRAMES).ok_or_else(oob)?;
@@ -174,19 +201,28 @@ pub(super) fn is_ignored(list: &[String], name: &str) -> bool {
 
 /// Jogo atual: ativo, com API 3D e fora da lista de ignorados (e nunca o próprio terminal host);
 /// o primeiro plano desempata, senão o de maior FPS (varredura única, sem alocar `Vec`).
+#[cfg(test)]
 pub(super) fn select_game<'a>(
     apps: &'a [App],
     fg: Option<u32>,
     ignored: &[String],
     host_pid: Option<u32>,
 ) -> Option<&'a App> {
+    select_game_by(apps, fg, |a| {
+        host_pid == Some(a.pid) || is_ignored(ignored, &a.name)
+    })
+}
+
+/// `select_game` with the ignore decision already made (`skip`), so a caller that classified
+/// the apps once does not match the names again.
+pub(super) fn select_game_by<'a>(
+    apps: &'a [App],
+    fg: Option<u32>,
+    skip: impl Fn(&App) -> bool,
+) -> Option<&'a App> {
     let mut best: Option<&'a App> = None;
     for a in apps {
-        if a.api == 0
-            || !a.age_ms.is_some_and(|m| m < ACTIVE_MS)
-            || host_pid == Some(a.pid)
-            || is_ignored(ignored, &a.name)
-        {
+        if a.api == 0 || !a.age_ms.is_some_and(|m| m < ACTIVE_MS) || skip(a) {
             continue;
         }
         if Some(a.pid) == fg {
@@ -203,8 +239,21 @@ pub(super) fn select_game<'a>(
 /// RTSS): a última checagem antes de abrir um processo sob demanda.
 pub fn hooked_now() -> Result<Vec<u32>, String> {
     let v = SharedView::open(SHM_NAME).ok_or("RTSS shared memory unavailable")?;
-    let (apps, _, _) = read_apps(&v)?;
-    Ok(apps.iter().map(|a| a.pid).collect())
+    hooked_pids(&v)
+}
+
+/// PIDs of the app entries (`E_PID` only: no name, clock or frame fields).
+pub(super) fn hooked_pids(v: &SharedView) -> Result<Vec<u32>, String> {
+    let h = header(v)?;
+    let mut pids = Vec::new();
+    for i in 0..h.count {
+        let e = v.entry(h.arr, i, h.esize).ok_or_else(oob)?;
+        let pid = v.u32_at(e + E_PID).ok_or_else(oob)?;
+        if pid != 0 {
+            pids.push(pid);
+        }
+    }
+    Ok(pids)
 }
 
 /// Caminho do `RTSS.exe` no registro (visão de 32 bits), validado como caminho local absoluto.

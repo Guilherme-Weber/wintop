@@ -913,7 +913,7 @@ impl Slow {
 impl Fps {
     pub fn visit(&self, v: &mut dyn Visitor) {
         v.section("rtss", "FPS (RTSS)");
-        metric(v, "status", "RTSS", &self.rtss, Clone::clone);
+        metric(v, "status", "RTSS", &self.rtss, ToString::to_string);
         metric(v, "pipe", "Frametime pipe", &self.pipe, |(n, c)| {
             format!("{n} instances, {c} clients")
         });

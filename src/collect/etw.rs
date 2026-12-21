@@ -8,12 +8,16 @@
 //!   `PCLStatsEventV3` com `Marker` = 22 (`NUM_PRESENTS_IN_BATCH`) e `Value` = frames
 //!   apresentados por frame real (o multiplicador do frame gen).
 //!
-//! Os dois providers são ligados com filtro de PID (só o jogo) e os eventos são lidos sem o TDH:
+//! The providers are enabled with a PID filter (the game only) and, for DXGI and
+//! `Intel-PresentMon`, an event-ID filter (only the events read here; PID-only if Windows
+//! rejects it). The consumer thread batches the events and hands them to the collector once per
+//! delivered buffer. Os eventos são lidos sem o TDH:
 //! o payload do DXGI pelo layout do manifesto e os do TraceLogging pelos metadados que vêm no
 //! próprio evento (`EVENT_HEADER_EXT_TYPE_EVENT_SCHEMA_TL`). Ligar o PCL faz o jogo emitir
 //! também o "ping" de latência (mensagem ou tecla F13-F15 para a própria janela, a cada
 //! 100-300 ms), como com o overlay da NVIDIA ou o FrameView.
 
+use std::cell::RefCell;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
@@ -22,12 +26,12 @@ use windows::Win32::Foundation::{ERROR_SUCCESS, FILETIME, WIN32_ERROR};
 use windows::Win32::System::Diagnostics::Etw::{
     CONTROLTRACE_HANDLE, CloseTrace, ControlTraceW, ENABLE_TRACE_PARAMETERS,
     ENABLE_TRACE_PARAMETERS_VERSION_2, EVENT_CONTROL_CODE_DISABLE_PROVIDER,
-    EVENT_CONTROL_CODE_ENABLE_PROVIDER, EVENT_FILTER_DESCRIPTOR, EVENT_FILTER_TYPE_PID,
-    EVENT_HEADER_EXT_TYPE_EVENT_SCHEMA_TL, EVENT_HEADER_FLAG_32_BIT_HEADER, EVENT_RECORD,
-    EVENT_TRACE_CONTROL_STOP, EVENT_TRACE_LOGFILEW, EVENT_TRACE_PROPERTIES,
+    EVENT_CONTROL_CODE_ENABLE_PROVIDER, EVENT_FILTER_DESCRIPTOR, EVENT_FILTER_TYPE_EVENT_ID,
+    EVENT_FILTER_TYPE_PID, EVENT_HEADER_EXT_TYPE_EVENT_SCHEMA_TL, EVENT_HEADER_FLAG_32_BIT_HEADER,
+    EVENT_RECORD, EVENT_TRACE_CONTROL_STOP, EVENT_TRACE_LOGFILEW, EVENT_TRACE_PROPERTIES,
     EVENT_TRACE_REAL_TIME_MODE, EnableTraceEx2, OpenTraceW, PROCESS_TRACE_MODE_EVENT_RECORD,
     PROCESS_TRACE_MODE_RAW_TIMESTAMP, PROCESS_TRACE_MODE_REAL_TIME, ProcessTrace, StartTraceW,
-    WNODE_FLAG_TRACED_GUID,
+    TRACE_LEVEL_INFORMATION, TRACE_LEVEL_VERBOSE, WNODE_FLAG_TRACED_GUID,
 };
 use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 use windows::core::{GUID, PCWSTR, PWSTR};
@@ -117,6 +121,50 @@ struct Shared {
     /// além do filtro de PID do próprio ETW.
     target: AtomicU32,
     inbox: Mutex<Inbox>,
+    /// QPC ticks after which the consumer hands its batch over even if no buffer callback came.
+    flush_ticks: i64,
+}
+
+impl Shared {
+    /// Moves the consumer's batch into the inbox under one lock; past `MAX_INBOX` the rest is
+    /// counted as dropped. `batch` keeps its capacity.
+    fn hand_over(&self, batch: &mut Vec<Event>) {
+        if batch.is_empty() {
+            return;
+        }
+        let mut inbox = self.inbox.lock().unwrap_or_else(PoisonError::into_inner);
+        let take = MAX_INBOX
+            .saturating_sub(inbox.events.len())
+            .min(batch.len());
+        inbox.dropped += (batch.len() - take) as u64;
+        inbox.events.extend_from_slice(&batch[..take]);
+        batch.clear();
+    }
+}
+
+/// Events classified on the consumer thread and not handed over yet (`QPC` of the first one).
+/// Only the `etw` consumer thread touches it: `on_event` fills it, `on_buffer` (after every
+/// delivered buffer, ~10 per second), a full batch, an old batch or the end of `ProcessTrace`
+/// empty it.
+struct Batch {
+    events: Vec<Event>,
+    first_qpc: i64,
+}
+
+thread_local! {
+    static BATCH: RefCell<Batch> = const {
+        RefCell::new(Batch {
+            events: Vec::new(),
+            first_qpc: 0,
+        })
+    };
+}
+
+/// Batch size handed over at once even before the buffer callback (bounds the batch memory).
+const MAX_BATCH: usize = 1024;
+
+fn hand_over_batch(shared: &Shared) {
+    BATCH.with_borrow_mut(|b| shared.hand_over(&mut b.events));
 }
 
 // --- Leitura dos eventos (sem TDH) ---
@@ -168,21 +216,40 @@ fn cstr<'a>(m: &'a [u8], pos: &mut usize) -> Option<&'a [u8]> {
 /// Campo de tamanho fixo de um evento TraceLogging: (nome, deslocamento no payload, tamanho).
 type Field<'a> = (&'a [u8], usize, usize);
 
+/// Top-level fields read per TraceLogging event; later ones are not read (the PCL markers use
+/// the first three).
+const MAX_TL_FIELDS: usize = 16;
+
+/// The fixed-size fields of a TraceLogging event, on the stack (one per frame marker: no heap).
+struct TlFields<'a> {
+    list: [Field<'a>; MAX_TL_FIELDS],
+    len: usize,
+}
+
+impl<'a> TlFields<'a> {
+    fn as_slice(&self) -> &[Field<'a>] {
+        &self.list[..self.len]
+    }
+}
+
 /// Evento TraceLogging: nome e os campos de topo de tamanho fixo `(nome, deslocamento, tamanho)`
-/// no payload, até o primeiro de tamanho variável (ou array).
+/// no payload, até o primeiro de tamanho variável (ou array), at most `MAX_TL_FIELDS`.
 ///
 /// Metadados: `UINT16 TotalSize; UINT8 Extension[] (continua com 0x80); char Name[];` e, por
 /// campo, `char Name[]; UINT8 InType (0x80: segue OutType); [UINT8 OutType (0x80: segue a tag,
 /// 1-4 bytes)]`. `InType & 0x60` = array.
-fn tl_fields(meta: &[u8], ptr64: bool) -> Option<(&[u8], Vec<Field<'_>>)> {
+fn tl_fields(meta: &[u8], ptr64: bool) -> Option<(&[u8], TlFields<'_>)> {
     let total = usize::from(u16::from_le_bytes(meta.get(..2)?.try_into().ok()?));
     let meta = meta.get(..total.min(meta.len()))?;
     let mut pos = 2;
     chained(meta, &mut pos, 8)?;
     let name = cstr(meta, &mut pos)?;
-    let mut fields = Vec::new();
+    let mut fields = TlFields {
+        list: [(&[][..], 0, 0); MAX_TL_FIELDS],
+        len: 0,
+    };
     let mut off = 0usize;
-    while pos < meta.len() && fields.len() < 16 {
+    while pos < meta.len() && fields.len < MAX_TL_FIELDS {
         let fname = cstr(meta, &mut pos)?;
         let in_type = *meta.get(pos)?;
         pos += 1;
@@ -199,7 +266,8 @@ fn tl_fields(meta: &[u8], ptr64: bool) -> Option<(&[u8], Vec<Field<'_>>)> {
         let Some(size) = tl_size(in_type & 0x1F, ptr64) else {
             break;
         };
-        fields.push((fname, off, size));
+        fields.list[fields.len] = (fname, off, size);
+        fields.len += 1;
         off = off.checked_add(size)?;
     }
     Some((name, fields))
@@ -265,8 +333,9 @@ fn classify(provider: &GUID, id: u16, ptr64: bool, data: &[u8], tl: Option<&[u8]
         return None;
     }
     let (name, fields) = tl_fields(tl?, ptr64)?;
-    let marker = tl_int(&fields, data, b"Marker")?;
-    let frame_id = tl_int(&fields, data, b"FrameID").filter(|&id| id > 0);
+    let fields = fields.as_slice();
+    let marker = tl_int(fields, data, b"Marker")?;
+    let frame_id = tl_int(fields, data, b"FrameID").filter(|&id| id > 0);
     match (name, marker) {
         (b"PCLStatsEvent" | b"PCLStatsEventV2", MARKER_SIM_START) => {
             Some(Kind::SimStart { frame_id })
@@ -280,7 +349,7 @@ fn classify(provider: &GUID, id: u16, ptr64: bool, data: &[u8], tl: Option<&[u8]
         (b"PCLStatsEventV3", MARKER_PRESENTS_IN_BATCH) => {
             // `Value` é Int32 (lido sem sinal): negativo vira >= 2^31 e, como o absurdo, não
             // passa do filtro; campo maior que 32 bits é recusado.
-            let v = u32::try_from(tl_int(&fields, data, b"Value")?).ok()?;
+            let v = u32::try_from(tl_int(fields, data, b"Value")?).ok()?;
             (1..=16).contains(&v).then_some(Kind::Multiplier(v))
         }
         _ => None,
@@ -334,21 +403,63 @@ unsafe extern "system" fn on_event(r: *mut EVENT_RECORD) {
         let Some(kind) = classify(&h.ProviderId, h.EventDescriptor.Id, ptr64, data, tl) else {
             return;
         };
-        let mut inbox = shared.inbox.lock().unwrap_or_else(PoisonError::into_inner);
-        if inbox.events.len() >= MAX_INBOX {
-            inbox.dropped += 1;
-        } else {
-            inbox.events.push(Event {
-                pid: h.ProcessId,
-                tid: h.ThreadId,
-                qpc: h.TimeStamp,
-                kind,
-            });
-        }
+        let ev = Event {
+            pid: h.ProcessId,
+            tid: h.ThreadId,
+            qpc: h.TimeStamp,
+            kind,
+        };
+        BATCH.with_borrow_mut(|b| {
+            if b.events.is_empty() {
+                b.first_qpc = ev.qpc;
+            }
+            b.events.push(ev);
+            // Normally `on_buffer` hands the batch over; these bound its size and age if it
+            // does not come.
+            if b.events.len() >= MAX_BATCH
+                || ev.qpc.saturating_sub(b.first_qpc) >= shared.flush_ticks
+            {
+                shared.hand_over(&mut b.events);
+            }
+        });
     }));
 }
 
+/// After ETW delivered all events of a buffer: hand the batch to the collector (one lock per
+/// buffer instead of one per event). Returns TRUE to keep processing.
+unsafe extern "system" fn on_buffer(log: *mut EVENT_TRACE_LOGFILEW) -> u32 {
+    if log.is_null() {
+        return 1;
+    }
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        // SAFETY: ETW passes the consumer's own `EVENT_TRACE_LOGFILEW`, valid during the call.
+        let ctx = unsafe { (*log).Context };
+        if ctx.is_null() {
+            return;
+        }
+        // SAFETY: `Context` = the `Shared` of the `Arc` the consumer thread holds until
+        // `ProcessTrace` returns (same pointer as the events' `UserContext`).
+        hand_over_batch(unsafe { &*ctx.cast::<Shared>() });
+    }));
+    1
+}
+
 // --- Sessão ---
+
+/// Event IDs per event-ID filter (the most any provider here asks for).
+const MAX_FILTER_IDS: usize = 3;
+
+/// `EVENT_FILTER_EVENT_ID` with `FilterIn` = TRUE for up to `MAX_FILTER_IDS` IDs, as
+/// little-endian 16-bit words (`FilterIn` u8 + `Reserved` u8, `Count` u16, `Events[Count]` u16:
+/// offsets 0, 1, 2 and 4, 2-byte alignment), and its size `FIELD_OFFSET(Events[Count])`.
+fn event_id_filter(ids: &[u16]) -> ([u16; 2 + MAX_FILTER_IDS], u32) {
+    let n = ids.len().min(MAX_FILTER_IDS);
+    let mut f = [0u16; 2 + MAX_FILTER_IDS];
+    f[0] = 1; // FilterIn = TRUE, Reserved = 0
+    f[1] = n as u16;
+    f[2..2 + n].copy_from_slice(&ids[..n]);
+    (f, (4 + 2 * n) as u32)
+}
 
 /// Buffer de `EVENT_TRACE_PROPERTIES` com espaço para o nome da sessão.
 fn props_buf(name: &[u16]) -> Vec<u64> {
@@ -430,7 +541,11 @@ impl Session {
         let mut freq = 0i64;
         // SAFETY: saída local.
         let _ = unsafe { QueryPerformanceFrequency(&raw mut freq) };
-        let shared = Arc::new(Shared::default());
+        let shared = Arc::new(Shared {
+            // Two flush periods: a batch never waits longer for a missing buffer callback.
+            flush_ticks: (freq.max(1) * i64::from(2 * FLUSH_MS) / 1000).max(1),
+            ..Shared::default()
+        });
         let ctx = Arc::clone(&shared);
         let (tx, rx) = std::sync::mpsc::channel();
         let consumer_name = name.clone();
@@ -448,6 +563,7 @@ impl Session {
                     // Carimbos em QPC cru (sem isso o ETW converte para FILETIME).
                     | PROCESS_TRACE_MODE_RAW_TIMESTAMP;
                 log.Anonymous2.EventRecordCallback = Some(on_event);
+                log.BufferCallback = Some(on_buffer);
                 // SAFETY: estrutura local preenchida; nome e contexto vivos até o fim da thread.
                 let h = unsafe { OpenTraceW(&raw mut log) };
                 let ok = h.Value != u64::MAX;
@@ -460,6 +576,8 @@ impl Session {
                     // SAFETY: handle aberto acima.
                     let _ = unsafe { CloseTrace(h) };
                 }
+                // Whatever the last buffer left behind (the session stopped).
+                hand_over_batch(&ctx);
                 drop(ctx);
             })
             .map_err(|e| format!("ETW consumer thread: {e}"));
@@ -478,17 +596,27 @@ impl Session {
         Ok(s)
     }
 
-    fn enable(&self, guid: &GUID, pid: Option<u32>) -> WIN32_ERROR {
+    /// Enables `guid` for `pid` (PID filter), and with a non-empty `ids` also an event-ID filter
+    /// so the provider drops the other events before they are written. `None` disables it.
+    fn enable(&self, guid: &GUID, pid: Option<u32>, level: u8, ids: &[u16]) -> WIN32_ERROR {
         let pids = [pid.unwrap_or(0)];
-        let mut filter = EVENT_FILTER_DESCRIPTOR {
-            Ptr: pids.as_ptr() as u64,
-            Size: 4,
-            Type: EVENT_FILTER_TYPE_PID,
-        };
+        let (id_filter, id_size) = event_id_filter(ids);
+        let mut filters = [
+            EVENT_FILTER_DESCRIPTOR {
+                Ptr: pids.as_ptr() as u64,
+                Size: 4,
+                Type: EVENT_FILTER_TYPE_PID,
+            },
+            EVENT_FILTER_DESCRIPTOR {
+                Ptr: id_filter.as_ptr() as u64,
+                Size: id_size,
+                Type: EVENT_FILTER_TYPE_EVENT_ID,
+            },
+        ];
         let params = ENABLE_TRACE_PARAMETERS {
             Version: ENABLE_TRACE_PARAMETERS_VERSION_2,
-            EnableFilterDesc: &raw mut filter,
-            FilterDescCount: 1,
+            EnableFilterDesc: filters.as_mut_ptr(),
+            FilterDescCount: if ids.is_empty() { 1 } else { 2 },
             ..Default::default()
         };
         let code = if pid.is_some() {
@@ -496,19 +624,41 @@ impl Session {
         } else {
             EVENT_CONTROL_CODE_DISABLE_PROVIDER
         };
-        // SAFETY: sessão aberta; parâmetros e filtro vivos durante a chamada.
+        // SAFETY: sessão aberta; `params`, `filters` e os dados apontados (`pids`, `id_filter`)
+        // vivos na pilha durante a chamada (o ETW copia os filtros).
         unsafe {
             EnableTraceEx2(
                 self.handle,
                 guid,
                 code.0,
-                5, // TRACE_LEVEL_VERBOSE (os eventos do PCL não têm nível: 5)
+                level,
                 0,
                 0,
                 0,
                 pid.map(|_| &raw const params),
             )
         }
+    }
+
+    /// Enables `guid` for `pid` with the event-ID filter, or with the PID filter only (all
+    /// events, `TRACE_LEVEL_VERBOSE`) if this Windows rejects it: `classify` drops the rest.
+    fn enable_filtered(&self, guid: &GUID, pid: u32, level: u8, ids: &[u16]) -> WIN32_ERROR {
+        let e = self.enable(guid, Some(pid), level, ids);
+        if e == ERROR_SUCCESS || ids.is_empty() {
+            return e;
+        }
+        crate::debug::log(
+            "etw",
+            &format!(
+                "event-ID filter rejected ({}): PID filter only",
+                windows::core::Error::from_hresult(e.to_hresult()).message()
+            ),
+        );
+        self.enable(guid, Some(pid), TRACE_LEVEL_VERBOSE as u8, &[])
+    }
+
+    fn disable(&self, guid: &GUID) {
+        let _ = self.enable(guid, None, 0, &[]);
     }
 
     /// Liga os providers só para `pid` (ou desliga tudo com `None`). Troca de jogo = desliga e
@@ -518,23 +668,34 @@ impl Session {
             return Ok(());
         }
         if self.target.is_some() {
-            let _ = self.enable(&DXGI, None);
-            let _ = self.enable(&PCL, None);
-            let _ = self.enable(&INTEL_PRESENTMON, None);
+            self.disable(&DXGI);
+            self.disable(&PCL);
+            self.disable(&INTEL_PRESENTMON);
         }
         self.shared
             .target
             .store(pid.unwrap_or(0), Ordering::Relaxed);
         self.target = pid;
-        if pid.is_none() {
+        let Some(pid) = pid else {
             return Ok(());
-        }
-        let e = self.enable(&DXGI, pid);
+        };
+        let e = self.enable_filtered(
+            &DXGI,
+            pid,
+            TRACE_LEVEL_INFORMATION as u8,
+            &[DXGI_PRESENT_START, DXGI_PRESENT_STOP],
+        );
         if e == ERROR_SUCCESS {
             // PCL (Reflex) e Intel-PresentMon (FSR FG, XeSS-FG, AFMF) só existem em jogos que os
-            // registram: falha ao ligar não é erro da fonte.
-            let _ = self.enable(&PCL, pid);
-            let _ = self.enable(&INTEL_PRESENTMON, pid);
+            // registram: falha ao ligar não é erro da fonte. PCL events are TraceLogging (all
+            // with ID 0 and no level): PID filter and `TRACE_LEVEL_VERBOSE` only.
+            let _ = self.enable(&PCL, Some(pid), TRACE_LEVEL_VERBOSE as u8, &[]);
+            let _ = self.enable_filtered(
+                &INTEL_PRESENTMON,
+                pid,
+                TRACE_LEVEL_VERBOSE as u8,
+                &[PM_PRESENT_FRAME_TYPE, PM_FLIP_FRAME_TYPE, PM_APP_SIM_START],
+            );
             Ok(())
         } else {
             self.target = None;
@@ -584,9 +745,9 @@ pub fn ticks_us(ticks: i64, freq: i64) -> u64 {
 
 impl Drop for Session {
     fn drop(&mut self) {
-        let _ = self.enable(&DXGI, None);
-        let _ = self.enable(&PCL, None);
-        let _ = self.enable(&INTEL_PRESENTMON, None);
+        self.disable(&DXGI);
+        self.disable(&PCL);
+        self.disable(&INTEL_PRESENTMON);
         let mut buf = props_buf(&self.name);
         // SAFETY: sessão iniciada por este processo; propriedades num buffer próprio.
         let _ = unsafe {
@@ -808,7 +969,117 @@ pub(crate) mod tests {
         m[..2].copy_from_slice(&n.to_le_bytes());
         let (name, f) = tl_fields(&m, true).expect("metadados");
         assert_eq!(name, b"Ev");
-        assert_eq!(f, vec![(&b"Marker"[..], 0, 4)]);
+        assert_eq!(f.as_slice(), [(&b"Marker"[..], 0, 4)]);
+    }
+
+    /// More top-level fields than the stack array holds: the first `MAX_TL_FIELDS` are kept
+    /// (their offsets unchanged), the rest are not read, nothing panics.
+    #[test]
+    fn metadata_with_more_fields_than_the_stack_array() {
+        let names: Vec<String> = (0..MAX_TL_FIELDS + 4).map(|i| format!("F{i}")).collect();
+        let fields: Vec<(&str, u8)> = names.iter().map(|n| (n.as_str(), 8)).collect();
+        let m = tl_meta("Ev", &fields);
+        let (_, f) = tl_fields(&m, true).expect("metadata");
+        assert_eq!(f.as_slice().len(), MAX_TL_FIELDS);
+        for (i, &(name, off, size)) in f.as_slice().iter().enumerate() {
+            assert_eq!((name, off, size), (names[i].as_bytes(), 4 * i, 4));
+        }
+    }
+
+    /// Runs for every frame marker on the ETW consumer thread (thousands per second at high
+    /// FPS): classifying DXGI, PCL and Intel-PresentMon events never touches the heap.
+    #[test]
+    fn classify_does_not_allocate() {
+        let (m1, d1) = pcl_v1(5, 77);
+        let (m3, d3) = pcl_v3(22, 77, 3);
+        let mut present = 0x1234_u64.to_le_bytes().to_vec();
+        present.extend(0u32.to_le_bytes());
+        let (kinds, n) = crate::alloc_count::allocations(|| {
+            [
+                classify(&PCL, 0, true, &d1, Some(&m1)),
+                classify(&PCL, 0, true, &d3, Some(&m3)),
+                classify(&DXGI, DXGI_PRESENT_START, true, &present, None),
+                classify(&DXGI, DXGI_PRESENT_STOP, true, &0i32.to_le_bytes(), None),
+                classify(
+                    &INTEL_PRESENTMON,
+                    PM_APP_SIM_START,
+                    true,
+                    &[1, 0, 0, 0],
+                    None,
+                ),
+            ]
+        });
+        assert_eq!(n, 0, "classify allocated {n} time(s)");
+        assert_eq!(
+            kinds,
+            [
+                Some(Kind::PresentEnd { frame_id: 77 }),
+                Some(Kind::Multiplier(3)),
+                Some(Kind::Present { swapchain: 0x1234 }),
+                Some(Kind::PresentStop { ok: true }),
+                Some(Kind::PmSimStart),
+            ]
+        );
+    }
+
+    /// The event-ID filter words have the exact bytes of `EVENT_FILTER_EVENT_ID` (header plus
+    /// `Count` IDs) and the size ETW expects (`FIELD_OFFSET(Events[Count])`).
+    #[test]
+    fn event_id_filter_matches_the_windows_layout() {
+        use windows::Win32::System::Diagnostics::Etw::EVENT_FILTER_EVENT_ID;
+        assert_eq!(std::mem::offset_of!(EVENT_FILTER_EVENT_ID, Count), 2);
+        assert_eq!(std::mem::offset_of!(EVENT_FILTER_EVENT_ID, Events), 4);
+        assert_eq!(align_of::<EVENT_FILTER_EVENT_ID>(), align_of::<u16>());
+        let bytes = |w: &[u16]| -> Vec<u8> { w.iter().flat_map(|x| x.to_le_bytes()).collect() };
+        let (f, size) = event_id_filter(&[DXGI_PRESENT_START, DXGI_PRESENT_STOP]);
+        assert_eq!(size, 8);
+        assert_eq!(bytes(&f)[..size as usize], [1, 0, 2, 0, 42, 0, 43, 0]);
+        let (f, size) =
+            event_id_filter(&[PM_PRESENT_FRAME_TYPE, PM_FLIP_FRAME_TYPE, PM_APP_SIM_START]);
+        assert_eq!(size, 10);
+        assert_eq!(
+            bytes(&f)[..size as usize],
+            [1, 0, 3, 0, 1, 0, 2, 0, 0x34, 0]
+        );
+        // One ID: the same bytes as the Windows struct with `Count` = 1.
+        let one = EVENT_FILTER_EVENT_ID {
+            FilterIn: 1,
+            Reserved: 0,
+            Count: 1,
+            Events: [DXGI_PRESENT_START],
+        };
+        let (f, size) = event_id_filter(&[DXGI_PRESENT_START]);
+        assert_eq!(size as usize, size_of::<EVENT_FILTER_EVENT_ID>());
+        let mut want = vec![one.FilterIn, one.Reserved];
+        want.extend(one.Count.to_le_bytes());
+        want.extend(one.Events[0].to_le_bytes());
+        assert_eq!(bytes(&f)[..size as usize], want[..]);
+    }
+
+    /// The consumer hands its batch over in one piece, keeps the batch capacity, and never grows
+    /// the inbox past `MAX_INBOX` (the excess is counted).
+    #[test]
+    fn batch_hand_over_caps_the_inbox() {
+        let shared = Shared::default();
+        let ev = Event {
+            pid: 1,
+            tid: 2,
+            qpc: 3,
+            kind: Kind::PmSimStart,
+        };
+        let mut batch = vec![ev; 10];
+        shared.hand_over(&mut batch);
+        assert!(batch.is_empty() && batch.capacity() >= 10);
+        shared
+            .inbox
+            .lock()
+            .expect("inbox")
+            .events
+            .resize(MAX_INBOX - 4, ev);
+        batch.extend([ev; 10]);
+        shared.hand_over(&mut batch);
+        let inbox = shared.inbox.lock().expect("inbox");
+        assert_eq!((inbox.events.len(), inbox.dropped), (MAX_INBOX, 6));
     }
 
     #[test]
@@ -874,8 +1145,8 @@ pub(crate) mod tests {
             let _ = classify(&DXGI, 42, ptr64, data, None);
             let _ = classify(&DXGI, 43, ptr64, data, None);
             if let Some((_, f)) = tl_fields(meta, ptr64) {
-                assert!(f.len() <= 16);
-                for (_, off, size) in f {
+                assert!(f.as_slice().len() <= MAX_TL_FIELDS);
+                for &(_, off, size) in f.as_slice() {
                     assert!(size <= 16 && off <= 16 * 16);
                 }
             }
@@ -904,11 +1175,13 @@ pub(crate) mod tests {
         let mut ages = Vec::new();
         while t.elapsed() < std::time::Duration::from_secs(3) {
             std::thread::sleep(std::time::Duration::from_millis(50));
-            let n0 = ev.len();
-            s.drain(&mut ev);
-            if let Some(last) = ev[n0..].last() {
+            // `drain` replaces its output: collect each delivery into the running total.
+            let mut got = Vec::new();
+            s.drain(&mut got);
+            if let Some(last) = got.last() {
                 ages.push(s.age_us(last.qpc));
             }
+            ev.extend(got);
         }
         let _ = child.kill();
         let _ = child.wait();

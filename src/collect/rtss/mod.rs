@@ -1,7 +1,8 @@
 //! FPS pelo RTSS e ETW (thread própria): Shared Memory RTSSSharedMemoryV2 (shm.rs), pipe de
 //! frametime (pipe.rs) e agregação de frames/lows/frame gen (ETW + pipe + Shared Memory).
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
@@ -22,7 +23,7 @@ use pipe::PipeServer;
 pub(crate) use shm::exe_path;
 pub use shm::hooked_now;
 use shm::{
-    ACTIVE_MS, App, MAX_APPS, SHM_NAME, api_name, is_ignored, read_apps, select_game, start_rtss,
+    ACTIVE_MS, App, MAX_APPS, SHM_NAME, api_name, is_ignored, read_apps, select_game_by, start_rtss,
 };
 
 /// Frames guardados por app: 1000 FPS × 60 s.
@@ -578,6 +579,38 @@ pub fn failed(cause: impl Into<Reason>) -> Fps {
     }
 }
 
+/// Set of Shared Memory app indexes (`0..MAX_APPS`) on the stack; other values are never in it.
+#[derive(Clone, Copy, Default)]
+struct Slots([u64; MAX_APPS / 64]);
+
+impl Slots {
+    fn contains(&self, i: u32) -> bool {
+        let i = i as usize;
+        i < MAX_APPS && self.0[i / 64] & (1 << (i % 64)) != 0
+    }
+
+    fn insert(&mut self, i: u32) {
+        let i = i as usize;
+        if i < MAX_APPS {
+            self.0[i / 64] |= 1 << (i % 64);
+        }
+    }
+
+    fn clear(&mut self) {
+        self.0 = [0; MAX_APPS / 64];
+    }
+}
+
+impl FromIterator<u32> for Slots {
+    fn from_iter<I: IntoIterator<Item = u32>>(iter: I) -> Self {
+        let mut s = Self::default();
+        for i in iter {
+            s.insert(i);
+        }
+        s
+    }
+}
+
 /// Lows em cache: (instante, PID, fonte, valor).
 type LowsCache = Option<(Instant, u32, FrameSource, Metric<(f64, f64)>)>;
 
@@ -587,9 +620,9 @@ struct FrameTracker {
     /// Frames do pipe por índice da Shared Memory.
     exact: HashMap<u32, Ring>,
     /// Índices dos apps (fora dos ignorados) na última amostra: os que o pipe guarda inteiros.
-    known: HashSet<u32>,
+    known: Slots,
     /// Índices de apps ignorados (navegadores, overlays): os frames deles são descartados.
-    ignored: HashSet<u32>,
+    ignored: Slots,
     /// Executáveis (minúsculos) que nunca viram o jogo (`config.toml`, `[rtss] ignored`).
     ignored_names: Vec<String>,
     /// PID of our own portable `WindowsTerminal.exe` host (never treated as a 3D game even if
@@ -612,8 +645,8 @@ impl FrameTracker {
     fn new(ignored_names: Vec<String>) -> Self {
         Self {
             exact: HashMap::new(),
-            known: HashSet::new(),
-            ignored: HashSet::new(),
+            known: Slots::default(),
+            ignored: Slots::default(),
             ignored_names,
             host_pid: None,
             approx: HashMap::new(),
@@ -643,17 +676,17 @@ impl FrameTracker {
     /// cliente inundando o pipe com índices inventados não crescer a memória.
     fn push_pipe_frame(&mut self, app: u32, us: u32, now: Instant) {
         // Índice fora da Shared Memory ou frametime 0 (sem delta): registro ignorado.
-        if (app as usize) >= MAX_APPS || us == 0 || self.ignored.contains(&app) {
+        if (app as usize) >= MAX_APPS || us == 0 || self.ignored.contains(app) {
             return;
         }
-        if self.known.contains(&app) {
+        if self.known.contains(app) {
             self.exact.entry(app).or_default().push(now, us);
         } else if let Some(r) = self.exact.get_mut(&app) {
             r.push_capped(now, us, UNKNOWN_FRAMES);
         } else if self
             .exact
             .keys()
-            .filter(|i| !self.known.contains(i))
+            .filter(|&&i| !self.known.contains(i))
             .count()
             < MAX_UNKNOWN_RINGS
         {
@@ -674,18 +707,24 @@ impl FrameTracker {
     ) -> (Option<usize>, Option<u32>) {
         // Só os índices de apps acompanhados (os ignorados, como navegadores, não guardam 60 s
         // de frames).
-        let (ign, ok): (Vec<&App>, Vec<&App>) = apps.iter().partition(|a| {
-            self.host_pid == Some(a.pid) || is_ignored(&self.ignored_names, &a.name)
-        });
+        // The name match runs once per app per pass; everything below reads the bitset.
+        self.ignored = apps
+            .iter()
+            .filter(|a| self.host_pid == Some(a.pid) || is_ignored(&self.ignored_names, &a.name))
+            .map(|a| a.index)
+            .collect();
+        let ignored = self.ignored;
         // Janela completa (60 s) só para os MAX_KNOWN apps 3D com frames mais recentes: a
         // tabela do RTSS guarda apps fechados e, com uma Shared Memory falsa, até 256 entradas
         // (256 × 60 mil frames). Um jogo travado continua entre os mais recentes.
-        let mut active: Vec<&App> = ok.iter().copied().filter(|a| a.api != 0).collect();
+        let mut active: Vec<&App> = apps
+            .iter()
+            .filter(|a| a.api != 0 && !ignored.contains(a.index))
+            .collect();
         // O app em primeiro plano sempre entra (pausado, ele envelhece mais que os outros).
         active.sort_by_key(|a| (Some(a.pid) != fg, a.age_ms.unwrap_or(u32::MAX)));
         active.truncate(MAX_KNOWN);
         self.known = active.iter().map(|a| a.index).collect();
-        self.ignored = ign.iter().map(|a| a.index).collect();
         // Índice reaproveitado por outro app: os frames antigos não valem. Ring sem dono
         // (frames que chegaram antes desta amostra) fica com o app atual do índice.
         for a in &active {
@@ -695,13 +734,14 @@ impl FrameTracker {
             }
             ring.pid = Some(a.pid);
         }
-        self.exact.retain(|i, _| self.known.contains(i));
+        let known = self.known;
+        self.exact.retain(|&i, _| known.contains(i));
         self.approx
             .retain(|pid, _| apps.iter().any(|a| a.pid == *pid));
         for r in self.exact.values_mut().chain(self.approx.values_mut()) {
             r.prune(now);
         }
-        let chosen = select_game(apps, fg, &self.ignored_names, self.host_pid);
+        let chosen = select_game_by(apps, fg, |a| ignored.contains(a.index));
         let chosen_idx = chosen.and_then(|g| apps.iter().position(|a| std::ptr::eq(a, g)));
         if let Some(g) = chosen {
             self.last_game = Some((g.pid, now));
@@ -710,7 +750,10 @@ impl FrameTracker {
             self.lows_scratch = Vec::new();
             // Só um app 3D ainda acompanhado (fora dos ignorados); expirado ou sumido, esquece.
             self.last_game = self.last_game.filter(|(pid, t)| {
-                now.duration_since(*t) < ETW_HOLD && ok.iter().any(|a| a.pid == *pid && a.api != 0)
+                now.duration_since(*t) < ETW_HOLD
+                    && apps
+                        .iter()
+                        .any(|a| a.pid == *pid && a.api != 0 && !ignored.contains(a.index))
             });
         }
         (chosen_idx, self.last_game.map(|(pid, _)| pid))
@@ -808,6 +851,9 @@ impl FrameTracker {
             // No modo aproximado a fila tem uma amostra por leitura, não um frame: o FPS dela.
             let presented = if approx {
                 fps.as_ref().ok().copied().unwrap_or(0.0)
+            } else if source == FrameSource::Etw {
+                // Same ring and window (`t == t_etw`) as `count` above (ETW frames are never 0).
+                count as f64
             } else {
                 ring.map_or(0, |r| r.last_second(t_etw).count()) as f64
             };
@@ -913,6 +959,8 @@ pub struct RtssCollector {
     etw: Result<etw::Session, Option<String>>,
     /// Falha ao ligar os providers para o jogo atual.
     etw_error: Option<String>,
+    /// Last Shared Memory version and its status text (shared, not rebuilt every sample).
+    version: Option<(u32, Arc<str>)>,
     tracker: FrameTracker,
 }
 
@@ -937,6 +985,7 @@ impl RtssCollector {
                 Err(None)
             },
             etw_error: None,
+            version: None,
             tracker: {
                 let mut t = FrameTracker::new(
                     crate::config::DEFAULT_RTSS_IGNORED
@@ -979,8 +1028,8 @@ impl RtssCollector {
             return unsafe { WaitForSingleObject(stop, timeout) } == WAIT_OBJECT_0;
         };
         let tracker = &mut self.tracker;
-        pipe.pump(deadline, stop, |app, us| {
-            tracker.push_pipe_frame(app, us, Instant::now());
+        pipe.pump(deadline, stop, |app, us, at| {
+            tracker.push_pipe_frame(app, us, at);
         })
     }
 
@@ -1062,7 +1111,14 @@ impl RtssCollector {
                 };
             }
         };
-        let rtss = Ok(format!("shared memory {}.{}", ver >> 16, ver & 0xFFFF));
+        let rtss = Ok(match &self.version {
+            Some((v, text)) if *v == ver => Arc::clone(text),
+            _ => {
+                let text: Arc<str> = format!("shared memory {}.{}", ver >> 16, ver & 0xFFFF).into();
+                self.version = Some((ver, Arc::clone(&text)));
+                text
+            }
+        });
         let now = Instant::now();
         let (chosen_idx, target_pid) = self.tracker.sync_apps(&apps, fg, now);
         self.retarget(target_pid, now);
@@ -1372,7 +1428,16 @@ mod tests {
             if b.len() >= 4 && r.chance(2) {
                 b[..4].copy_from_slice(&RTSS_SIGNATURE.to_le_bytes());
             }
-            let Ok((apps, fg, ver)) = read_apps_at(&SharedView::from_bytes(&b), || NOW) else {
+            let view = SharedView::from_bytes(&b);
+            let read = read_apps_at(&view, || NOW);
+            // `hooked_now` reads only the PIDs: same entries, same verdict.
+            assert_eq!(
+                hooked_pids(&view),
+                read.as_ref()
+                    .map(|(apps, _, _)| apps.iter().map(|a| a.pid).collect())
+                    .map_err(Clone::clone)
+            );
+            let Ok((apps, fg, ver)) = read else {
                 return;
             };
             assert_eq!(ver >> 16, 2);
@@ -1406,8 +1471,8 @@ mod tests {
         seed.extend(rec(3, 16_000));
         seed.extend(rec(200, 1));
         let mut tr = FrameTracker::new(Vec::new());
-        tr.known = [0, 1].into();
-        tr.ignored = [1].into();
+        tr.known = [0, 1].into_iter().collect();
+        tr.ignored = [1].into_iter().collect();
         let mut carry = Vec::new();
         crate::fuzz::run("pipe", &[seed], 512, |r, b| {
             // Recomeça de vez em quando: as filas desconhecidas voltam a ser criadas (o ramo
@@ -1423,10 +1488,10 @@ mod tests {
             });
             assert!(carry.len() < 8);
             assert!(!complete || carry.is_empty());
-            let unknown = tr.exact.keys().filter(|i| !tr.known.contains(i)).count();
+            let unknown = tr.exact.keys().filter(|&&i| !tr.known.contains(i)).count();
             assert!(unknown <= MAX_UNKNOWN_RINGS);
-            for (i, ring) in &tr.exact {
-                assert!((*i as usize) < MAX_APPS && !tr.ignored.contains(i));
+            for (&i, ring) in &tr.exact {
+                assert!((i as usize) < MAX_APPS && !tr.ignored.contains(i));
                 let cap = if tr.known.contains(i) {
                     MAX_FRAMES
                 } else {
@@ -1752,8 +1817,21 @@ mod tests {
             .collect()
     }
 
-    fn all_known() -> HashSet<u32> {
+    fn all_known() -> Slots {
         (0..MAX_APPS as u32).collect()
+    }
+
+    #[test]
+    fn slots_cover_every_app_index_and_ignore_the_rest() {
+        let mut s: Slots = [0, 63, 64, 255].into_iter().collect();
+        for i in 0..MAX_APPS as u32 {
+            assert_eq!(s.contains(i), [0, 63, 64, 255].contains(&i), "{i}");
+        }
+        s.insert(256);
+        s.insert(u32::MAX);
+        assert!(!s.contains(256) && !s.contains(u32::MAX));
+        s.clear();
+        assert!((0..MAX_APPS as u32).all(|i| !s.contains(i)));
     }
 
     #[test]
@@ -1775,13 +1853,17 @@ mod tests {
                 tr.push_pipe_frame(app, us, now);
             });
         }
-        let unknown: Vec<_> = tr.exact.keys().filter(|i| !tr.known.contains(i)).collect();
+        let unknown: Vec<_> = tr
+            .exact
+            .keys()
+            .filter(|&&i| !tr.known.contains(i))
+            .collect();
         assert!(unknown.len() <= MAX_UNKNOWN_RINGS, "{}", unknown.len());
         assert!(tr.exact.values().all(|r| r.frames.len() <= MAX_FRAMES));
         assert!(
             tr.exact
                 .iter()
-                .filter(|(i, _)| !tr.known.contains(i))
+                .filter(|&(&i, _)| !tr.known.contains(i))
                 .all(|(_, r)| r.frames.len() <= UNKNOWN_FRAMES)
         );
         // O índice conhecido guarda tudo.
@@ -1815,6 +1897,36 @@ mod tests {
             tr.push_pipe_frame(app, us, now);
         });
         assert!(!tr.exact.contains_key(&9999));
+    }
+
+    /// With no split message pending, records are decoded straight from the read buffer: no
+    /// copy into `carry` and no allocation; a trailing partial record of a split message is the
+    /// only thing kept.
+    #[test]
+    fn decode_records_fast_path_does_not_allocate() {
+        let data: Vec<u8> = (0..512u32)
+            .flat_map(|i| [i.to_le_bytes(), (1000 + i).to_le_bytes()].concat())
+            .collect();
+        let mut carry = Vec::new();
+        let mut sum = 0u64;
+        let ((), n) = crate::alloc_count::allocations(|| {
+            decode_records(&mut carry, &data, true, |app, us| {
+                sum += u64::from(app) + u64::from(us);
+            });
+            decode_records(&mut carry, &data, false, |app, us| {
+                sum += u64::from(app) + u64::from(us);
+            });
+        });
+        assert_eq!(n, 0, "decode_records allocated {n} time(s)");
+        assert!(carry.is_empty());
+        assert_eq!(sum, 2 * (0..512u64).map(|i| 1000 + 2 * i).sum::<u64>());
+        // Split in the middle of a record: the tail waits in `carry` and completes next read.
+        let mut got = Vec::new();
+        decode_records(&mut carry, &data[..13], false, |a, u| got.push((a, u)));
+        assert_eq!(carry.len(), 5);
+        decode_records(&mut carry, &data[13..24], true, |a, u| got.push((a, u)));
+        assert_eq!(got, vec![(0, 1000), (1, 1001), (2, 1002)]);
+        assert!(carry.is_empty());
     }
 
     #[test]
