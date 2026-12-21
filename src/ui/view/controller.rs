@@ -15,6 +15,40 @@ use crate::config::Config;
 use crate::engine::{Engine, STEP_MS, Seen, clamp_interval};
 use crate::ui::theme;
 
+/// What decides which lines the game box shows and the VRAM legend's game category: when it
+/// changes on an FPS tick, the Sixel graphs move.
+#[derive(PartialEq)]
+struct GameLayout {
+    fps_present: bool,
+    rtss_failed: bool,
+    etw_failed: bool,
+    pipe_failed: bool,
+    /// Game PID, frame gen, CPU busy/wait, render latency, FPS error, resolution error.
+    game: Option<(u32, bool, bool, bool, bool, bool)>,
+}
+
+impl GameLayout {
+    fn of(fps: Option<&crate::model::Fps>) -> Self {
+        use crate::model::Missing;
+        Self {
+            fps_present: fps.is_some(),
+            rtss_failed: fps.is_some_and(|f| matches!(f.rtss, Err(Missing::Fail(_)))),
+            etw_failed: fps.is_some_and(|f| matches!(f.etw, Err(Missing::Fail(_)))),
+            pipe_failed: fps.is_some_and(|f| matches!(f.pipe, Err(Missing::Fail(_)))),
+            game: fps.and_then(|f| f.game.as_ref().ok()).map(|g| {
+                (
+                    g.pid,
+                    g.framegen.is_some(),
+                    g.cpu_time.is_some(),
+                    g.render_latency_ms.is_some(),
+                    g.fps.is_err(),
+                    g.resolution.is_err(),
+                )
+            }),
+        }
+    }
+}
+
 /// Ações com efeito externo pedidas pelo controlador puro da interface.
 #[derive(Debug, PartialEq)]
 pub(in crate::ui) enum Effect {
@@ -230,10 +264,13 @@ impl State {
             }
         }
         if let Some(s) = u.fps {
+            let before = GameLayout::of(self.fps.as_deref());
             self.push_fps(s);
-            // O número de FPS muda a cada 250 ms, mas só aparece na aba Geral (se visível);
-            // os gráficos só avançam no tick rápido (`push_fast`), então `graphs_dirty` fica falso.
+            // The FPS number changes every 250 ms but only shows on the Overview (when visible);
+            // the graphs only advance on the fast tick (`push_fast`), so `graphs_dirty` stays
+            // false unless a game line came or went (that moves the graphs and the VRAM legend).
             dirty |= overview && !self.hide_game();
+            graphs_dirty |= before != GameLayout::of(self.fps.as_deref());
         }
         (dirty, graphs_dirty)
     }

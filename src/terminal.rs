@@ -409,6 +409,13 @@ impl HostWindow {
         set().is_ok()
     }
 
+    /// The window is minimized (the UI skips drawing until it is restored).
+    pub fn is_minimized(&self) -> bool {
+        let hwnd = HWND(std::ptr::without_provenance_mut(self.hwnd as usize));
+        // SAFETY: no preconditions; a stale handle returns FALSE.
+        unsafe { IsIconic(hwnd) }.as_bool()
+    }
+
     /// Restored-window rectangle (left, top, right, bottom) while the window is not minimized.
     pub fn placement(&self) -> Option<[i32; 4]> {
         let hwnd = HWND(std::ptr::without_provenance_mut(self.hwnd as usize));

@@ -523,6 +523,14 @@ pub fn is_classic_console() -> bool {
     classic_console_window().is_some()
 }
 
+/// The classic console window (conhost) is minimized. Other hosts answer `false`: their console
+/// window is a hidden pseudo window whose state says nothing about the visible one.
+pub fn is_console_minimized() -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::IsIconic;
+    // SAFETY: no preconditions; the window comes from `GetConsoleWindow`.
+    classic_console_window().is_some_and(|hwnd| unsafe { IsIconic(hwnd) }.as_bool())
+}
+
 fn classic_console_window() -> Option<windows::Win32::Foundation::HWND> {
     use windows::Win32::System::Console::GetConsoleWindow;
     use windows::Win32::UI::WindowsAndMessaging::GetClassNameW;
@@ -534,7 +542,12 @@ fn classic_console_window() -> Option<windows::Win32::Foundation::HWND> {
     let mut buf = [0u16; 64];
     // SAFETY: janela válida e buffer local com o tamanho informado.
     let n = unsafe { GetClassNameW(hwnd, &mut buf) } as usize;
-    (String::from_utf16_lossy(&buf[..n.min(buf.len())]) == "ConsoleWindowClass").then_some(hwnd)
+    // Compared without allocating: `is_console_minimized` runs on every UI loop pass.
+    buf[..n.min(buf.len())]
+        .iter()
+        .copied()
+        .eq("ConsoleWindowClass".encode_utf16())
+        .then_some(hwnd)
 }
 
 /// Taxa de atualização (Hz) do monitor principal, pelo modo de vídeo atual. `None` quando o
