@@ -57,14 +57,14 @@ pwsh -File scripts/screenshots.ps1                   # docs/images from the test
 pwsh -File scripts/package.ps1 -NoSetup              # dist\ zip + .sha256 + notes.md
 ```
 
-`WINTOP_REQUIRE_SOURCES=1` turns a hardware test that skips (no RTSS, no PawnIO, no NVIDIA GPU) into a failure.
+A hardware test whose source is missing (RTSS closed, `fps_probe` not built) fails, because a skipped test would be reported as passed. `WINTOP_SKIP_MISSING_SOURCES=1` skips it on purpose.
 
 ## Rules for a change
 
-- **Architecture rules are compiler checks.** `unsafe` only in the modules that call Win32 (`#![deny(unsafe_code)]`; each of those modules carries `#[expect(unsafe_code, reason = "...")]`, and each block a `// SAFETY:` comment). `clippy.toml` (`disallowed-methods`) blocks localized PDH counters, Shared Memory outside `shm`, `LoadLibrary*`, direct registry reads, `OpenProcess`, `ReadProcessMemory` and `CreateToolhelp32Snapshot`; its message says what to use. An authorized exception carries `#[expect(..., reason = "...")]`, never `allow`.
+- **Architecture rules are compiler checks.** `unsafe` only in the modules that call Win32 (`#![deny(unsafe_code)]`; each of those modules carries `#[expect(unsafe_code, reason = "...")]`, and each block a `// SAFETY:` comment). `clippy.toml` (`disallowed-methods`) blocks localized PDH counters, Shared Memory outside `shm`, `LoadLibrary*`, direct registry reads, `OpenProcess`, `ReadProcessMemory` and `CreateToolhelp32Snapshot`; its message says what to use. An authorized exception carries `#[expect(..., reason = "...")]`, never `allow` (clippy `allow_attributes` and `allow_attributes_without_reason`).
 - **Anticheat safety.** Never open the active game or a process with the RTSS hook for reading; processes are listed through `SystemProcessInformation` without opening any. Reading the modules of a process happens only on demand.
 - **Every metric is shown.** A metric without data is a visible failure with its cause; only the neutral states listed in [docs/metrics.md](docs/metrics.md) may stay empty. A new metric is declared in `src/catalog.rs`, so `--check`, `--json`, the debug log and the footer follow.
-- **Performance promises are tests.** "No allocation" claims use the counting allocator (`crate::alloc_count::allocations`); the CPU budget (< 1% with the terminal) is checked with the regression script.
+- **Performance promises are tests.** "No allocation" claims use the counting allocator (`crate::alloc_count::allocations`); CPU and memory are compared with the previous release by the regression script (at most 25% more CPU and 2 MB more private memory).
 - **Interface text in English and pt-BR.** English text is the translation key; add the pt-BR entry to `PT_BR` in `src/i18n.rs`. `ui::tests::pt_br_sem_texto_esquecido` draws the screens in pt-BR and fails on a text without a translation.
 - **Tests with the change.** A unit test for the case you fixed or added; a property test (`proptest`, in the module's `properties` block) when the logic is pure and has an invariant; a `fuzz_*` test with valid seeds for a parser of external data (`src/fuzz.rs`; [ADR 0008](docs/adr/0008-in-tree-fuzz-harness-over-cargo-fuzz.md) says why it is not cargo-fuzz).
 - **Documentation in the same commit.** A behavior change updates `README.md`, `README.pt-BR.md` and the file in `docs/` that owns the topic; a difference from the Task Manager or another reference goes into [docs/divergences.md](docs/divergences.md).
