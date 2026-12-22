@@ -21,6 +21,16 @@ All notable changes to this project. The format is based on
 - **More compact per-core grid:** the clock of each logical processor now shares the line with
   its usage in narrower cells too (the unit shortens to `GHz` without the space or to `G` when
   the cell is tight), which gives the freed line to the graph.
+- **Only the part of a graph that changed is redrawn:** a Sixel graph or bar used to be sent
+  whole on every change, and Windows Terminal repaints a whole screen row, text included, for
+  every row an image touches. Now a graph sends the rows from its highest peak to its base, and a
+  bar the columns or rows that moved. The pixels on screen are the same.
+- **Less work while nobody looks:** the process and GPU lists stop being collected while the
+  window is minimized (unless a detail panel is open) or the screen is paused, and are read again
+  at once when it comes back. Waiting for a key no longer wakes the console host ten times a
+  second.
+- **Fewer GPU driver calls:** fan speeds are read every 2 s, and the thermal margin when the core
+  temperature changes (or every 5 s).
 
 ## [1.11.2] - 2026-12-21
 

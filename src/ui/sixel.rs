@@ -9,7 +9,8 @@
 //!   background) for smooth, alias-free curves without a harsh bright outline;
 //! - Opaque background fill via register `#0` (`active_bg_rgb()`), replacing previous Sixel pixels
 //!   atomically in place with zero flash-to-black space erasing;
-//! - Per-item diffing so unchanged widgets emit zero bytes on steady-state refreshes;
+//! - Per-item diffing so unchanged widgets emit zero bytes on steady-state refreshes, and changed
+//!   ones only the text rows or columns that can differ from what is on screen;
 //! - `under` series (CPU kernel time, real FPS under frame generation) colored as a darker shade
 //!   of the exact graph color at that height/column;
 //! - Band height floored to `floor(rect.height * cell.height / 6)` so pixels never spill onto
@@ -426,11 +427,93 @@ pub fn keep_shown(cur: &mut SixelItem, shown: &SixelItem) {
     }
 }
 
-/// FNV-1a 64-bit hash.
-fn fnv1a(bytes: &[u8]) -> u64 {
-    bytes.iter().fold(0xcbf2_9ce4_8422_2325_u64, |h, &b| {
-        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
-    })
+/// 64-bit hash of the encoded bytes, eight at a time.
+fn hash_bytes(bytes: &[u8]) -> u64 {
+    let (chunks, rest) = bytes.as_chunks::<8>();
+    let mut tail = [0u8; 8];
+    tail[..rest.len()].copy_from_slice(rest);
+    chunks
+        .iter()
+        .chain([&tail, &(bytes.len() as u64).to_le_bytes()])
+        .fold(0xcbf2_9ce4_8422_2325_u64, |h, c| {
+            let h = (h ^ u64::from_le_bytes(*c)).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+            h ^ (h >> 32)
+        })
+}
+
+/// End column (exclusive, in pixels) and color of a run in a `Segmented` bar.
+type ColorRun = (u16, (u8, u8, u8));
+
+/// What an item left on screen, in pixels of its own rect: enough to know which part of the image
+/// differs when the item changes, so only that part is sent again.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Drawn {
+    /// Rows `[top, bottom)` that may hold anything but background (`top == bottom`: none).
+    Graph { top: usize, bottom: usize },
+    /// First filled row.
+    VerticalBar { fill_top: usize },
+    /// Filled columns.
+    Meter { fill: usize },
+    /// Color runs from the left edge as `(end column, color)`; the first `n` entries are valid.
+    Segmented {
+        runs: [ColorRun; MAX_PARTS + 1],
+        n: usize,
+    },
+}
+
+/// An item on screen: where, the hash of the bytes last sent for it, and what they left there.
+#[derive(Clone, Copy)]
+struct Shown {
+    rect: Rect,
+    hash: u64,
+    drawn: Drawn,
+}
+
+/// Smallest run of whole text rows that repaints the pixel rows `[top, bottom)`: the first text
+/// row and the number of 6-pixel bands from its top edge. Starts higher when the last band would
+/// otherwise spill into the text row below the rect (`raw_h_px` tall).
+fn row_window(top: usize, bottom: usize, cell_h: usize, raw_h_px: usize) -> (usize, usize) {
+    let mut row = top / cell_h;
+    loop {
+        let bands = (bottom - row * cell_h).div_ceil(6);
+        if row == 0 || row * cell_h + bands * 6 <= raw_h_px {
+            return (row, bands);
+        }
+        row -= 1;
+    }
+}
+
+/// Smallest run of whole text columns (as a pixel range) that repaints the pixel columns
+/// `[left, right)`.
+fn col_window(left: usize, right: usize, cell_w: usize, w_px: usize) -> (usize, usize) {
+    (
+        left / cell_w * cell_w,
+        (right.div_ceil(cell_w) * cell_w).min(w_px),
+    )
+}
+
+/// Pixel columns `[left, right)` where two runs of colors over the same width differ.
+fn runs_diff(a: &[ColorRun], b: &[ColorRun]) -> Option<(usize, usize)> {
+    let (mut i, mut j, mut x) = (0, 0, 0);
+    let mut diff: Option<(u16, u16)> = None;
+    while let (Some(&(end_a, color_a)), Some(&(end_b, color_b))) = (a.get(i), b.get(j)) {
+        let end = end_a.min(end_b);
+        if color_a != color_b && end > x {
+            diff = Some((diff.map_or(x, |d| d.0), end));
+        }
+        x = x.max(end);
+        i += usize::from(end_a == end);
+        j += usize::from(end_b == end);
+    }
+    diff.map(|(l, r)| (usize::from(l), usize::from(r)))
+}
+
+/// Bits of the band at `y0` that belong to the image (rows below `h_px` stay untouched).
+fn band_rows(y0: usize, h_px: usize) -> u8 {
+    match h_px.saturating_sub(y0) {
+        n @ 0..6 => (1 << n) - 1,
+        _ => 0x3f,
+    }
 }
 
 /// No pool row assigned to a register in the current band.
@@ -456,6 +539,8 @@ pub struct Encoder {
     reg_slot: [u8; NUM_REGS],
     /// Width in pixels of the mask rows of the item being encoded.
     mask_w: usize,
+    /// Emit the cursor move of each image (off for `encode_single`).
+    place: bool,
     /// Register of each pixel column of a `Segmented` bar.
     col_reg: Vec<u8>,
     /// Theme colors the cached palettes below were built for.
@@ -464,9 +549,9 @@ pub struct Encoder {
     grad_palette: [(u8, u8, u8); NUM_REGS],
     /// Gradient bar palette (background, the gradient stops, dim empty track).
     bar_palette: [(u8, u8, u8); GRAD_STOPS + 2],
-    /// Hash of the bytes last emitted for each rect on screen (frame path only).
-    emitted: Vec<(Rect, u64)>,
-    next_emitted: Vec<(Rect, u64)>,
+    /// The items on screen (frame path only).
+    emitted: Vec<Shown>,
+    next_emitted: Vec<Shown>,
 }
 
 impl Default for Encoder {
@@ -486,6 +571,7 @@ impl Default for Encoder {
             pool: Vec::new(),
             reg_slot: [NO_SLOT; NUM_REGS],
             mask_w: 0,
+            place: false,
             col_reg: Vec::new(),
             palette_key: None,
             grad_palette: [(0, 0, 0); NUM_REGS],
@@ -512,6 +598,9 @@ impl Encoder {
     /// Every widget paints its own opaque `#0` theme background pixel-for-pixel so updating an
     /// existing graph never flashes black. Unchanged items (`changed[i] == false`) emit zero
     /// bytes, and so does an item whose encoded bytes equal the ones last emitted at its rect.
+    /// A changed item only sends the text rows (graphs, vertical bars) or columns (horizontal
+    /// bars) whose pixels can differ from what it left on screen: the terminal repaints a whole
+    /// screen row, text included, for every row an image touches.
     /// Only vacated blank cells (`erase_runs`: `(x, y, width)`) are space-erased.
     pub fn encode_frame_into(
         &mut self,
@@ -536,16 +625,10 @@ impl Encoder {
         self.next_emitted.clear();
         for (idx, item) in items.iter().enumerate() {
             let rect = item.rect();
-            let last = self
-                .emitted
-                .iter()
-                .find(|(r, _)| *r == rect)
-                .map(|&(_, h)| h);
+            let last = self.emitted.iter().find(|s| s.rect == rect).copied();
             if changed.get(idx).copied() == Some(false) {
                 // Still on screen as last drawn.
-                if let Some(h) = last {
-                    self.next_emitted.push((rect, h));
-                }
+                self.next_emitted.extend(last);
                 continue;
             }
             // Never paint on the terminal's bottommost row (footer bar) to avoid Sixel scrolling.
@@ -553,23 +636,18 @@ impl Encoder {
                 continue;
             }
             let start = self.out.len();
-            push_cup(&mut self.out, rect.x, rect.y);
-            match item {
-                SixelItem::Graph(plot) => self.encode_graph_into(plot, cell),
-                SixelItem::Meter { rect, value } => self.encode_meter_into(*rect, *value, cell),
-                SixelItem::VerticalBar { rect, value } => {
-                    self.encode_vertical_bar_into(*rect, *value, cell);
-                }
-                SixelItem::Segmented { rect, parts, total } => {
-                    self.encode_segmented_into(*rect, parts, *total, cell);
-                }
-            }
-            let hash = fnv1a(&self.out[start..]);
-            if last == Some(hash) {
+            let Some(drawn) = self.encode_item(item, cell, last.map(|s| s.drawn), true) else {
+                continue;
+            };
+            let hash = match last {
+                Some(s) if start == self.out.len() => s.hash,
+                _ => hash_bytes(&self.out[start..]),
+            };
+            if last.is_some_and(|s| s.hash == hash) {
                 // The same image is already there.
                 self.out.truncate(start);
             }
-            self.next_emitted.push((rect, hash));
+            self.next_emitted.push(Shown { rect, hash, drawn });
         }
         // Rects not drawn this frame are forgotten: whatever covers them now is unknown.
         std::mem::swap(&mut self.emitted, &mut self.next_emitted);
@@ -586,17 +664,31 @@ impl Encoder {
     #[cfg(test)]
     pub fn encode_single(&mut self, item: &SixelItem, cell: CellPx) -> &[u8] {
         self.out.clear();
+        self.encode_item(item, cell, None, false);
+        &self.out
+    }
+
+    /// Appends the part of `item` that differs from `shown` (all of it when `None`), preceded by
+    /// the cursor move when `place`. Returns what is on screen afterwards (`None`: too small to
+    /// draw, nothing appended).
+    fn encode_item(
+        &mut self,
+        item: &SixelItem,
+        cell: CellPx,
+        shown: Option<Drawn>,
+        place: bool,
+    ) -> Option<Drawn> {
+        self.place = place;
         match item {
-            SixelItem::Graph(plot) => self.encode_graph_into(plot, cell),
-            SixelItem::Meter { rect, value } => self.encode_meter_into(*rect, *value, cell),
+            SixelItem::Graph(plot) => self.encode_graph_into(plot, cell, shown),
+            SixelItem::Meter { rect, value } => self.encode_meter_into(*rect, *value, cell, shown),
             SixelItem::VerticalBar { rect, value } => {
-                self.encode_vertical_bar_into(*rect, *value, cell);
+                self.encode_vertical_bar_into(*rect, *value, cell, shown)
             }
             SixelItem::Segmented { rect, parts, total } => {
-                self.encode_segmented_into(*rect, parts, *total, cell);
+                self.encode_segmented_into(*rect, parts, *total, cell, shown)
             }
         }
-        &self.out
     }
 
     fn prepare_masks(&mut self, w_px: usize) {
@@ -664,13 +756,18 @@ impl Encoder {
         self.bar_palette[GRAD_STOPS + 1] = key[4];
     }
 
+    /// Appends the image in `band_buf`, whose top left cell is `origin`.
     fn finish_sixel(
         &mut self,
+        origin: (u16, u16),
         w_px: usize,
         h_px: usize,
         palette: &[(u8, u8, u8)],
         used_global: &[bool],
     ) {
+        if self.place {
+            push_cup(&mut self.out, origin.0, origin.1);
+        }
         self.out.extend_from_slice(b"\x1bP0;1;0q\"1;1;");
         push_num(&mut self.out, w_px);
         self.out.push(b';');
@@ -684,15 +781,19 @@ impl Encoder {
         self.out.extend_from_slice(b"\x1b\\");
     }
 
-    fn encode_graph_into(&mut self, plot: &SixelPlot, cell: CellPx) {
+    fn encode_graph_into(
+        &mut self,
+        plot: &SixelPlot,
+        cell: CellPx,
+        shown: Option<Drawn>,
+    ) -> Option<Drawn> {
         let w_px = (usize::from(plot.rect.width) * usize::from(cell.width)).clamp(1, MAX_W_PX);
         let raw_h_px = (usize::from(plot.rect.height) * usize::from(cell.height)).min(MAX_H_PX);
         // Floor to whole 6-pixel Sixel bands so the image NEVER spills into the text row below.
-        let bands = raw_h_px / 6;
-        if bands == 0 {
-            return;
+        let h_px = raw_h_px / 6 * 6;
+        if h_px == 0 {
+            return None;
         }
-        let h_px = bands * 6;
 
         let slots = usize::from(plot.rect.width) * 2;
         let n = plot.samples.len().min(slots);
@@ -719,9 +820,12 @@ impl Encoder {
             let tail = &plot.samples[plot.samples.len() - n..];
             let under_slice = plot.under.as_deref();
 
+            // The right edge of a column is the left edge of the next one.
+            let mut edge = None;
             for dx in 0..active_w {
                 let x = x_start + dx;
-                let (v_l, v_r) = sample_col_edges(tail, dx, active_w);
+                let (v_l, v_r) = sample_col_edges(tail, dx, active_w, edge);
+                edge = Some(v_r);
                 let v = 0.5 * (v_l + v_r);
                 self.col_active[x] = true;
                 self.col_val[x] = v;
@@ -760,9 +864,28 @@ impl Encoder {
             }
         }
 
+        let base_y = if plot.invert { 0 } else { h_px - 1 };
+        let has_baseline = plot.baseline.is_some();
+        let (top, bottom) =
+            self.graph_ink(h_px, plot.invert, (has_baseline && n > 0).then_some(base_y));
+        let drawn = Drawn::Graph { top, bottom };
+        // Outside the rows either image painted there is only background, before and after.
+        let (row, bands) = match shown {
+            Some(Drawn::Graph { top: t, bottom: b }) => {
+                let (top, bottom) = match (top < bottom, t < b) {
+                    (true, true) => (top.min(t), bottom.max(b)),
+                    (true, false) => (top, bottom),
+                    (false, true) => (t, b),
+                    (false, false) => return Some(drawn),
+                };
+                row_window(top, bottom, usize::from(cell.height), raw_h_px)
+            }
+            _ => (0, h_px / 6),
+        };
+        let first_y = row * usize::from(cell.height);
+
         self.refresh_palettes();
         let bg = self.grad_palette[0];
-        let has_baseline = plot.baseline.is_some();
         let mut palette = [(0u8, 0u8, 0u8); NUM_REGS];
         palette[0] = bg;
         let max_reg: usize;
@@ -821,13 +944,15 @@ impl Encoder {
             fill_vertical_stops(&mut self.row_stop, h_px, plot.invert);
         }
         let mut used_global = [false; NUM_REGS];
-        let base_y = if plot.invert { 0 } else { h_px as i32 - 1 };
 
         for b in 0..bands {
-            let y0 = b * 6;
+            let y0 = first_y + b * 6;
             self.painted.fill(0);
 
-            for x in 0..w_px {
+            let mut next_x = 0;
+            while next_x < w_px {
+                let x = next_x;
+                next_x += 1;
                 if !self.col_active[x] {
                     continue;
                 }
@@ -845,8 +970,39 @@ impl Encoder {
                     } else {
                         band_end as f64 <= ya
                     };
-                let base_in_band = has_baseline && (y0..band_end).contains(&(base_y as usize));
+                let base_in_band = has_baseline && (y0..band_end).contains(&base_y);
                 if band_empty && !base_in_band {
+                    continue;
+                }
+
+                // Neighbor columns filled over the whole band in the same registers: paint them
+                // as one run (only the columns under the line itself need the loop below).
+                if let Some(under) = self.solid_band(x, y0, plot.invert) {
+                    let key = |col: usize| match plot.color {
+                        GraphColor::Height => 0,
+                        color if under => under_register(color, self.col_val[col], 0),
+                        color => fill_register(color, self.col_val[col], 0),
+                    };
+                    let flat = key(x);
+                    while next_x < w_px
+                        && self.col_active[next_x]
+                        && self.solid_band(next_x, y0, plot.invert) == Some(under)
+                        && key(next_x) == flat
+                    {
+                        next_x += 1;
+                    }
+                    for y in y0..band_end {
+                        let reg = match plot.color {
+                            GraphColor::Height if under => DARK_BASE + self.row_stop[y],
+                            GraphColor::Height => FILL_BASE + self.row_stop[y],
+                            _ => flat,
+                        };
+                        let bit = 1u8 << (y - y0);
+                        for m in &mut self.mask(reg)[x..next_x] {
+                            *m |= bit;
+                        }
+                    }
+                    self.painted[x..next_x].fill(band_rows(y0, h_px));
                     continue;
                 }
 
@@ -859,7 +1015,7 @@ impl Encoder {
                     let bit = 1u8 << dy;
 
                     if is_zero {
-                        if has_baseline && yi == base_y {
+                        if has_baseline && y == base_y {
                             self.mask(baseline_reg)[x] |= bit;
                             self.painted[x] |= bit;
                         }
@@ -868,7 +1024,7 @@ impl Encoder {
 
                     let cov = pixel_coverage(yi, ya, yb, plot.invert);
                     if cov < 0.125 {
-                        if has_baseline && yi == base_y {
+                        if has_baseline && y == base_y {
                             self.mask(baseline_reg)[x] |= bit;
                             self.painted[x] |= bit;
                         }
@@ -901,8 +1057,9 @@ impl Encoder {
 
             // Fill every unpainted pixel in the 6px band with opaque background register `#0`
             // so overwriting an existing graph replaces stale pixels without flashing black.
+            let rows = band_rows(y0, h_px);
             for x in 0..w_px {
-                let bg_bits = 0x3f & !self.painted[x];
+                let bg_bits = rows & !self.painted[x];
                 if bg_bits != 0 {
                     self.mask(0)[x] = bg_bits;
                 }
@@ -914,25 +1071,86 @@ impl Encoder {
             }
         }
 
-        self.finish_sixel(w_px, h_px, &palette[..=max_reg], &used_global[..=max_reg]);
+        self.finish_sixel(
+            (plot.rect.x, plot.rect.y + row as u16),
+            w_px,
+            bands * 6,
+            &palette[..=max_reg],
+            &used_global[..=max_reg],
+        );
+        Some(drawn)
     }
 
-    fn encode_meter_into(&mut self, rect: Rect, value: f64, cell: CellPx) {
+    /// Column `x` is filled in every row of the band at `y0`: `Some(true)` when all of them are in
+    /// the `under` part, `Some(false)` when none is, `None` when the line or the `under` boundary
+    /// crosses the band (or the column has no value).
+    fn solid_band(&self, x: usize, y0: usize, invert: bool) -> Option<bool> {
+        let (first, last) = (y0 as i32, y0 as i32 + 5);
+        let solid = !self.col_zero[x]
+            && if invert {
+                (y0 + 6) as f64 <= self.y_a[x]
+            } else {
+                y0 as f64 >= self.y_b[x]
+            };
+        if !solid {
+            return None;
+        }
+        let yu = self.y_under[x];
+        let is_under = |y: i32| yu >= 0 && if invert { y <= yu } else { y >= yu };
+        (is_under(first) == is_under(last)).then(|| is_under(first))
+    }
+
+    /// Pixel rows `[top, bottom)` the graph in the column buffers may paint, `base_y` included
+    /// (`top == bottom`: none).
+    fn graph_ink(&self, h_px: usize, invert: bool, base_y: Option<usize>) -> (usize, usize) {
+        let base = base_y.map_or((h_px, 0), |y| (y, y + 1));
+        let lines = || (0..self.col_zero.len()).filter(|&x| !self.col_zero[x]);
+        let ink = if lines().next().is_none() {
+            (h_px, 0)
+        } else if invert {
+            let low = lines().fold(0.0, |m: f64, x| m.max(self.y_b[x]));
+            (0, (low.ceil() as usize).min(h_px))
+        } else {
+            let high = lines().fold(h_px as f64, |m, x| m.min(self.y_a[x]));
+            (high.floor() as usize, h_px)
+        };
+        let (top, bottom) = (ink.0.min(base.0), ink.1.max(base.1));
+        if top < bottom { (top, bottom) } else { (0, 0) }
+    }
+
+    fn encode_meter_into(
+        &mut self,
+        rect: Rect,
+        value: f64,
+        cell: CellPx,
+        shown: Option<Drawn>,
+    ) -> Option<Drawn> {
         let w_px = (usize::from(rect.width) * usize::from(cell.width)).clamp(1, MAX_W_PX);
         let raw_h_px = (usize::from(rect.height) * usize::from(cell.height)).min(MAX_H_PX);
         let bands = raw_h_px / 6;
         if bands == 0 {
-            return;
+            return None;
         }
         let h_px = bands * 6;
         let fill_px = meter_fill_px(rect, value, cell);
+        let drawn = Drawn::Meter { fill: fill_px };
+        let (x0, x1) = match shown {
+            Some(Drawn::Meter { fill }) if fill == fill_px => return Some(drawn),
+            Some(Drawn::Meter { fill }) => col_window(
+                fill.min(fill_px),
+                fill.max(fill_px),
+                usize::from(cell.width),
+                w_px,
+            ),
+            _ => (0, w_px),
+        };
 
         let dim_reg = GRAD_STOPS + 1;
         self.refresh_palettes();
         let palette = self.bar_palette;
 
         let (y_min, y_max) = bar_vertical_span(h_px);
-        self.prepare_masks(w_px);
+        self.prepare_masks(x1 - x0);
         self.band_buf.clear();
         let mut used_global = [false; GRAD_STOPS + 2];
         let denom = w_px.saturating_sub(1).max(1) as f64;
@@ -945,12 +1163,12 @@ impl Encoder {
                 self.mask(0).fill(bg_bits);
             }
             if row_bits != 0 {
-                for x in 0..fill_px {
+                for x in x0..fill_px.min(x1) {
                     let reg = 1 + grad_stop_nearest(x as f64 / denom);
-                    self.mask(reg)[x] = row_bits;
+                    self.mask(reg)[x - x0] = row_bits;
                 }
-                if fill_px < w_px {
-                    self.mask(dim_reg)[fill_px..w_px].fill(row_bits);
+                if fill_px < x1 {
+                    self.mask(dim_reg)[fill_px.max(x0) - x0..].fill(row_bits);
                 }
             }
             self.emit_band(&mut used_global);
@@ -959,19 +1177,40 @@ impl Encoder {
             }
         }
 
-        self.finish_sixel(w_px, h_px, &palette, &used_global);
+        let x = rect.x + (x0 / usize::from(cell.width)) as u16;
+        self.finish_sixel((x, rect.y), x1 - x0, h_px, &palette, &used_global);
+        Some(drawn)
     }
 
-    fn encode_vertical_bar_into(&mut self, rect: Rect, value: f64, cell: CellPx) {
+    fn encode_vertical_bar_into(
+        &mut self,
+        rect: Rect,
+        value: f64,
+        cell: CellPx,
+        shown: Option<Drawn>,
+    ) -> Option<Drawn> {
         let w_px = (usize::from(rect.width) * usize::from(cell.width)).clamp(1, MAX_W_PX);
         let raw_h_px = (usize::from(rect.height) * usize::from(cell.height)).min(MAX_H_PX);
-        let bands = raw_h_px / 6;
-        if bands == 0 {
-            return;
+        let h_px = raw_h_px / 6 * 6;
+        if h_px == 0 {
+            return None;
         }
-        let h_px = bands * 6;
         let fill_px = vertical_bar_fill_px(rect, value, cell);
         let fill_top_y = h_px.saturating_sub(fill_px);
+        let drawn = Drawn::VerticalBar {
+            fill_top: fill_top_y,
+        };
+        let (row, bands) = match shown {
+            Some(Drawn::VerticalBar { fill_top }) if fill_top == fill_top_y => return Some(drawn),
+            Some(Drawn::VerticalBar { fill_top }) => row_window(
+                fill_top.min(fill_top_y),
+                fill_top.max(fill_top_y),
+                usize::from(cell.height),
+                raw_h_px,
+            ),
+            _ => (0, h_px / 6),
+        };
+        let first_y = row * usize::from(cell.height);
 
         // Leave clean 2px horizontal side margins inside narrow 1-column thermometer bars.
         let pad_x = if w_px >= 6 { 2 } else { 0 };
@@ -988,12 +1227,13 @@ impl Encoder {
         let mut used_global = [false; GRAD_STOPS + 2];
 
         for b in 0..bands {
-            let y0 = b * 6;
+            let y0 = first_y + b * 6;
+            let rows = band_rows(y0, h_px);
             if x0 > 0 {
-                self.mask(0)[..x0].fill(0x3f);
+                self.mask(0)[..x0].fill(rows);
             }
             if x1 < w_px {
-                self.mask(0)[x1..w_px].fill(0x3f);
+                self.mask(0)[x1..w_px].fill(rows);
             }
             for dy in 0..6 {
                 let y = y0 + dy;
@@ -1016,7 +1256,9 @@ impl Encoder {
             }
         }
 
-        self.finish_sixel(w_px, h_px, &palette, &used_global);
+        let origin = (rect.x, rect.y + row as u16);
+        self.finish_sixel(origin, w_px, bands * 6, &palette, &used_global);
+        Some(drawn)
     }
 
     fn encode_segmented_into(
@@ -1025,15 +1267,16 @@ impl Encoder {
         parts: &[(u64, Color)],
         total: u64,
         cell: CellPx,
-    ) {
+        shown: Option<Drawn>,
+    ) -> Option<Drawn> {
         if total == 0 {
-            return;
+            return None;
         }
         let w_px = (usize::from(rect.width) * usize::from(cell.width)).clamp(1, MAX_W_PX);
         let raw_h_px = (usize::from(rect.height) * usize::from(cell.height)).min(MAX_H_PX);
         let bands = raw_h_px / 6;
         if bands == 0 {
-            return;
+            return None;
         }
         let h_px = bands * 6;
 
@@ -1056,9 +1299,25 @@ impl Encoder {
             self.col_reg[cursor_x..end_x].fill(1 + idx as u8);
             cursor_x = end_x;
         }
+        let mut runs = [(0, (0, 0, 0)); MAX_PARTS + 1];
+        for (run, &(end_x, idx)) in runs.iter_mut().zip(&spans[..n_spans]) {
+            *run = (end_x as u16, palette[1 + idx]);
+        }
+        runs[n_spans] = (w_px as u16, palette[dim_reg]);
+        let n = n_spans + 1;
+        let drawn = Drawn::Segmented { runs, n };
+        let (x0, x1) = match &shown {
+            Some(Drawn::Segmented { runs: r, n: m }) => {
+                let Some((left, right)) = runs_diff(&r[..*m], &runs[..n]) else {
+                    return Some(drawn);
+                };
+                col_window(left, right, usize::from(cell.width), w_px)
+            }
+            _ => (0, w_px),
+        };
 
         let (y_min, y_max) = bar_vertical_span(h_px);
-        self.prepare_masks(w_px);
+        self.prepare_masks(x1 - x0);
         self.band_buf.clear();
         let mut used_global = [false; MAX_PARTS + 2];
 
@@ -1070,9 +1329,9 @@ impl Encoder {
                 self.mask(0).fill(bg_bits);
             }
             if row_bits != 0 {
-                for x in 0..w_px {
+                for x in x0..x1 {
                     let reg = usize::from(self.col_reg[x]);
-                    self.mask(reg)[x] = row_bits;
+                    self.mask(reg)[x - x0] = row_bits;
                 }
             }
             self.emit_band(&mut used_global);
@@ -1081,7 +1340,15 @@ impl Encoder {
             }
         }
 
-        self.finish_sixel(w_px, h_px, &palette[..=dim_reg], &used_global[..=dim_reg]);
+        let x = rect.x + (x0 / usize::from(cell.width)) as u16;
+        self.finish_sixel(
+            (x, rect.y),
+            x1 - x0,
+            h_px,
+            &palette[..=dim_reg],
+            &used_global[..=dim_reg],
+        );
+        Some(drawn)
     }
 }
 
@@ -1113,8 +1380,9 @@ fn span_band_mask(y0: usize, h_px: usize, y_min: usize, y_max: usize) -> u8 {
 }
 
 /// Evaluates the curve at the left and right horizontal boundaries of pixel column `dx`
-/// (`dx`..`dx + 1` out of `active_w`) for analytic slope anti-aliasing.
-fn sample_col_edges(samples: &[f64], dx: usize, active_w: usize) -> (f64, f64) {
+/// (`dx`..`dx + 1` out of `active_w`) for analytic slope anti-aliasing. `left` is the right edge
+/// already evaluated for column `dx - 1`.
+fn sample_col_edges(samples: &[f64], dx: usize, active_w: usize, left: Option<f64>) -> (f64, f64) {
     let n = samples.len();
     if n == 0 {
         return (0.0, 0.0);
@@ -1131,7 +1399,7 @@ fn sample_col_edges(samples: &[f64], dx: usize, active_w: usize) -> (f64, f64) {
             let f = pos - (i0 as f64);
             samples[i0] * (1.0 - f) + samples[i1] * f
         };
-        (eval(dx), eval(dx + 1))
+        (left.unwrap_or_else(|| eval(dx)), eval(dx + 1))
     } else {
         let vc = sample_at(samples, dx, active_w);
         let vl = if dx > 0 {
@@ -1350,6 +1618,10 @@ fn emit_rle_row(out: &mut Vec<u8>, mask: &[u8]) {
     while i < end {
         let v = mask[i];
         let mut j = i + 1;
+        // Long runs (background, empty stretches of an anti-aliasing register) eight at a time.
+        while j + 8 <= end && mask[j..j + 8] == [v; 8] {
+            j += 8;
+        }
         while j < end && mask[j] == v {
             j += 1;
         }
@@ -1654,6 +1926,41 @@ mod tests {
     }
 
     #[test]
+    fn a_low_graph_only_resends_the_rows_it_paints() {
+        let rect = Rect::new(2, 2, 20, 5);
+        let plot = |samples: Vec<f64>| {
+            [SixelItem::Graph(SixelPlot {
+                rect,
+                samples,
+                under: None,
+                color: GraphColor::Height,
+                invert: false,
+                baseline: None,
+            })]
+        };
+        let mut enc = Encoder::default();
+        let mut frame = |items: &[SixelItem]| {
+            let mut out = Vec::new();
+            enc.encode_frame_into(&mut out, items, &[true], &[], CELL, 40);
+            out
+        };
+        assert!(frame(&plot(vec![0.02, 0.05])).starts_with(b"\x1b[3;3H"));
+        // 5% of 5 rows: only the last one (row 7, 1-based) can change.
+        let low = frame(&plot(vec![0.05, 0.02]));
+        assert!(
+            low.starts_with(b"\x1b[7;3H\x1bP0;1;0q\"1;1;200;18"),
+            "{low:?}"
+        );
+        // A peak repaints from its top, and once more when it is gone.
+        assert!(frame(&plot(vec![0.02, 0.5])).starts_with(b"\x1b[5;3H"));
+        assert!(frame(&plot(vec![0.02, 0.05])).starts_with(b"\x1b[5;3H"));
+        assert!(frame(&plot(vec![0.05, 0.02])).starts_with(b"\x1b[7;3H"));
+        // Nothing painted before or after: nothing to send.
+        assert!(!frame(&plot(vec![0.0, 0.0])).is_empty());
+        assert!(frame(&plot(vec![0.0, 0.0, 0.0])).is_empty());
+    }
+
+    #[test]
     fn encoder_steady_state_does_not_allocate() {
         let items = [
             SixelItem::Graph(SixelPlot {
@@ -1780,5 +2087,225 @@ mod tests {
             assert!(out.starts_with(b"\x1bP0;1;0q"));
             assert!(out.ends_with(b"\x1b\\"));
         });
+    }
+}
+
+#[cfg(test)]
+mod properties {
+    use super::*;
+    use proptest::prelude::*;
+
+    const W: usize = 40;
+    const H: usize = 16;
+    const AT: (u16, u16) = (3, 2);
+
+    /// A screen of pixels (`None` = never painted) that applies cursor moves and Sixel images.
+    #[derive(PartialEq)]
+    struct Screen {
+        cell: CellPx,
+        px: Vec<Option<(usize, usize, usize)>>,
+    }
+
+    impl Screen {
+        fn new(cell: CellPx) -> Self {
+            let len = W * usize::from(cell.width) * H * usize::from(cell.height);
+            Self {
+                cell,
+                px: vec![None; len],
+            }
+        }
+
+        /// Returns the cell rows the images touched, as the terminal counts them.
+        fn apply(&mut self, data: &[u8]) -> Vec<std::ops::Range<usize>> {
+            let (cw, ch) = (usize::from(self.cell.width), usize::from(self.cell.height));
+            let stride = W * cw;
+            let mut touched = Vec::new();
+            let mut i = 0;
+            let num = |i: &mut usize| {
+                let mut v = 0;
+                while data[*i].is_ascii_digit() {
+                    v = v * 10 + usize::from(data[*i] - b'0');
+                    *i += 1;
+                }
+                v
+            };
+            while i < data.len() {
+                assert_eq!(&data[i..i + 2], b"\x1b[");
+                i += 2;
+                let row = num(&mut i) - 1;
+                i += 1;
+                let col = num(&mut i) - 1;
+                assert_eq!(data[i], b'H');
+                let head = b"\x1bP0;1;0q\"1;1;";
+                assert_eq!(&data[i + 1..i + 1 + head.len()], head);
+                i += 1 + head.len();
+                let w = num(&mut i);
+                i += 1;
+                let h = num(&mut i);
+                let mut palette = [(0, 0, 0); 256];
+                let (mut reg, mut x, mut y) = (0, 0, 0);
+                while data[i] != 0x1b {
+                    let c = data[i];
+                    i += 1;
+                    match c {
+                        b'#' => {
+                            reg = num(&mut i);
+                            if data[i] == b';' {
+                                i += 3;
+                                let r = num(&mut i);
+                                i += 1;
+                                let g = num(&mut i);
+                                i += 1;
+                                palette[reg] = (r, g, num(&mut i));
+                            }
+                        }
+                        b'$' => x = 0,
+                        b'-' => {
+                            x = 0;
+                            y += 6;
+                        }
+                        _ => {
+                            let (run, bits) = if c == b'!' {
+                                let run = num(&mut i);
+                                i += 1;
+                                (run, data[i - 1] - 63)
+                            } else {
+                                (1, c - 63)
+                            };
+                            assert!(x + run <= w && y + 6 <= h);
+                            for (dx, k) in (0..run).flat_map(|dx| (0..6).map(move |k| (dx, k))) {
+                                if bits & (1 << k) != 0 {
+                                    let at = (row * ch + y + k) * stride + col * cw + x + dx;
+                                    self.px[at] = Some(palette[reg]);
+                                }
+                            }
+                            x += run;
+                        }
+                    }
+                }
+                i += 2;
+                touched.push(row..row + h.div_ceil(ch));
+            }
+            touched
+        }
+    }
+
+    fn color() -> impl Strategy<Value = Color> {
+        prop_oneof![
+            Just(Color::Rgb(80, 180, 220)),
+            Just(Color::Rgb(255, 120, 80)),
+            Just(Color::Rgb(42, 44, 54)),
+        ]
+    }
+
+    fn graph_color() -> impl Strategy<Value = GraphColor> {
+        prop_oneof![
+            Just(GraphColor::Height),
+            Just(GraphColor::Value),
+            color().prop_map(GraphColor::Fixed),
+            (color(), color()).prop_map(|(base, alert)| GraphColor::Threshold {
+                base,
+                alert,
+                at: 0.6
+            }),
+        ]
+    }
+
+    /// Mostly low values, as an idle machine draws them.
+    fn samples() -> impl Strategy<Value = Vec<f64>> {
+        let v = prop_oneof![
+            3 => Just(0.0),
+            4 => 0.0..0.1f64,
+            2 => 0.0..1.3f64,
+        ];
+        prop::collection::vec(v, 0..70)
+    }
+
+    /// The successive contents of one widget.
+    fn item_history() -> impl Strategy<Value = Vec<SixelItem>> {
+        let rect = |w, h| Rect::new(AT.0, AT.1, w, h);
+        let graph =
+            (samples(), prop::option::of(samples()), graph_color()).prop_flat_map(|(s, u, c)| {
+                (
+                    Just(s),
+                    Just(u),
+                    Just(c),
+                    any::<bool>(),
+                    prop::option::of(color()),
+                )
+            });
+        prop_oneof![
+            (1..30u16, 1..12u16, prop::collection::vec(graph, 2..6)).prop_map(move |(w, h, v)| {
+                v.into_iter()
+                    .map(|(samples, under, color, invert, baseline)| {
+                        SixelItem::Graph(SixelPlot {
+                            rect: rect(w, h),
+                            samples,
+                            under,
+                            color,
+                            invert,
+                            baseline,
+                        })
+                    })
+                    .collect()
+            }),
+            (1..30u16, prop::collection::vec(0.0..=1.0f64, 2..6)).prop_map(move |(w, v)| {
+                let item = |value| SixelItem::Meter {
+                    rect: rect(w, 1),
+                    value,
+                };
+                v.into_iter().map(item).collect()
+            }),
+            (1..12u16, prop::collection::vec(0.0..=1.0f64, 2..6)).prop_map(move |(h, v)| {
+                let item = |value| SixelItem::VerticalBar {
+                    rect: rect(1, h),
+                    value,
+                };
+                v.into_iter().map(item).collect()
+            }),
+            (
+                1..30u16,
+                prop::collection::vec(prop::collection::vec((0..300u64, color()), 0..5), 2..6)
+            )
+                .prop_map(move |(w, v)| {
+                    let item = |parts| SixelItem::Segmented {
+                        rect: rect(w, 1),
+                        parts,
+                        total: 1000,
+                    };
+                    v.into_iter().map(item).collect()
+                }),
+        ]
+    }
+
+    proptest! {
+        /// Sending only what changed leaves the same pixels on screen as sending each image
+        /// whole, and never touches a text row outside the widget.
+        #[test]
+        fn partial_updates_match_full_images(
+            history in item_history(),
+            (width, height) in prop_oneof![
+                Just((8u16, 16u16)), Just((10, 20)), Just((16, 32)), Just((7, 15)), Just((9, 19))
+            ],
+        ) {
+            let cell = CellPx { width, height };
+            let mut enc = Encoder::default();
+            let mut screen = Screen::new(cell);
+            for item in &history {
+                let items = std::slice::from_ref(item);
+                let mut out = Vec::new();
+                enc.encode_frame_into(&mut out, items, &[true], &[], cell, H as u16);
+                let rect = item.rect();
+                for rows in screen.apply(&out) {
+                    prop_assert!(rows.start >= usize::from(rect.top()));
+                    prop_assert!(rows.end <= usize::from(rect.bottom()));
+                }
+                let (mut full, mut whole) = (Vec::new(), Screen::new(cell));
+                Encoder::default()
+                    .encode_frame_into(&mut full, items, &[true], &[], cell, H as u16);
+                whole.apply(&full);
+                prop_assert!(screen == whole, "pixels differ");
+            }
+        }
     }
 }

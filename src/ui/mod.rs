@@ -900,7 +900,9 @@ fn event_loop(
                 changed_items.clear();
                 changed_items.reserve(items.len());
                 shown_idx.clear();
-                let mut any_changed = !erase_runs.is_empty();
+                // A widget that went away is forgotten, so it is drawn whole when it returns.
+                let mut any_changed =
+                    !erase_runs.is_empty() || items.len() != prev_sixel_items.len();
                 for (idx, item) in items.iter().enumerate() {
                     let same = |p: &sixel::SixelItem| sixel::visually_equal(p, item, cell);
                     let shown = if force_all {

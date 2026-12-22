@@ -21,6 +21,16 @@ Todas as mudanças relevantes do projeto. Formato baseado em
 - **Grade por núcleo mais compacta:** o clock de cada processador lógico agora fica na mesma
   linha do uso também em células mais estreitas (a unidade encurta para `GHz` sem o espaço ou
   para `G` quando falta lugar), e a linha liberada vai para o gráfico.
+- **Só a parte do gráfico que mudou é redesenhada:** um gráfico ou barra Sixel era enviado
+  inteiro a cada mudança, e o Windows Terminal repinta a linha inteira da tela, texto incluído,
+  para cada linha que uma imagem toca. Agora o gráfico envia as linhas do pico mais alto até a
+  base, e a barra só as colunas ou linhas que se moveram. Os pixels na tela são os mesmos.
+- **Menos trabalho quando ninguém está olhando:** as listas de processos e da GPU deixam de ser
+  coletadas com a janela minimizada (a não ser com um painel de detalhes aberto) ou com a tela
+  pausada, e são lidas de novo assim que ela volta. A espera por uma tecla não acorda mais o host
+  do console dez vezes por segundo.
+- **Menos chamadas ao driver da GPU:** a velocidade das ventoinhas é lida a cada 2 s, e a margem
+  térmica quando a temperatura do núcleo muda (ou a cada 5 s).
 
 ## [1.11.2] - 2026-12-21
 
