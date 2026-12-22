@@ -844,6 +844,8 @@ pub struct State {
     pub gpu_sel: usize,
     /// Tela congelada (tecla `p` ou Espaço): as coletas continuam, mas não entram na tela.
     pub paused: bool,
+    /// The window is minimized: nothing is drawn.
+    pub minimized: bool,
     /// Sobreposição ativa que captura o teclado (filtro, ajuda, confirmação ou atualização).
     pub modal: Modal,
     /// Mensagem curta de uma ação (fim de processo).
@@ -1173,8 +1175,14 @@ impl State {
         }
     }
 
-    /// Abas com coleta própria visíveis (o motor só coleta o que aparece).
+    /// What the slow thread must collect for the screen: the lists of the tab in view. Nothing
+    /// while they cannot change on it: paused, or minimized without a detail panel (whose
+    /// graphs keep their history).
     pub fn view(&self) -> View {
+        let detail = self.proc_detail.is_some() || self.gpu_detail.is_some();
+        if self.paused || (self.minimized && !detail) {
+            return View::default();
+        }
         View {
             procs: self.tab == Tab::Processes,
             gpu: self.tab == Tab::Gpu,

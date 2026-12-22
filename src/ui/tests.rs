@@ -3206,6 +3206,29 @@ fn full_process_info_only_when_shown() {
     assert!(!st.view().full_procs);
 }
 
+/// Lists that cannot change on screen are not collected: paused (the key asks the engine for
+/// it) or minimized, unless a detail panel is recording its graphs.
+#[test]
+fn unseen_lists_are_not_collected() {
+    use ratatui::crossterm::event::KeyCode;
+    let none = crate::model::View::default();
+    let mut st = tab_state(view::Tab::Processes);
+    let shown = st.view();
+    assert_ne!(shown, none);
+    let (_, eff) = st.on_key(KeyCode::Char('p').into(), &[], false);
+    assert_eq!(eff, vec![view::Effect::SetView(none)]);
+    let (_, eff) = st.on_key(KeyCode::Char('p').into(), &[], false);
+    assert_eq!(eff, vec![view::Effect::SetView(shown)]);
+
+    st.minimized = true;
+    assert_eq!(st.view(), none);
+    st.minimized = false;
+    let _ = st.on_key(KeyCode::Enter.into(), &[], false);
+    assert!(st.proc_detail.is_some());
+    st.minimized = true;
+    assert_eq!(st.view(), shown, "the detail graphs keep their history");
+}
+
 /// The socket tables are read only while the `Conns` column is on screen, and a table that
 /// cannot be read shows up as a failure instead of a count of 0.
 #[test]

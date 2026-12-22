@@ -663,7 +663,6 @@ fn event_loop(
     let mut shown_idx: Vec<usize> = Vec::new();
     // The Sixel images must be rebuilt: anything but a text-only redraw (FPS number, clock).
     let mut graphs_dirty = true;
-    let mut was_minimized = false;
     let mut prev_sixel_palette: Option<[(u8, u8, u8); 5]> = None;
     let mut prev_layout_key: Option<(
         view::Tab,
@@ -780,12 +779,16 @@ fn event_loop(
         // Minimized, nothing is drawn (the state above keeps recording history, min/max and
         // events); restored, the whole screen is redrawn at once.
         let minimized = wt_host.map_or_else(crate::win::is_console_minimized, |h| h.is_minimized());
-        if was_minimized && !minimized {
-            dirty = true;
-            resized = true;
-            graphs_dirty = true;
+        if minimized != st.minimized {
+            if !minimized {
+                dirty = true;
+                resized = true;
+                graphs_dirty = true;
+            }
+            st.minimized = minimized;
+            // The lists nobody sees stop being collected; restored, they are read at once.
+            rt.engine.set_view(st.view());
         }
-        was_minimized = minimized;
         if dirty && !minimized {
             let sixel_cell = if st.graph_symbols.wants_sixel()
                 && caps.sixel
@@ -1281,7 +1284,9 @@ mod controller_tests {
         assert_eq!(st.interval_ms, 1100);
         assert_eq!(eff, vec![Effect::SetInterval(1100), Effect::SaveConfig]);
         let (_, eff) = st.on_key(key(KeyCode::Char('P')), &[], false);
-        assert!(eff.is_empty() && st.paused);
+        // Paused, the lists stop being collected.
+        assert_eq!(eff, vec![Effect::SetView(crate::model::View::default())]);
+        assert!(st.paused);
         let (_, eff) = st.on_key(key(KeyCode::Char('Q')), &[], false);
         assert_eq!(eff, vec![Effect::Quit]);
     }
