@@ -132,6 +132,10 @@ Defense in depth for the elevated host window:
   exclusion, and verifying Microsoft Authenticode + SHA-256).
 - Private memory sits near the ceiling (`121.3 MB` vs `133.6 MB` for Task Manager + Afterburner),
   so future terminal features (e.g. Sixel) must be benchmarked against that budget.
+- **Update, 2026-12-22:** the figure above predates Sixel graphs. Maximized at 1920x1080 with
+  Sixel, the default, `wintop` and its terminal hold 215 to 220 MB of private memory, above the
+  ceiling; with `graph_symbols = "braille"` they hold 122 MB. No terminal setting brings Sixel
+  under it (`docs/benchmarks.md`). The last condition below is met; the choice of default is open.
 
 ## When to revisit
 
