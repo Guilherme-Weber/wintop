@@ -795,6 +795,13 @@ fn dxgi_gpu(why: &Missing, used: &Metric<AdapterUse>) -> Gpu {
 
 /// How long the enforced power limit is reused (it only changes by a user action).
 const POWER_LIMIT_EVERY: Duration = Duration::from_secs(15);
+/// Minimum time between fan reads: the four driver calls of two fans cost as much as everything
+/// else read from NVML in a tick, and a fan takes seconds to change speed.
+const FANS_EVERY: Duration = Duration::from_millis(1900);
+/// The thermal margin is the distance from the core temperature to a fixed limit, and the most
+/// expensive NVML read of the tick (0.5 ms): read again when the temperature changes, or after
+/// this long.
+const MARGIN_EVERY: Duration = Duration::from_secs(5);
 
 /// NVML fields fixed while the device is present (slowdown threshold, fan count, max clocks),
 /// read once per GPU, plus the enforced power limit, refreshed every `POWER_LIMIT_EVERY`. Only
@@ -804,6 +811,10 @@ const POWER_LIMIT_EVERY: Duration = Duration::from_secs(15);
 struct NvmlCache {
     temp_slowdown: Option<u32>,
     num_fans: Option<u32>,
+    /// Core temperature, time and value of the last thermal margin read.
+    margin: Option<(u32, Instant, Metric<i32>)>,
+    /// Last fan read (an error too), reused for `FANS_EVERY`.
+    fans: Option<(Metric<Vec<Fan>>, Instant)>,
     /// Graphics, SM, memory, video.
     max_clocks: [Option<u32>; 4],
     power_limit: Option<(u32, Instant)>,
@@ -852,9 +863,24 @@ fn read_device(nvml: &Nvml, index: u32, margin: Option<&NvmlMargin>, cache: &mut
         };
         (f64::from(p) / 1000.0, f64::from(l) / 1000.0)
     });
-    let fans = read_fans(&d, &mut cache.num_fans);
+    let fans = match &cache.fans {
+        Some((fans, at)) if at.elapsed() < FANS_EVERY => fans.clone(),
+        _ => {
+            let fans = read_fans(&d, &mut cache.num_fans);
+            cache.fans = Some((fans.clone(), Instant::now()));
+            fans
+        }
+    };
     let util = nv(d.utilization_rates());
-    let temp_margin = margin.map_or_else(|| neutral("not supported by NVML"), |m| m.read(&d));
+    let temp = nv(d.temperature(TemperatureSensor::Gpu));
+    let temp_margin = match (&cache.margin, &temp) {
+        (Some((at_temp, at, m)), Ok(t)) if at_temp == t && at.elapsed() < MARGIN_EVERY => m.clone(),
+        _ => {
+            let m = margin.map_or_else(|| neutral("not supported by NVML"), |m| m.read(&d));
+            cache.margin = temp.as_ref().ok().map(|&t| (t, Instant::now(), m.clone()));
+            m
+        }
+    };
     Gpu {
         index,
         no_nvml: None,
@@ -867,7 +893,7 @@ fn read_device(nvml: &Nvml, index: u32, margin: Option<&NvmlMargin>, cache: &mut
         dedicated: fail(""),
         shared: fail(""),
         physical: nv(d.memory_info()).map(|m| [m.used, m.free, m.reserved, m.total]),
-        temp: nv(d.temperature(TemperatureSensor::Gpu)),
+        temp,
         temp_slowdown,
         temp_margin,
         clock_graphics,

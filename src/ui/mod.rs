@@ -312,6 +312,18 @@ fn set_paste(on: bool) {
     };
 }
 
+/// Waits up to `timeout` for a terminal event, on the handle opened once when there is one.
+fn wait_input(
+    console_in: Option<&crate::win::ConsoleInput>,
+    timeout: Duration,
+) -> std::io::Result<bool> {
+    match console_in {
+        Some(c) if !c.wait(timeout) => Ok(false),
+        Some(_) => event::poll(Duration::ZERO),
+        None => event::poll(timeout),
+    }
+}
+
 /// Espera por tecla: metade do intervalo (entre 25 e 100 ms), para não perder coletas.
 fn poll_timeout(interval_ms: u64) -> Duration {
     Duration::from_millis((interval_ms / 2).clamp(25, 100))
@@ -663,7 +675,6 @@ fn event_loop(
     let mut shown_idx: Vec<usize> = Vec::new();
     // The Sixel images must be rebuilt: anything but a text-only redraw (FPS number, clock).
     let mut graphs_dirty = true;
-    let mut was_minimized = false;
     let mut prev_sixel_palette: Option<[(u8, u8, u8); 5]> = None;
     let mut prev_layout_key: Option<(
         view::Tab,
@@ -685,6 +696,8 @@ fn event_loop(
         no_color,
         auto_glyphs,
     };
+
+    let console_in = crate::win::ConsoleInput::open().ok();
 
     while !stop.load(Ordering::Relaxed) {
         // Versão nova: a resposta da consulta abre a pergunta (uma vez por abertura), mas só
@@ -780,12 +793,16 @@ fn event_loop(
         // Minimized, nothing is drawn (the state above keeps recording history, min/max and
         // events); restored, the whole screen is redrawn at once.
         let minimized = wt_host.map_or_else(crate::win::is_console_minimized, |h| h.is_minimized());
-        if was_minimized && !minimized {
-            dirty = true;
-            resized = true;
-            graphs_dirty = true;
+        if minimized != st.minimized {
+            if !minimized {
+                dirty = true;
+                resized = true;
+                graphs_dirty = true;
+            }
+            st.minimized = minimized;
+            // The lists nobody sees stop being collected; restored, they are read at once.
+            rt.engine.set_view(st.view());
         }
-        was_minimized = minimized;
         if dirty && !minimized {
             let sixel_cell = if st.graph_symbols.wants_sixel()
                 && caps.sixel
@@ -883,7 +900,9 @@ fn event_loop(
                 changed_items.clear();
                 changed_items.reserve(items.len());
                 shown_idx.clear();
-                let mut any_changed = !erase_runs.is_empty();
+                // A widget that went away is forgotten, so it is drawn whole when it returns.
+                let mut any_changed =
+                    !erase_runs.is_empty() || items.len() != prev_sixel_items.len();
                 for (idx, item) in items.iter().enumerate() {
                     let same = |p: &sixel::SixelItem| sixel::visually_equal(p, item, cell);
                     let shown = if force_all {
@@ -935,7 +954,7 @@ fn event_loop(
         let deadline = Instant::now() + poll_timeout(st.interval_ms);
         while !stop.load(Ordering::Relaxed) {
             let rem = deadline.saturating_duration_since(Instant::now());
-            if !event::poll(rem)? {
+            if !wait_input(console_in.as_ref(), rem)? {
                 break;
             }
             // Drain the queue (e.g. dozens of Resize events while dragging the window) before
@@ -1281,7 +1300,9 @@ mod controller_tests {
         assert_eq!(st.interval_ms, 1100);
         assert_eq!(eff, vec![Effect::SetInterval(1100), Effect::SaveConfig]);
         let (_, eff) = st.on_key(key(KeyCode::Char('P')), &[], false);
-        assert!(eff.is_empty() && st.paused);
+        // Paused, the lists stop being collected.
+        assert_eq!(eff, vec![Effect::SetView(crate::model::View::default())]);
+        assert!(st.paused);
         let (_, eff) = st.on_key(key(KeyCode::Char('Q')), &[], false);
         assert_eq!(eff, vec![Effect::Quit]);
     }
