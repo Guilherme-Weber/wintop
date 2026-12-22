@@ -69,6 +69,7 @@ Earlier controlled measurements across versions on the same Ryzen 7 5700X3D + RT
 | Release regression against v1.10.0 (`scripts/regression.ps1 -RestartInstalled`, both builds in the same portable Windows Terminal, Overview idle, 60 s after a 15 s warm-up, portable copies) | v1.11.0 | 0.065% with `WT+OpenConsole` | 35.5 MiB (`132.7 MiB` +host) | v1.10.0 on the same run and host: 0.052%, 35.3 MiB (`132.4 MiB` +host); `--check` identical; the difference is within run-to-run noise (v1.10.0 itself measured 0.041% to 0.065%) |
 | Release regression against v1.11.0 (`scripts/regression.ps1 -RestartInstalled`, both builds in the same portable Windows Terminal, Overview idle, 60 s after a 15 s warm-up, portable copies) | v1.11.1 | 0.037% with `WT+OpenConsole` | 35.9 MiB (`133.0 MiB` +host) | v1.11.0 on the same run and host: 0.068%, 35.7 MiB (`133.2 MiB` +host); `--check` identical |
 | Release regression against v1.11.1 (`scripts/regression.ps1 -RestartInstalled`, both builds in the same portable Windows Terminal, Overview idle, 60 s after a 15 s warm-up, portable copies) | v1.11.2 | 0.062% with `WT+OpenConsole` | 35.7 MiB (`132.5 MiB` +host) | v1.11.1 on the same run and host: 0.049%, 35.0 MiB (`131.7 MiB` +host); `--check` identical. An earlier run on the same code measured the reverse (0.062% vs 0.085% for v1.11.1): both are within run-to-run noise. The in-process budget test (`orcamento_de_consumo`) averaged 0.039% |
+| Release regression against v1.11.2 (`scripts/regression.ps1 -RestartInstalled`, both builds in the same portable Windows Terminal, maximized, 3 alternating rounds of 45 s after a 15 s warm-up, cycle counters, portable copies) | v1.12.0 | Overview 0.115%, minimized 0.029%, with `WT+OpenConsole` | 37.1 MiB (`217.1 MiB` +host) | v1.11.2 on the same run and host: 0.162% and 0.039%, 37.0 MiB (`215.0 MiB` +host); `--check` identical. The memory with the host is not comparable with the rows above: those used a small window |
 
 ### v1.11.1 vs v1.11.2, maximized (2026-12-21)
 
@@ -87,7 +88,7 @@ Memory barely changed: `wintop`'s private memory fell by 0.3 to 1.1 MiB (37 to 4
 
 `scripts/regression.ps1` measures this way since then: alternating rounds, maximized and minimized, cycle counters, limits relative to the baseline, and extra rounds while the noise leaves the result undecided.
 
-### Partial image updates and idle work, after v1.11.2 (2026-12-22)
+### Partial image updates and idle work, v1.12.0 (2026-12-22)
 
 Same method (portable Windows Terminal maximized at 1920×1080, 45 s per scenario, cycle counters, alternating order), `main` at `edf92b2` against the build with partial Sixel updates, with every graph already full of history. CPU is `wintop` + `WindowsTerminal` + `OpenConsole` as a share of all 16 threads, median of 4 pairs (2 pairs of 40 s at 100 ms):
 
@@ -191,15 +192,15 @@ cargo test --release -- --ignored --test-threads=1 --nocapture carga_conhecida m
 
 ## Automated test and fuzz coverage
 
-Counts verified at v1.11.2:
+Counts verified at v1.12.0:
 
-- **Library tests (`cargo test --lib -- --list`):** 447 total (420 active unit/snapshot/fuzz/property tests + 27 `#[ignore]`: 26 hardware and live integration tests and the documentation screenshot generator).
+- **Library tests (`cargo test --lib -- --list`):** 458 total (429 active unit/snapshot/fuzz/property tests + 29 `#[ignore]`: 28 hardware and live integration tests and the documentation screenshot generator).
 - **Zero-allocation checks (`src/alloc_count.rs`):** a counting global allocator in the test build asserts that PDH array reads, braille graph rendering, `pt-BR` translation lookups, clean ASCII string sanitization (`win::printable_cow`/`sanitize_string`), `fmt::bytes` (single allocation), table filtering (`table::NameFilter`), hidden-tab sensor walks (`sensors_tab::walk_numeric`), footer failure scans (`catalog::failing_sources`), ETW event classification, RTSS game selection, and the RTSS pipe zero-copy fast path stay within their allocation budgets.
 - **Architecture lints (`clippy.toml`):** `disallowed-methods` blocks localized PDH counters, Shared Memory mapping outside `shm`, `LoadLibrary*`, raw registry reads, `OpenProcess`, `ReadProcessMemory`, and `CreateToolhelp32Snapshot`; each allowed call site carries `#[expect(..., reason)]`.
 - **Example parser tests (`cargo test --examples --locked -- --list`):** 15 active unit tests.
-- **Zero-dependency fuzzer (`src/fuzz.rs`):** 24 `fuzz_*` targets covering `config.toml`, terminal capability replies, the Sixel encoder, hex colors, Windows path checks, NT-to-DOS process image paths, process command line buffers, PDH instance strings, RTSS Shared Memory v2 layouts and the frametime pipe, 1%/0.1% low calculations, ETW TraceLogging payloads, SMART buffers, SMBIOS Type 17 tables, pagefile lists, process lists (classes 5 and 148), TCP/UDP owner-PID socket tables, unified CPU topology and affinity pins, disk layouts and activity, VRAM breakdowns, signed update ZIP structures, and updater version ordering.
+- **Zero-dependency fuzzer (`src/fuzz.rs`):** 25 `fuzz_*` targets covering `config.toml`, terminal capability replies, the Sixel encoder, hex colors, Windows path checks, NT-to-DOS process image paths, process command line buffers, PDH instance strings, RTSS Shared Memory v2 layouts and the frametime pipe, 1%/0.1% low calculations, ETW TraceLogging payloads, SMART buffers, SMBIOS Type 17 tables, pagefile lists, process lists (classes 5 and 148), TCP/UDP owner-PID socket tables, Kernel-Network ETW events, unified CPU topology and affinity pins, disk layouts and activity, VRAM breakdowns, signed update ZIP structures, and updater version ordering.
   - Default test suite and CI run: 20,000 iterations per target.
-  - Long fuzz run (`[profile.fuzz]`, release optimization with `overflow-checks = true` and `debug-assertions = true`): 2,000,000 iterations per target (all 24) completed in ~104 s with zero panics or invariant violations.
+  - Long fuzz run (`[profile.fuzz]`, release optimization with `overflow-checks = true` and `debug-assertions = true`): 2,000,000 iterations per target (all 25) completed in ~72 s with zero panics or invariant violations.
   - Weekly Miri run (`miri.yml`, pinned nightly): the same targets and a direct test of `win::u64_bytes` under Miri, 100 iterations per target, checking every read for out-of-bounds access, misalignment, uninitialized bytes and aliasing.
 
 Reproduce the long fuzz campaign:

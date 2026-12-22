@@ -8,6 +8,8 @@ All notable changes to this project. The format is based on
 
 ## [Unreleased]
 
+## [1.12.0] - 2026-12-22
+
 ### Added
 
 - **Network per process:** the Processes tab has two new sortable columns, `Net in` and

@@ -8,6 +8,8 @@ Todas as mudanças relevantes do projeto. Formato baseado em
 
 ## [Não lançado]
 
+## [1.12.0] - 2026-12-22
+
 ### Adicionado
 
 - **Rede por processo:** a aba Processos tem duas colunas ordenáveis novas, `Rede in` e
