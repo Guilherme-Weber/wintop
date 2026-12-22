@@ -8,6 +8,14 @@ Todas as mudanças relevantes do projeto. Formato baseado em
 
 ## [Não lançado]
 
+### Adicionado
+
+- **Rede por processo:** a aba Processos tem duas colunas ordenáveis novas, `Rede in` e
+  `Rede out`, com o que cada processo recebe e envia por segundo (na unidade de `net_unit`). Os
+  números vêm dos eventos de rede do kernel do Windows, sem abrir nenhum processo, e só são
+  coletados com as colunas na tela. Ligadas por padrão (`proc_net_cols`, também em `F2` Opções
+  -> Processos).
+
 ### Alterado
 
 - **Grade por núcleo mais compacta:** o clock de cada processador lógico agora fica na mesma

@@ -25,8 +25,8 @@ const NET_FLOOR: f64 = 100_000.0;
 // --- Rede ---
 
 /// Taxa de rede na unidade do config (bits por segundo, como o Task Manager, ou bytes).
-fn net_rate(st: &State, bits_per_s: f64) -> String {
-    if st.net_bytes {
+pub(super) fn net_rate(in_bytes: bool, bits_per_s: f64) -> String {
+    if in_bytes {
         format!("{}/s", bytes((bits_per_s / 8.0).max(0.0) as u64))
     } else {
         bits(bits_per_s)
@@ -98,13 +98,13 @@ pub(super) fn draw_net(frame: &mut Frame<'_>, area: Rect, st: &State) {
         spans.push(Span::styled(prefix, Style::new().fg(color)));
         spans.push(faded(
             metric_styled(m, color, |v| {
-                let s = net_rate(st, *v);
+                let s = net_rate(st.net_bytes, *v);
                 if padded { format!("{s:>RATE_W$}") } else { s }
             }),
             m.as_ref().is_ok_and(|v| *v < 1.0),
         ));
         if let Some((_, hi)) = mm.copied().and_then(MinMax::get) {
-            let s = net_rate(st, hi);
+            let s = net_rate(st.net_bytes, hi);
             if padded {
                 spans.push(label(&format!("  max {s:>RATE_W$}")));
             } else {
@@ -251,7 +251,10 @@ pub(super) fn draw_net(frame: &mut Frame<'_>, area: Rect, st: &State) {
                 })
             };
             let scale = peak(&st.send).max(peak(&st.recv)).max(NET_FLOOR);
-            (scale, label(&format!("scale {}", net_rate(st, scale))))
+            (
+                scale,
+                label(&format!("scale {}", net_rate(st.net_bytes, scale))),
+            )
         });
         let scale_inline = scale.as_ref().is_some_and(|(_, s)| {
             let last = rates.last().map_or(0, Line::width);

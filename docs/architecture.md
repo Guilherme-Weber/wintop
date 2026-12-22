@@ -20,11 +20,11 @@ flowchart LR
     Slow --> Shared
     Rtss --> Shared
     Shared --> UI
-    UI -->|"+/-, View (tab, Conns column), rtss_ignored"| Engine
+    UI -->|"+/-, View (tab, network and Conns columns), rtss_ignored"| Engine
     UI -->|"F2 Options and key changes"| Config
 ```
 
-*\*Processes (`SystemFullProcessInformation`, class 148, falling back to `SystemProcessInformation` when not elevated) and per-process GPU engine counters run on the slow thread only when the **Processes** or **GPU** tab is active. The socket tables behind the optional `Conns` column (`GetExtendedTcpTable` / `GetExtendedUdpTable`) are read only while that column is on screen. The UI sends what is visible as `View { procs, gpu, conns }`; when one of them turns on, the engine sends an immediate wake signal (`kick`) so the view populates without waiting for the next slow tick.*
+*\*Processes (`SystemFullProcessInformation`, class 148, falling back to `SystemProcessInformation` when not elevated) and per-process GPU engine counters run on the slow thread only when the **Processes** or **GPU** tab is active. The socket tables behind the optional `Conns` column (`GetExtendedTcpTable` / `GetExtendedUdpTable`) are read only while that column is on screen, and the ETW session behind the `Net in` / `Net out` columns (`src/collect/net_trace.rs`) runs only while they are. The UI sends what is visible as `View { procs, gpu, conns, net, full_procs }`; when one of them turns on, the engine sends an immediate wake signal (`kick`) so the view populates without waiting for the next slow tick.*
 
 ### Key design choices
 
@@ -55,6 +55,7 @@ Games with kernel anticheats monitor external processes that open handles to the
 
 - **Process listing never opens process handles:** the **Processes** tab and game RAM metric read `NtQuerySystemInformation(SystemFullProcessInformation)` (class 148: user SID, package name and real disk counters as well; `SystemProcessInformation` when not elevated) in a single kernel call. User SIDs are resolved with `LookupAccountSidW` through a cache of up to 256 entries.
 - **Process Detail without handles:** the image path (`o` opens it in Explorer) comes from `SystemProcessIdInformation`, and the per-process TCP/UDP sockets (and the `Conns` column) from the owner-PID tables of `GetExtendedTcpTable` / `GetExtendedUdpTable`; none of them opens the process.
+- **Network per process without handles:** the kernel's own `Microsoft-Windows-Kernel-Network` events carry the owning PID; `wintop` adds the bytes up on the ETW consumer thread and swaps one small map per reading.
 - **Command line only on demand:** `c` in Process Detail opens the process with `PROCESS_QUERY_LIMITED_INFORMATION` (never `PROCESS_VM_READ`) and reads `ProcessCommandLineInformation`, after checking the PID identity; it refuses the active game, any PID hooked by RTSS and processes started less than 5 s ago.
 - **No module inspection on games:** pressing `Enter` on the **GPU** tab inspects loaded GPU runtime DLLs via Toolhelp snapshots on demand, but `wintop` explicitly refuses to inspect the active game PID or any PID hooked by RTSS (`skipped: 3D app hooked by RTSS`), and revalidates the PID identity and RTSS Shared Memory immediately before opening the snapshot.
 

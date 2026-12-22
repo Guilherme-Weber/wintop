@@ -9,6 +9,7 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 
+use super::net::net_rate;
 use super::proc_detail;
 use super::table::{
     Col, NameFilter, SortCol, cmp_name_ascii, col, col_center, dim, draw_scrollbar, fill,
@@ -36,6 +37,8 @@ pub enum ProcSort {
     Disk,
     Read,
     Write,
+    NetIn,
+    NetOut,
     Conns,
     Path,
 }
@@ -53,6 +56,8 @@ impl SortCol for ProcSort {
         Self::Disk,
         Self::Read,
         Self::Write,
+        Self::NetIn,
+        Self::NetOut,
         Self::Conns,
         Self::Path,
     ];
@@ -62,38 +67,55 @@ impl SortCol for ProcSort {
     }
 }
 
-fn proc_cols(show_user: bool, show_disk: bool, show_conns: bool, show_path: bool) -> [Col; 13] {
+/// The table columns, in `ProcSort` order. A hidden one has width 0.
+fn proc_cols(st: &State) -> [Col; 15] {
+    let hidden = || col("", 0, true, 0);
     [
         col("PID", 7, true, 0),
         flex("Name", 16),
-        if show_user {
+        if st.proc_user_col {
             col("User", 16, false, 5)
         } else {
-            col("", 0, false, 0)
+            hidden()
         },
         col_center("CPU%", 6, 0),
         col_center("Memory", 10, 0),
         col_center("Commit", 10, 4),
         col("Threads", 8, true, 3),
         col("Handles", 8, true, 6),
-        if show_disk {
+        if st.proc_disk_col {
             col_center("Disk", 11, 1)
         } else {
-            col("", 0, true, 0)
+            hidden()
         },
         col_center("Read", 11, 2),
         col_center("Write", 11, 3),
-        if show_conns {
+        if st.proc_net_cols {
+            col_center("Net in", 11, 1)
+        } else {
+            hidden()
+        },
+        if st.proc_net_cols {
+            col_center("Net out", 11, 1)
+        } else {
+            hidden()
+        },
+        if st.proc_conns_col {
             col_center("Conns", 7, 5)
         } else {
-            col("", 0, true, 0)
+            hidden()
         },
-        if show_path {
+        if st.proc_path_col {
             fill("Path", 20, 7)
         } else {
-            col("", 0, false, 0)
+            hidden()
         },
     ]
+}
+
+/// Network rates for sorting (0 without a reading).
+fn net_of(p: &Proc) -> (f64, f64) {
+    p.net.unwrap_or_default()
 }
 
 /// Filtered and sorted list, as indexes into `list`.
@@ -122,6 +144,8 @@ fn sorted_procs(list: &[Proc], sort: ProcSort, reverse: bool, filter: &str) -> V
             ProcSort::Disk => a.disk_rate().total_cmp(&b.disk_rate()),
             ProcSort::Read => a.io_read.total_cmp(&b.io_read),
             ProcSort::Write => a.io_write.total_cmp(&b.io_write),
+            ProcSort::NetIn => net_of(a).0.total_cmp(&net_of(b).0),
+            ProcSort::NetOut => net_of(a).1.total_cmp(&net_of(b).1),
             ProcSort::Conns => a.connections.unwrap_or(0).cmp(&b.connections.unwrap_or(0)),
             ProcSort::Path => cmp_name_ascii(
                 a.path.as_deref().unwrap_or(""),
@@ -311,6 +335,11 @@ pub(super) fn draw_processes(frame: &mut Frame<'_>, area: Rect, st: &mut State) 
                 .proc_conns_col
                 .then(|| st.slow.as_ref().and_then(|s| s.proc_conns.clone()))
                 .flatten();
+            // The ETW network session: same treatment.
+            let net_err = st
+                .proc_net_cols
+                .then(|| st.slow.as_ref().and_then(|s| s.proc_net.clone()))
+                .flatten();
             let mut right = if !st.filter.is_empty() || st.is_filtering() {
                 filter_header(rows.len(), list.len(), &st.filter, st.is_filtering())
             } else {
@@ -324,16 +353,15 @@ pub(super) fn draw_processes(frame: &mut Frame<'_>, area: Rect, st: &mut State) 
             if let Some(m) = &conns_err {
                 right.push_str(&format!(" · {} {m}", tr("connections:")));
             }
+            if let Some(m) = &net_err {
+                right.push_str(&format!(" · {} {m}", tr("network:")));
+            }
             let block = boxed_subject("processes", None, &right);
             let inner = block.inner(table_area);
             frame.render_widget(block, table_area);
-            let cols = proc_cols(
-                st.proc_user_col,
-                st.proc_disk_col,
-                st.proc_conns_col,
-                st.proc_path_col,
-            );
+            let cols = proc_cols(st);
             let game = game_pid(st);
+            let net_bytes = st.net_bytes;
             render_table(
                 frame,
                 inner,
@@ -371,7 +399,17 @@ pub(super) fn draw_processes(frame: &mut Frame<'_>, area: Rect, st: &mut State) 
                         8 => dim("-".into()),
                         9 => rate(p.io_read),
                         10 => rate(p.io_write),
-                        11 => match (p.connections, &conns_err) {
+                        11 | 12 => match (p.net, &net_err) {
+                            (_, Some(_)) => (tr("fail").into_owned(), Style::new().fg(th().fail)),
+                            (Some((received, sent)), None) => {
+                                match if i == 11 { received } else { sent } {
+                                    v if v < 1.0 => dim("0".into()),
+                                    v => plain(net_rate(net_bytes, v * 8.0)),
+                                }
+                            }
+                            (None, None) => dim("-".into()),
+                        },
+                        13 => match (p.connections, &conns_err) {
                             (_, Some(_)) => (tr("fail").into_owned(), Style::new().fg(th().fail)),
                             (Some(0), None) => dim("0".into()),
                             (Some(n), None) => plain(n.to_string()),

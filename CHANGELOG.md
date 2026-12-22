@@ -8,6 +8,14 @@ All notable changes to this project. The format is based on
 
 ## [Unreleased]
 
+### Added
+
+- **Network per process:** the Processes tab has two new sortable columns, `Net in` and
+  `Net out`, with what each process receives and sends per second (in the unit of `net_unit`).
+  The numbers come from the Windows kernel network events, without opening any process, and are
+  collected only while the columns are on screen. On by default (`proc_net_cols`, also in `F2`
+  Options -> Processes).
+
 ### Changed
 
 - **More compact per-core grid:** the clock of each logical processor now shares the line with

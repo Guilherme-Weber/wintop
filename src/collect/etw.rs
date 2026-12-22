@@ -447,7 +447,7 @@ unsafe extern "system" fn on_buffer(log: *mut EVENT_TRACE_LOGFILEW) -> u32 {
 // --- Sessão ---
 
 /// Event IDs per event-ID filter (the most any provider here asks for).
-const MAX_FILTER_IDS: usize = 3;
+const MAX_FILTER_IDS: usize = 8;
 
 /// `EVENT_FILTER_EVENT_ID` with `FilterIn` = TRUE for up to `MAX_FILTER_IDS` IDs, as
 /// little-endian 16-bit words (`FilterIn` u8 + `Reserved` u8, `Count` u16, `Events[Count]` u16:
@@ -462,7 +462,7 @@ fn event_id_filter(ids: &[u16]) -> ([u16; 2 + MAX_FILTER_IDS], u32) {
 }
 
 /// Buffer de `EVENT_TRACE_PROPERTIES` com espaço para o nome da sessão.
-fn props_buf(name: &[u16]) -> Vec<u64> {
+pub(super) fn props_buf(name: &[u16]) -> Vec<u64> {
     let size = size_of::<EVENT_TRACE_PROPERTIES>() + name.len() * 2 + 64;
     let mut buf = vec![0u64; size.div_ceil(8)];
     let p = buf.as_mut_ptr().cast::<EVENT_TRACE_PROPERTIES>();
@@ -474,7 +474,7 @@ fn props_buf(name: &[u16]) -> Vec<u64> {
     buf
 }
 
-fn stop_by_name(name: &[u16]) -> WIN32_ERROR {
+pub(super) fn stop_by_name(name: &[u16]) -> WIN32_ERROR {
     let mut buf = props_buf(name);
     // SAFETY: propriedades num buffer próprio; nome terminado em zero.
     unsafe {
@@ -483,6 +483,171 @@ fn stop_by_name(name: &[u16]) -> WIN32_ERROR {
             PCWSTR(name.as_ptr()),
             buf.as_mut_ptr().cast(),
             EVENT_TRACE_CONTROL_STOP,
+        )
+    }
+}
+
+/// Stops a session started by this process.
+pub(super) fn stop_trace(handle: CONTROLTRACE_HANDLE, name: &[u16]) {
+    let mut buf = props_buf(name);
+    // SAFETY: session started by this process; properties in an own buffer.
+    let _ = unsafe {
+        ControlTraceW(
+            handle,
+            PCWSTR::null(),
+            buf.as_mut_ptr().cast(),
+            EVENT_TRACE_CONTROL_STOP,
+        )
+    };
+}
+
+/// Starts the real-time session `name` (QPC timestamps, a non-empty buffer delivered at most
+/// `flush_ms` later), after stopping one left behind by an interrupted run.
+pub(super) fn start_trace(
+    name: &[u16],
+    flush_ms: u32,
+    buffer_kb: u32,
+    max_buffers: u32,
+) -> Result<CONTROLTRACE_HANDLE, String> {
+    let _ = stop_by_name(name);
+    let mut buf = props_buf(name);
+    let p = buf.as_mut_ptr().cast::<EVENT_TRACE_PROPERTIES>();
+    // SAFETY: estrutura dentro do buffer próprio.
+    unsafe {
+        (*p).Wnode.Flags = WNODE_FLAG_TRACED_GUID;
+        (*p).Wnode.ClientContext = 1; // carimbos em QPC
+        (*p).LogFileMode = EVENT_TRACE_REAL_TIME_MODE | EVENT_TRACE_USE_MS_FLUSH_TIMER;
+        (*p).FlushTimer = flush_ms;
+        (*p).BufferSize = buffer_kb;
+        (*p).MinimumBuffers = 4;
+        (*p).MaximumBuffers = max_buffers;
+    }
+    let mut handle = CONTROLTRACE_HANDLE::default();
+    // SAFETY: propriedades com espaço para o nome; nome terminado em zero.
+    let e = unsafe { StartTraceW(&raw mut handle, PCWSTR(name.as_ptr()), p) };
+    if e != ERROR_SUCCESS {
+        return Err(format!(
+            "StartTrace: {}",
+            windows::core::Error::from_hresult(e.to_hresult()).message()
+        ));
+    }
+    Ok(handle)
+}
+
+/// Starts the thread that consumes the session `name`. The callbacks get a pointer to `ctx`
+/// (`UserContext` of the events, `Context` of the buffers), kept alive by the thread until
+/// `ProcessTrace` returns (the session stopped); `done` then runs on the same thread.
+pub(super) fn consume<T: Send + Sync + 'static>(
+    thread: &str,
+    name: &[u16],
+    ctx: &Arc<T>,
+    on_event: unsafe extern "system" fn(*mut EVENT_RECORD),
+    on_buffer: unsafe extern "system" fn(*mut EVENT_TRACE_LOGFILEW) -> u32,
+    done: fn(&T),
+) -> Result<JoinHandle<()>, String> {
+    let ctx = Arc::clone(ctx);
+    let mut name = name.to_vec();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let consumer = std::thread::Builder::new()
+        .name(thread.into())
+        .spawn(move || {
+            let mut log = EVENT_TRACE_LOGFILEW {
+                LoggerName: PWSTR(name.as_mut_ptr()),
+                Context: Arc::as_ptr(&ctx).cast_mut().cast(),
+                ..Default::default()
+            };
+            log.Anonymous1.ProcessTraceMode = PROCESS_TRACE_MODE_REAL_TIME
+                | PROCESS_TRACE_MODE_EVENT_RECORD
+                // Carimbos em QPC cru (sem isso o ETW converte para FILETIME).
+                | PROCESS_TRACE_MODE_RAW_TIMESTAMP;
+            log.Anonymous2.EventRecordCallback = Some(on_event);
+            log.BufferCallback = Some(on_buffer);
+            // SAFETY: estrutura local preenchida; nome e contexto vivos até o fim da thread.
+            let h = unsafe { OpenTraceW(&raw mut log) };
+            let ok = h.Value != u64::MAX;
+            let _ = tx.send(ok);
+            if ok {
+                // SAFETY: handle aberto acima; volta quando a sessão para.
+                let _ =
+                    unsafe { ProcessTrace(&[h], None::<*const FILETIME>, None::<*const FILETIME>) };
+                // SAFETY: handle aberto acima.
+                let _ = unsafe { CloseTrace(h) };
+            }
+            // Whatever the last buffer left behind (the session stopped).
+            done(&ctx);
+        })
+        .map_err(|e| format!("ETW consumer thread: {e}"))?;
+    if rx.recv().unwrap_or(false) {
+        Ok(consumer)
+    } else {
+        let _ = consumer.join();
+        Err("OpenTrace failed".into())
+    }
+}
+
+/// Enables `guid` in the session: only for `pid` when given and, with a non-empty `ids`, only
+/// those event IDs (ETW drops the others before they are written).
+pub(super) fn enable_provider(
+    handle: CONTROLTRACE_HANDLE,
+    guid: &GUID,
+    pid: Option<u32>,
+    level: u8,
+    ids: &[u16],
+) -> WIN32_ERROR {
+    let pids = [pid.unwrap_or(0)];
+    let (id_filter, id_size) = event_id_filter(ids);
+    let mut filters = [EVENT_FILTER_DESCRIPTOR::default(); 2];
+    let mut n = 0;
+    if pid.is_some() {
+        filters[n] = EVENT_FILTER_DESCRIPTOR {
+            Ptr: pids.as_ptr() as u64,
+            Size: 4,
+            Type: EVENT_FILTER_TYPE_PID,
+        };
+        n += 1;
+    }
+    if !ids.is_empty() {
+        filters[n] = EVENT_FILTER_DESCRIPTOR {
+            Ptr: id_filter.as_ptr() as u64,
+            Size: id_size,
+            Type: EVENT_FILTER_TYPE_EVENT_ID,
+        };
+        n += 1;
+    }
+    let params = ENABLE_TRACE_PARAMETERS {
+        Version: ENABLE_TRACE_PARAMETERS_VERSION_2,
+        EnableFilterDesc: filters.as_mut_ptr(),
+        FilterDescCount: n as u32,
+        ..Default::default()
+    };
+    // SAFETY: sessão aberta; `params`, `filters` e os dados apontados (`pids`, `id_filter`)
+    // vivos na pilha durante a chamada (o ETW copia os filtros).
+    unsafe {
+        EnableTraceEx2(
+            handle,
+            guid,
+            EVENT_CONTROL_CODE_ENABLE_PROVIDER.0,
+            level,
+            0,
+            0,
+            0,
+            (n > 0).then_some(&raw const params),
+        )
+    }
+}
+
+fn disable_provider(handle: CONTROLTRACE_HANDLE, guid: &GUID) -> WIN32_ERROR {
+    // SAFETY: open session; no filters.
+    unsafe {
+        EnableTraceEx2(
+            handle,
+            guid,
+            EVENT_CONTROL_CODE_DISABLE_PROVIDER.0,
+            0,
+            0,
+            0,
+            0,
+            None,
         )
     }
 }
@@ -515,29 +680,8 @@ impl Session {
 
     fn start_named(session: &str) -> Result<Self, String> {
         let name = wide(session);
-        let _ = stop_by_name(&name);
-        let mut buf = props_buf(&name);
-        let p = buf.as_mut_ptr().cast::<EVENT_TRACE_PROPERTIES>();
-        // SAFETY: estrutura dentro do buffer próprio.
-        unsafe {
-            (*p).Wnode.Flags = WNODE_FLAG_TRACED_GUID;
-            (*p).Wnode.ClientContext = 1; // carimbos em QPC
-            (*p).LogFileMode = EVENT_TRACE_REAL_TIME_MODE | EVENT_TRACE_USE_MS_FLUSH_TIMER;
-            (*p).FlushTimer = FLUSH_MS;
-            // Poucos eventos (um ou dois por frame do jogo): buffers pequenos.
-            (*p).BufferSize = 16;
-            (*p).MinimumBuffers = 4;
-            (*p).MaximumBuffers = 32;
-        }
-        let mut handle = CONTROLTRACE_HANDLE::default();
-        // SAFETY: propriedades com espaço para o nome; nome terminado em zero.
-        let e = unsafe { StartTraceW(&raw mut handle, PCWSTR(name.as_ptr()), p) };
-        if e != ERROR_SUCCESS {
-            return Err(format!(
-                "StartTrace: {}",
-                windows::core::Error::from_hresult(e.to_hresult()).message()
-            ));
-        }
+        // Poucos eventos (um ou dois por frame do jogo): buffers pequenos.
+        let handle = start_trace(&name, FLUSH_MS, 16, 32)?;
         let mut freq = 0i64;
         // SAFETY: saída local.
         let _ = unsafe { QueryPerformanceFrequency(&raw mut freq) };
@@ -546,41 +690,7 @@ impl Session {
             flush_ticks: (freq.max(1) * i64::from(2 * FLUSH_MS) / 1000).max(1),
             ..Shared::default()
         });
-        let ctx = Arc::clone(&shared);
-        let (tx, rx) = std::sync::mpsc::channel();
-        let consumer_name = name.clone();
-        let consumer = std::thread::Builder::new()
-            .name("etw".into())
-            .spawn(move || {
-                let mut lname = consumer_name;
-                let mut log = EVENT_TRACE_LOGFILEW {
-                    LoggerName: PWSTR(lname.as_mut_ptr()),
-                    Context: Arc::as_ptr(&ctx).cast_mut().cast(),
-                    ..Default::default()
-                };
-                log.Anonymous1.ProcessTraceMode = PROCESS_TRACE_MODE_REAL_TIME
-                    | PROCESS_TRACE_MODE_EVENT_RECORD
-                    // Carimbos em QPC cru (sem isso o ETW converte para FILETIME).
-                    | PROCESS_TRACE_MODE_RAW_TIMESTAMP;
-                log.Anonymous2.EventRecordCallback = Some(on_event);
-                log.BufferCallback = Some(on_buffer);
-                // SAFETY: estrutura local preenchida; nome e contexto vivos até o fim da thread.
-                let h = unsafe { OpenTraceW(&raw mut log) };
-                let ok = h.Value != u64::MAX;
-                let _ = tx.send(ok);
-                if ok {
-                    // SAFETY: handle aberto acima; volta quando a sessão para.
-                    let _ = unsafe {
-                        ProcessTrace(&[h], None::<*const FILETIME>, None::<*const FILETIME>)
-                    };
-                    // SAFETY: handle aberto acima.
-                    let _ = unsafe { CloseTrace(h) };
-                }
-                // Whatever the last buffer left behind (the session stopped).
-                hand_over_batch(&ctx);
-                drop(ctx);
-            })
-            .map_err(|e| format!("ETW consumer thread: {e}"));
+        // Built first: if the consumer cannot start, `Drop` stops the session.
         let mut s = Self {
             handle,
             name,
@@ -589,54 +699,23 @@ impl Session {
             target: None,
             freq: freq.max(1),
         };
-        s.consumer = Some(consumer?);
-        if !rx.recv().unwrap_or(false) {
-            return Err("OpenTrace failed".into());
-        }
+        s.consumer = Some(consume(
+            "etw",
+            &s.name,
+            &s.shared,
+            on_event,
+            on_buffer,
+            hand_over_batch,
+        )?);
         Ok(s)
     }
 
     /// Enables `guid` for `pid` (PID filter), and with a non-empty `ids` also an event-ID filter
     /// so the provider drops the other events before they are written. `None` disables it.
     fn enable(&self, guid: &GUID, pid: Option<u32>, level: u8, ids: &[u16]) -> WIN32_ERROR {
-        let pids = [pid.unwrap_or(0)];
-        let (id_filter, id_size) = event_id_filter(ids);
-        let mut filters = [
-            EVENT_FILTER_DESCRIPTOR {
-                Ptr: pids.as_ptr() as u64,
-                Size: 4,
-                Type: EVENT_FILTER_TYPE_PID,
-            },
-            EVENT_FILTER_DESCRIPTOR {
-                Ptr: id_filter.as_ptr() as u64,
-                Size: id_size,
-                Type: EVENT_FILTER_TYPE_EVENT_ID,
-            },
-        ];
-        let params = ENABLE_TRACE_PARAMETERS {
-            Version: ENABLE_TRACE_PARAMETERS_VERSION_2,
-            EnableFilterDesc: filters.as_mut_ptr(),
-            FilterDescCount: if ids.is_empty() { 1 } else { 2 },
-            ..Default::default()
-        };
-        let code = if pid.is_some() {
-            EVENT_CONTROL_CODE_ENABLE_PROVIDER
-        } else {
-            EVENT_CONTROL_CODE_DISABLE_PROVIDER
-        };
-        // SAFETY: sessão aberta; `params`, `filters` e os dados apontados (`pids`, `id_filter`)
-        // vivos na pilha durante a chamada (o ETW copia os filtros).
-        unsafe {
-            EnableTraceEx2(
-                self.handle,
-                guid,
-                code.0,
-                level,
-                0,
-                0,
-                0,
-                pid.map(|_| &raw const params),
-            )
+        match pid {
+            Some(_) => enable_provider(self.handle, guid, pid, level, ids),
+            None => disable_provider(self.handle, guid),
         }
     }
 
@@ -746,16 +825,7 @@ impl Drop for Session {
         self.disable(&DXGI);
         self.disable(&PCL);
         self.disable(&INTEL_PRESENTMON);
-        let mut buf = props_buf(&self.name);
-        // SAFETY: sessão iniciada por este processo; propriedades num buffer próprio.
-        let _ = unsafe {
-            ControlTraceW(
-                self.handle,
-                PCWSTR::null(),
-                buf.as_mut_ptr().cast(),
-                EVENT_TRACE_CONTROL_STOP,
-            )
-        };
+        stop_trace(self.handle, &self.name);
         if let Some(c) = self.consumer.take() {
             let _ = c.join();
         }

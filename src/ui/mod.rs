@@ -405,6 +405,7 @@ impl LoopRuntime<'_> {
                 c.proc_user_col = p.proc_user_col;
                 c.proc_disk_col = p.proc_disk_col;
                 c.proc_conns_col = p.proc_conns_col;
+                c.proc_net_cols = p.proc_net_cols;
                 c.proc_path_col = p.proc_path_col;
                 c.graph_window = p.graph_window;
                 c.cpu_temp_alert_c = p.cpu_temp_alert_c;
@@ -1253,6 +1254,7 @@ mod controller_tests {
                 procs: true,
                 gpu: false,
                 conns: false,
+                net: true,
                 full_procs: true,
             })]
         );
@@ -1839,6 +1841,7 @@ mod controller_tests {
         st.proc_user_col = false;
         st.proc_disk_col = false;
         st.proc_conns_col = false;
+        st.proc_net_cols = false;
         st.proc_path_col = false;
         st.proc_table.sort = view::ProcSort::Name;
         let _ = st.on_key(key(KeyCode::Right), &[], false);
@@ -1849,6 +1852,17 @@ mod controller_tests {
         st.proc_table.sort = view::ProcSort::Write;
         let _ = st.on_key(key(KeyCode::Right), &[], false);
         assert_eq!(st.proc_table.sort, view::ProcSort::Pid);
+        st.proc_net_cols = true;
+        st.proc_table.sort = view::ProcSort::Write;
+        for want in [
+            view::ProcSort::NetIn,
+            view::ProcSort::NetOut,
+            view::ProcSort::Pid,
+        ] {
+            let _ = st.on_key(key(KeyCode::Right), &[], false);
+            assert_eq!(st.proc_table.sort, want);
+        }
+        st.proc_net_cols = false;
         st.proc_conns_col = true;
         st.proc_table.sort = view::ProcSort::Write;
         let _ = st.on_key(key(KeyCode::Right), &[], false);

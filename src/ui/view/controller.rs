@@ -201,6 +201,7 @@ impl State {
             proc_user_col: c.proc_user_col,
             proc_disk_col: c.proc_disk_col,
             proc_conns_col: c.proc_conns_col,
+            proc_net_cols: c.proc_net_cols,
             proc_path_col: c.proc_path_col,
             graph_window: c.graph_window,
             cpu_temp_alert_c: c.cpu_temp_alert_c,
@@ -845,27 +846,27 @@ impl State {
                 };
                 self.gpu_table.apply(step);
             }
-            // Skip hidden optional columns (`User`, `Disk`, `Conns`, `Path`) when cycling sort on
-            // the Processes tab.
+            // Skip hidden optional columns when cycling the sort on the Processes tab.
             if self.tab == Tab::Processes {
                 let step = match input {
                     TableInput::PrevSort => TableInput::PrevSort,
                     _ => TableInput::NextSort,
                 };
-                for _ in 0..4 {
-                    let hidden = (self.proc_table.sort == super::procs_tab::ProcSort::User
-                        && !self.proc_user_col)
-                        || (self.proc_table.sort == super::procs_tab::ProcSort::Disk
-                            && !self.proc_disk_col)
-                        || (self.proc_table.sort == super::procs_tab::ProcSort::Conns
-                            && !self.proc_conns_col)
-                        || (self.proc_table.sort == super::procs_tab::ProcSort::Path
-                            && !self.proc_path_col);
-                    if hidden {
-                        self.proc_table.apply(step);
-                    } else {
+                // Bounded by the number of columns; `Name` is never hidden.
+                for _ in 0..<super::procs_tab::ProcSort as super::table::SortCol>::ALL.len() {
+                    use super::procs_tab::ProcSort as Sort;
+                    let hidden = match self.proc_table.sort {
+                        Sort::User => !self.proc_user_col,
+                        Sort::Disk => !self.proc_disk_col,
+                        Sort::NetIn | Sort::NetOut => !self.proc_net_cols,
+                        Sort::Conns => !self.proc_conns_col,
+                        Sort::Path => !self.proc_path_col,
+                        _ => false,
+                    };
+                    if !hidden {
                         break;
                     }
+                    self.proc_table.apply(step);
                 }
             }
             return true;

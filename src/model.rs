@@ -392,6 +392,9 @@ pub struct Proc {
     /// Executable path (class 148 `ImageName`, as a DOS path when a drive letter maps its
     /// volume); `None` with the class 5 fallback and for kernel processes (System, Registry).
     pub path: Option<String>,
+    /// Network bytes per second, `(received, sent)`, without the traffic of this machine with
+    /// itself; `None` when not collected (columns hidden) or without a reading yet.
+    pub net: Option<(f64, f64)>,
     /// Active TCP + UDP sockets owned by this PID (`GetExtendedTcpTable`/`GetExtendedUdpTable`,
     /// zero process handles).
     pub connections: Option<u32>,
@@ -418,6 +421,8 @@ pub struct View {
     pub gpu: bool,
     /// The Processes tab shows the `Conns` column: only then the socket tables are read.
     pub conns: bool,
+    /// The Processes tab shows the network columns: only then the ETW network session runs.
+    pub net: bool,
     /// Something on screen needs the class 148 process fields (user, disk, path, package): the
     /// Processes tab, or the GPU tab with its `Path` column or detail drawer. Otherwise the
     /// lighter class 5 list is read.
@@ -669,6 +674,8 @@ pub struct Slow {
     pub game_ram: Option<(u32, u64)>,
     /// Failure of the socket tables behind the `Conns` column (`None`: read fine or not read).
     pub proc_conns: Option<Missing>,
+    /// Failure of the ETW session behind the network columns (`None`: running or not started).
+    pub proc_net: Option<Missing>,
     pub took: Duration,
 }
 
@@ -700,6 +707,7 @@ impl Slow {
             procs: Some(Arc::new(Err(m))),
             game_ram: None,
             proc_conns: None,
+            proc_net: None,
             took: Duration::ZERO,
         }
     }

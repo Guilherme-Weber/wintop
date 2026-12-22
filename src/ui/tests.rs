@@ -254,6 +254,7 @@ pub(crate) fn slow() -> Slow {
         procs: None,
         game_ram: Some((4242, 6 * GB)),
         proc_conns: None,
+        proc_net: None,
         took: Duration::from_millis(60),
     }
 }
@@ -796,6 +797,7 @@ fn proc(pid: u32, name: &str, cpu: f64, mem_mb: u64) -> crate::model::Proc {
         ctx_switches: Some(u64::from(pid) * 10_000),
         user,
         package: None,
+        net: Some((f64::from(pid % 11) * 52_000.0, f64::from(pid % 4) * 7_000.0)),
         connections: Some(pid % 12),
         path,
     }
@@ -1852,6 +1854,7 @@ fn mouse_abas_cabecalho_linhas_e_rodinha() {
                 procs: false,
                 gpu: true,
                 conns: false,
+                net: false,
                 full_procs: true,
             })]
         )
@@ -3087,7 +3090,7 @@ fn proc_detail_modal_renders_and_records_hitboxes() {
     // Enabling proc_conns_col displays the sortable Conns column on Processes tab.
     let mut st_conns = tab_state(view::Tab::Processes);
     st_conns.proc_conns_col = true;
-    let out = render(&mut st_conns, 140, 16);
+    let out = render(&mut st_conns, 160, 16);
     assert!(out.contains("Conns"), "missing Conns header:\n{out}");
 }
 
@@ -3152,7 +3155,7 @@ fn gpu_detail_drawer_renders_and_records_hitboxes() {
 fn path_column_shows_executable_path_and_name_stays_short() {
     let mut st = tab_state(view::Tab::Processes);
     assert!(st.proc_path_col, "on by default");
-    let wide = render(&mut st, 200, 16);
+    let wide = render(&mut st, 230, 16);
     insta::assert_snapshot!("processes_path_column", wide);
     assert!(wide.contains("Path"), "{wide}");
     assert!(
@@ -3172,12 +3175,12 @@ fn path_column_shows_executable_path_and_name_stays_short() {
     );
 
     st.proc_path_col = false;
-    let off = render(&mut st, 200, 16);
+    let off = render(&mut st, 230, 16);
     assert!(!off.contains("Mozilla Firefox"), "{off}");
 
     let mut st_pt = tab_state(view::Tab::Processes);
     st_pt.language = crate::i18n::Lang::PtBr;
-    let pt = pt_br(st_pt, 200, 16);
+    let pt = pt_br(st_pt, 230, 16);
     assert!(pt.contains("Caminho"), "{pt}");
 }
 
@@ -3226,6 +3229,7 @@ fn conns_column_drives_collection_and_shows_table_failure() {
             procs: true,
             gpu: false,
             conns: true,
+            net: true,
             full_procs: true,
         })),
         "{eff:?}"
@@ -3249,6 +3253,73 @@ fn conns_column_drives_collection_and_shows_table_failure() {
         "{pt}"
     );
     assert!(pt.contains("falha"), "{pt}");
+}
+
+/// The network columns (on by default) follow the network unit, sort like the others, start the
+/// ETW session only on the Processes tab, and show a session failure with its cause.
+#[test]
+fn network_columns_drive_collection_and_show_failure() {
+    let mut st = tab_state(view::Tab::Processes);
+    assert!(st.view().net, "on by default");
+    st.set_tab(view::Tab::Gpu);
+    assert!(!st.view().net, "GPU tab: no network session");
+    st.set_tab(view::Tab::Overview);
+    assert!(!st.view().net);
+    let mut st = tab_state(view::Tab::Processes);
+
+    // PID 4242: 7 x 52 kB/s in, 2 x 7 kB/s out (fixture).
+    let row = |out: &str| {
+        out.lines()
+            .find(|l| l.contains("4242"))
+            .expect("game row")
+            .to_string()
+    };
+    st.net_bytes = false;
+    let out = render(&mut st, 160, 16);
+    assert!(out.contains("Net in") && out.contains("Net out"), "{out}");
+    assert!(
+        row(&out).contains("2.9 Mbps") && row(&out).contains("112.0 Kbps"),
+        "{out}"
+    );
+    st.net_bytes = true;
+    let out = render(&mut st, 160, 16);
+    assert!(
+        row(&out).contains("355.5 KB/s") && row(&out).contains("13.7 KB/s"),
+        "{out}"
+    );
+
+    // Sorting by received bytes puts the busiest process first.
+    st.proc_table.sort = view::ProcSort::NetIn;
+    let out = render(&mut st, 160, 16);
+    let best = proc_list()
+        .into_iter()
+        .max_by(|a, b| {
+            let rx = |p: &crate::model::Proc| p.net.map_or(0.0, |n| n.0);
+            rx(a).total_cmp(&rx(b)).then(b.pid.cmp(&a.pid))
+        })
+        .expect("process");
+    let first = out
+        .lines()
+        .skip_while(|l| !l.contains("Net in"))
+        .nth(1)
+        .expect("first row");
+    assert!(first.contains(&best.pid.to_string()), "{best:?}\n{out}");
+
+    let mut s = slow();
+    s.procs = Some(Arc::new(Ok(proc_list())));
+    s.proc_net = Some(crate::model::Missing::Fail("StartTrace: denied".into()));
+    st.push_slow(s);
+    let out = render(&mut st, 160, 16);
+    assert!(out.contains("network: StartTrace: denied"), "{out}");
+    assert!(row(&out).contains("fail"), "{out}");
+
+    st.proc_net_cols = false;
+    assert!(!st.view().net, "hidden columns: no session");
+    let out = render(&mut st, 160, 16);
+    assert!(
+        !out.contains("Net in") && !out.contains("StartTrace"),
+        "{out}"
+    );
 }
 
 #[test]

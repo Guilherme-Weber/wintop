@@ -35,6 +35,7 @@ O log de depuração (com `debug = true`) é gravado como `wintop-debug.log` na 
 | `debug` | booleano | `false` | `true`, `false` | Grava todos os erros dos coletores (inclusive os transitórios ou tolerados) no `wintop-debug.log`. |
 | `proc_user_col` | booleano | `true` | `true`, `false` | Mostra ou esconde a coluna `Usuário` na aba **Processos**. Alterna na hora pelo menu `F2`. |
 | `proc_disk_col` | booleano | `true` | `true`, `false` | Mostra ou esconde a coluna de `Disco` real (separada da `E/S` lógica) na aba **Processos**. Alterna na hora pelo menu `F2`. |
+| `proc_net_cols` | booleano | `true` | `true`, `false` | Mostra ou esconde as colunas `Rede in` e `Rede out` (bytes de rede recebidos e enviados por segundo por processo, na unidade de `net_unit`) na aba **Processos**. Elas vêm de uma sessão ETW que só roda enquanto as colunas estão na tela; esconda-as para evitar esse custo em transferências muito rápidas. Alterna na hora pelo menu `F2`. |
 | `proc_conns_col` | booleano | `false` | `true`, `false` | Mostra ou esconde a coluna opcional `Conex.` (contagem de sockets TCP/UDP por processo via `GetExtendedTcpTable`/`GetExtendedUdpTable`, sem handles de processo) na aba **Processos**. As tabelas de sockets só são lidas enquanto a coluna está na tela; se uma não puder ser lida, a coluna mostra `falha` e a causa aparece no cabeçalho da tabela. Alterna na hora pelo menu `F2`. |
 | `proc_path_col` | booleano | `true` | `true`, `false` | Mostra ou esconde a coluna `Caminho` (caminho do executável pela classe 148, como caminho DOS) no fim da tabela da aba **Processos**; ela ocupa a largura que sobra e é a primeira a sair em tela estreita. Alterna na hora pelo menu `F2`. |
 | `graph_window` | texto | `"auto"` | `"auto"`, `"1m"`, `"5m"`, `"15m"` | Janela de tempo dos gráficos da aba **Geral** (`auto` = 1 amostra por subcoluna; janelas fixas usam max-pooling para preservar picos e um anel de 5 s em intervalos curtos). Alterna na hora com `w` ou no menu `F2`. |
@@ -62,6 +63,7 @@ check_updates = true
 debug = false
 proc_user_col = true
 proc_disk_col = true
+proc_net_cols = true
 proc_conns_col = false
 proc_path_col = true
 graph_window = "auto"
@@ -131,7 +133,7 @@ A interface em pt-BR usa as mesmas teclas; só os textos mudam.
 | `1` – `5` ou `Tab` / `Shift+Tab` | Troca de aba: **Geral**, **Processos**, **GPU**, **Sensores**, **Eventos** |
 | `+` / `-` | Diminui ou aumenta o intervalo de atualização em passos de 100 ms (gravado no `config.toml`) |
 | `p` ou `Espaço` | Pausa ou retoma a tela (a coleta continua em segundo plano) |
-| `F2` | Abre ou fecha o menu de **Opções** (também clicável em `[F2 Opções]` na barra de abas): tema, idioma, símbolos dos gráficos, unidade de rede, mouse, iniciar maximizado, intervalo de atualização, janela dos gráficos, caixa de jogo, Storage Space, árvore de processos, colunas `Usuário`, `Disco` e `Conex.` de processos, limiares de frametime e eventos, checar atualizações, log de depuração e abrir pasta do config (gravado na hora no `config.toml`) |
+| `F2` | Abre ou fecha o menu de **Opções** (também clicável em `[F2 Opções]` na barra de abas): tema, idioma, símbolos dos gráficos, unidade de rede, mouse, iniciar maximizado, intervalo de atualização, janela dos gráficos, caixa de jogo, Storage Space, árvore de processos, colunas `Usuário`, `Disco`, de rede e `Conex.` de processos, limiares de frametime e eventos, checar atualizações, log de depuração e abrir pasta do config (gravado na hora no `config.toml`) |
 | `r` | Zera o mínimo/máximo da sessão, o histórico de temperaturas e o histórico de FPS/frametime do jogo |
 | `g` | Próxima GPU, quando há mais de uma (abas **Geral** e **GPU**) |
 | `?` | Abre ou fecha a ajuda (rolável) |

@@ -27,7 +27,8 @@ use windows::Win32::Foundation::{
 };
 use windows::Win32::System::Threading::GetSystemTimes;
 
-use crate::model::{Metric, Missing, Proc, fail};
+use super::net_trace::{self, NetTrace};
+use crate::model::{Metric, Missing, Proc, View, fail};
 use crate::win::filetime;
 
 /// `SystemFullProcessInformation` (not in the `windows` crate): same fixed header as class 5,
@@ -700,6 +701,10 @@ pub(super) struct ProcCollector {
     /// Socket table buffer and per-PID counts, reused while the `Conns` column is on screen.
     net_buf: Vec<u8>,
     conn_counts: HashMap<u32, u32>,
+    /// ETW session of the network columns (only while they are on screen), its failure, and the
+    /// bytes per PID of the last reading.
+    net: Option<Result<NetTrace, Missing>>,
+    net_bytes: HashMap<u32, net_trace::Bytes>,
     /// Drive letter of each volume device, for the `Path` column, and when it was read.
     devices: Vec<(char, String)>,
     devices_at: Option<Instant>,
@@ -722,15 +727,43 @@ impl ProcCollector {
             conns_err: None,
             net_buf: Vec::new(),
             conn_counts: HashMap::new(),
+            net: None,
+            net_bytes: HashMap::new(),
             devices: Vec::new(),
             devices_at: None,
         }
     }
 
     /// Sem leitura anterior (a aba acabou de abrir): as taxas só existem a partir da 2ª. With
-    /// `full`, the previous read must also have been class 148 (the disk rates need its counters).
-    pub(super) fn primed(&self, full: bool) -> bool {
-        self.prev_sys.is_some() && (self.full_read || !(full && self.use_full))
+    /// `full_procs`, the previous read must also have been class 148 (the disk rates need its
+    /// counters); with `net`, the network session must be counting already (or have failed).
+    pub(super) fn primed(&self, view: View) -> bool {
+        self.prev_sys.is_some()
+            && (self.full_read || !(view.full_procs && self.use_full))
+            && (self.net.is_some() || !view.net)
+    }
+
+    /// Starts or stops the network session, following the columns. A failure stays until they
+    /// leave the screen: no new attempt on every reading.
+    fn follow_net(&mut self, wanted: bool) {
+        if !wanted {
+            self.net = None;
+            self.net_bytes = HashMap::new();
+            return;
+        }
+        match &self.net {
+            None => self.net = Some(NetTrace::start().map_err(|e| Missing::Fail(e.into()))),
+            // Zeros from a dead session would look like an idle network.
+            Some(Ok(t)) if !t.alive() => {
+                self.net = Some(Err(Missing::Fail("the ETW session was stopped".into())));
+            }
+            Some(_) => {}
+        }
+    }
+
+    /// Failure of the network session.
+    pub(super) fn net_error(&self) -> Option<Missing> {
+        self.net.as_ref()?.as_ref().err().cloned()
     }
 
     /// Tempo desde a última leitura (`MAX` sem leitura).
@@ -747,6 +780,7 @@ impl ProcCollector {
         self.prev_scratch = HashMap::new();
         self.net_buf = Vec::new();
         self.conn_counts = HashMap::new();
+        self.follow_net(false);
         self.prev_sys = None;
         if !keep_buf || self.buf.capacity_bytes() > (2 << 20) {
             self.buf.clear();
@@ -786,9 +820,10 @@ impl ProcCollector {
     }
 
     /// Warm-up read (a tab just opened): only the counters the rates need, without decoding
-    /// names, SIDs or paths and without the socket tables.
-    pub(super) fn prime(&mut self, full: bool) -> Metric<()> {
-        let (len, ext) = self.query_list(full).or_else(fail)?;
+    /// names, SIDs or paths and without the socket tables. The network session starts here.
+    pub(super) fn prime(&mut self, view: View) -> Metric<()> {
+        self.follow_net(view.net);
+        let (len, ext) = self.query_list(view.full_procs).or_else(fail)?;
         let sys = system_time().or_else(fail)?;
         let b = self.buf.bytes(len);
         let next = &mut self.prev_scratch;
@@ -809,13 +844,19 @@ impl ProcCollector {
         self.conns_err.clone()
     }
 
-    /// Reads every process. `conns`: also count each one's sockets (only while the `Conns`
-    /// column is visible: four system-wide tables per read). `full`: class 148 (user, disk,
-    /// path, package); without it, the lighter class 5.
-    pub(super) fn read(&mut self, conns: bool, full: bool) -> Metric<Vec<Proc>> {
-        let (len, ext) = self.query_list(full).or_else(fail)?;
+    /// Reads every process. `view.conns`: also count each one's sockets (only while the `Conns`
+    /// column is visible: four system-wide tables per read). `view.net`: also the network bytes
+    /// of each one. `view.full_procs`: class 148 (user, disk, path, package); without it, the
+    /// lighter class 5.
+    pub(super) fn read(&mut self, view: View) -> Metric<Vec<Proc>> {
+        self.follow_net(view.net);
+        let net_secs = match &mut self.net {
+            Some(Ok(t)) => Some(t.read(&mut self.net_bytes)),
+            _ => None,
+        };
+        let (len, ext) = self.query_list(view.full_procs).or_else(fail)?;
         let sys = system_time().or_else(fail)?;
-        let counted = if conns {
+        let counted = if view.conns {
             match super::proc_net::connection_counts(&mut self.net_buf, &mut self.conn_counts) {
                 Ok(()) => {
                     self.conns_err = None;
@@ -845,6 +886,7 @@ impl ProcCollector {
             devices,
             devices_at,
             conn_counts,
+            net_bytes,
             ..
         } = self;
         let counts = counted.then_some(&*conn_counts);
@@ -933,6 +975,10 @@ impl ProcCollector {
                 ctx_switches: r.ctx_switches,
                 user,
                 package: r.package(),
+                net: net_secs.map(|secs| {
+                    let [received, sent] = net_bytes.get(&r.pid).copied().unwrap_or_default();
+                    (received as f64 / secs, sent as f64 / secs)
+                }),
                 connections: counts.map(|c| c.get(&r.pid).copied().unwrap_or(0)),
                 // DOS path when a drive letter maps the volume; else the NT path as it is.
                 path: image.map(|nt| super::proc_path::dos_path(&nt, devices).unwrap_or(nt)),
@@ -950,6 +996,18 @@ impl ProcCollector {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const CLASS_5: View = View {
+        procs: true,
+        gpu: false,
+        conns: false,
+        net: false,
+        full_procs: false,
+    };
+    const FULL: View = View {
+        full_procs: true,
+        ..CLASS_5
+    };
 
     /// The buffer shrinks only after `SHRINK_AFTER` consecutive small reads, to the last read
     /// plus 128 KiB; a large read in between resets the streak; growth drops the old storage.
@@ -1010,10 +1068,15 @@ mod tests {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
         let me = std::process::id();
         let mut c = ProcCollector::new();
-        let off = c.read(false, true).expect("read without sockets");
+        let off = c.read(FULL).expect("read without sockets");
         assert!(off.iter().all(|p| p.connections.is_none()));
         assert_eq!(c.conns_error(), None);
-        let on = c.read(true, true).expect("read with sockets");
+        let on = c
+            .read(View {
+                conns: true,
+                ..FULL
+            })
+            .expect("read with sockets");
         let own = on.iter().find(|p| p.pid == me).expect("own process");
         assert!(own.connections.is_some_and(|n| n >= 1), "{own:?}");
         assert_eq!(c.conns_error(), None);
@@ -1025,33 +1088,33 @@ mod tests {
     #[test]
     fn prime_and_class_5_read() {
         let mut c = ProcCollector::new();
-        c.prime(false).expect("prime");
-        assert!(c.primed(false));
+        c.prime(CLASS_5).expect("prime");
+        assert!(c.primed(CLASS_5));
         assert!(!c.prev.is_empty());
-        assert_eq!(c.primed(true), !c.use_full);
+        assert_eq!(c.primed(FULL), !c.use_full);
         std::thread::sleep(std::time::Duration::from_millis(50));
-        let list = c.read(false, false).expect("class 5 read");
+        let list = c.read(CLASS_5).expect("class 5 read");
         let me = list
             .iter()
             .find(|p| p.pid == std::process::id())
             .expect("own process");
         assert!(me.user.is_none() && me.path.is_none() && me.disk_read_total.is_none());
-        c.prime(true).expect("prime 148");
-        assert!(c.primed(true) && c.primed(false));
+        c.prime(FULL).expect("prime 148");
+        assert!(c.primed(FULL) && c.primed(CLASS_5));
     }
 
     /// PID reaproveitado (instante de criação diferente): não herda o tempo do processo antigo.
     #[test]
     fn pid_reaproveitado_nao_herda_o_tempo() {
         let mut c = ProcCollector::new();
-        c.read(false, true).expect("1ª leitura");
+        c.read(FULL).expect("1ª leitura");
         let me = std::process::id();
         // O "antigo" dono do PID tinha tempo 0 e outro instante de criação.
         let (create, ..) = c.prev[&me];
         c.prev
             .insert(me, (create.wrapping_add(1), 0, 0, 0, Some(0), Some(0)));
         std::thread::sleep(std::time::Duration::from_millis(50));
-        let list = c.read(false, true).expect("2ª leitura");
+        let list = c.read(FULL).expect("2ª leitura");
         let p = list
             .iter()
             .find(|p| p.pid == me)
@@ -1292,7 +1355,7 @@ mod tests {
             }
         });
         let mut c = ProcCollector::new();
-        c.read(false, true).expect("1ª leitura");
+        c.read(FULL).expect("1ª leitura");
         let t0 = std::time::Instant::now();
         let path = std::env::temp_dir().join(format!("wintop_io_{}.bin", std::process::id()));
         {
@@ -1305,7 +1368,7 @@ mod tests {
             f.sync_all().expect("sync");
         }
         std::thread::sleep(std::time::Duration::from_millis(1500));
-        let list = c.read(false, true).expect("2ª leitura");
+        let list = c.read(FULL).expect("2ª leitura");
         let secs = t0.elapsed().as_secs_f64();
         stop.store(true, Ordering::Relaxed);
         spin.join().expect("thread");
@@ -1331,11 +1394,11 @@ mod tests {
     #[test]
     fn lista_real_tem_o_proprio_processo() {
         let mut c = ProcCollector::new();
-        assert!(!c.primed(true));
-        c.read(false, true).expect("1ª leitura");
-        assert!(c.primed(true));
+        assert!(!c.primed(FULL));
+        c.read(FULL).expect("1ª leitura");
+        assert!(c.primed(FULL));
         std::thread::sleep(std::time::Duration::from_millis(200));
-        let list = c.read(false, true).expect("2ª leitura");
+        let list = c.read(FULL).expect("2ª leitura");
         let me = std::process::id();
         let p = list
             .iter()

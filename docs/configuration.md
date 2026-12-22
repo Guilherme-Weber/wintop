@@ -35,6 +35,7 @@ Debug logs (when `debug = true`) are written as `wintop-debug.log` in the same d
 | `debug` | bool | `false` | `true`, `false` | Writes all collector errors (including transient/tolerated ones) to `wintop-debug.log`. |
 | `proc_user_col` | bool | `true` | `true`, `false` | Shows or hides the `User` column on the **Processes** tab. Toggled live in `F2` Options. |
 | `proc_disk_col` | bool | `true` | `true`, `false` | Shows or hides the real `Disk` column (separate from logical `I/O`) on the **Processes** tab. Toggled live in `F2` Options. |
+| `proc_net_cols` | bool | `true` | `true`, `false` | Shows or hides the `Net in` and `Net out` columns (network bytes received and sent per second by each process, in the unit of `net_unit`) on the **Processes** tab. They come from an ETW session that runs only while the columns are on screen; hide them to avoid its cost during very fast transfers. Toggled live in `F2` Options. |
 | `proc_conns_col` | bool | `false` | `true`, `false` | Shows or hides the optional `Conns` column (per-process TCP/UDP socket count via `GetExtendedTcpTable`/`GetExtendedUdpTable`, zero process handles) on the **Processes** tab. The socket tables are read only while the column is on screen; if one cannot be read, the column shows `fail` and the cause appears in the table header. Toggled live in `F2` Options. |
 | `proc_path_col` | bool | `true` | `true`, `false` | Shows or hides the `Path` column (executable path from class 148, as a DOS path) at the end of the **Processes** table; it takes the spare width and is the first column dropped on a narrow screen. Toggled live in `F2` Options. |
 | `graph_window` | string | `"auto"` | `"auto"`, `"1m"`, `"5m"`, `"15m"` | Time window shown by **Overview** graphs (`auto` = 1 sample per sub-column; fixed windows use peak-preserving max-pooling and a 5 s coarse ring for short refresh intervals). Cycled live with `w` or in `F2` Options. |
@@ -62,6 +63,7 @@ check_updates = true
 debug = false
 proc_user_col = true
 proc_disk_col = true
+proc_net_cols = true
 proc_conns_col = false
 proc_path_col = true
 graph_window = "auto"
@@ -129,7 +131,7 @@ Any individual color token can be overridden under `[colors]` using `"#rrggbb"` 
 | `1` – `5` or `Tab` / `Shift+Tab` | Switch tabs: **Overview**, **Processes**, **GPU**, **Sensors**, **Events** |
 | `+` / `-` | Decrease or increase refresh interval in 100 ms steps (saved to `config.toml`) |
 | `p` or `Space` | Pause or resume screen updates (collectors keep running in the background) |
-| `F2` | Open or close the **Options** menu (also clickable via `[F2 Options]` in the tab bar): theme, language, graph symbols, network unit, mouse, start maximized, refresh interval, graph window, game box, Storage Space folding, process tree, `User`, `Disk`, and `Conns` process columns, frametime and event alert thresholds, update checks, debug log, and open config folder (changes save immediately to `config.toml`) |
+| `F2` | Open or close the **Options** menu (also clickable via `[F2 Options]` in the tab bar): theme, language, graph symbols, network unit, mouse, start maximized, refresh interval, graph window, game box, Storage Space folding, process tree, `User`, `Disk`, network, and `Conns` process columns, frametime and event alert thresholds, update checks, debug log, and open config folder (changes save immediately to `config.toml`) |
 | `r` | Reset session min/max values, the temperature history and the game FPS/frametime history |
 | `g` | Switch active GPU when more than one GPU is present (**Overview** and **GPU** tabs) |
 | `?` | Open or close the scrollable help overlay |
