@@ -15,15 +15,6 @@ pub enum Glyphs {
     Braille,
     /// Eighth-blocks (`▁▂▃▄▅▆▇█`): 1 cell per 2 samples and 8 levels per row.
     Eighths,
-    /// Half-blocks (`▄ █`): 2 levels per row (kept for block widget tests).
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "half-block rendering path kept for block widget unit tests"
-        )
-    )]
-    Halves,
 }
 
 /// User preference in `config.toml` (`graph_symbols`).
