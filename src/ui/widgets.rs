@@ -70,48 +70,28 @@ fn levels(g: Glyphs) -> usize {
     match g {
         Glyphs::Braille => 4,
         Glyphs::Eighths => 8,
-        Glyphs::Halves => 2,
     }
 }
 
 /// Oitavos de baixo para cima.
 const LOWER8: [char; 9] = [' ', '▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
 
-/// Bloco com `fill` níveis (1..=levels) acesos; `invert` cresce de cima para baixo (só há ▔, ▀ e
-/// █ entre os blocos de cima).
-fn block_char(g: Glyphs, fill: usize, invert: bool) -> char {
-    match (g, invert) {
-        (Glyphs::Halves | Glyphs::Braille, false) => {
-            if fill >= 2 {
-                '█'
-            } else {
-                '▄'
-            }
-        }
-        (Glyphs::Halves | Glyphs::Braille, true) => {
-            if fill >= 2 {
-                '█'
-            } else {
-                '▀'
-            }
-        }
-        (Glyphs::Eighths, false) => LOWER8[fill.min(8)],
-        (Glyphs::Eighths, true) => match fill {
-            0..=3 => '▔',
-            4..=7 => '▀',
-            _ => '█',
-        },
+/// Block with `fill` lit levels (1..=8); `invert` grows from the top (only ▔, ▀ and █ exist
+/// among the upper blocks).
+fn block_char(fill: usize, invert: bool) -> char {
+    if !invert {
+        return LOWER8[fill.min(8)];
+    }
+    match fill {
+        0..=3 => '▔',
+        4..=7 => '▀',
+        _ => '█',
     }
 }
 
-/// Linha de base (amostra zerada) em modo bloco: `_`/`¯` existem em toda fonte de console.
-fn baseline_char(g: Glyphs, invert: bool) -> char {
-    match (g, invert) {
-        (Glyphs::Eighths, false) => '▁',
-        (Glyphs::Eighths, true) => '▔',
-        (_, false) => '_',
-        (_, true) => '¯',
-    }
+/// Baseline (zero sample) in block mode.
+fn baseline_char(invert: bool) -> char {
+    if invert { '▔' } else { '▁' }
 }
 
 /// Como colorir o gráfico.
@@ -395,9 +375,9 @@ impl Widget for Graph<'_> {
                 let block = (!braille).then(|| {
                     let fill = l.saturating_sub(base).min(lv);
                     if fill > 0 {
-                        Some((block_char(g, fill, self.invert), false))
+                        Some((block_char(fill, self.invert), false))
                     } else if row == 0 && self.baseline.is_some() {
-                        Some((baseline_char(g, self.invert), true))
+                        Some((baseline_char(self.invert), true))
                     } else {
                         None
                     }
@@ -783,7 +763,7 @@ impl Widget for VerticalBar {
         } else {
             0.0
         };
-        // Resolução de 4 fileiras de pontos braille por linha (8 ou 2 em blocos); qualquer valor
+        // Resolução de 4 fileiras de pontos braille por linha (8 em blocos); qualquer valor
         // > 0 acende a base.
         let g = glyphs::get();
         let lv = levels(g);
@@ -816,7 +796,7 @@ impl Widget for VerticalBar {
                 )
             } else {
                 (
-                    &*block_char(g, fill, false).encode_utf8(&mut tmp),
+                    &*block_char(fill, false).encode_utf8(&mut tmp),
                     Style::new().fg(gradient_rgb(t, low, mid, high)),
                 )
             };
@@ -879,27 +859,28 @@ impl Widget for Segmented<'_> {
 mod block_tests {
     use super::*;
 
-    /// Fonte sem braille (Consolas): gráfico, medidor, barra vertical e segmentada só com os
-    /// blocos do WGL4; o gráfico junta as duas amostras da célula pelo máximo.
+    /// `graph_symbols = "block"` (terminals without braille): graph, meter, vertical and segmented
+    /// bars use only WGL4 blocks; the graph joins the two samples of a cell by their maximum.
     #[test]
-    fn modo_meio_bloco() {
-        glyphs::set(Glyphs::Halves);
+    fn block_mode_draws_every_widget_with_blocks() {
+        glyphs::set(Glyphs::Eighths);
         let area = Rect::new(0, 0, 2, 2);
         let mut buf = Buffer::empty(area);
         Graph::new(&[0.0, 1.0, 0.3, 0.0], GraphColor::Fixed(Color::Red)).render(area, &mut buf);
         assert_eq!(buf[(0, 1)].symbol(), "█");
         assert_eq!(buf[(0, 0)].symbol(), "█");
-        assert_eq!(buf[(1, 1)].symbol(), "▄");
+        assert_eq!(buf[(1, 1)].symbol(), "▅");
         assert_eq!(buf[(1, 0)].symbol(), " ");
-        // Linha de base nas amostras zeradas; invertido, cresce de cima.
+        // Baseline on the zero samples; inverted, it grows from the top.
         let mut buf = Buffer::empty(area);
-        Graph::new(&[0.0, 0.0, 0.2, 0.2], GraphColor::Fixed(Color::Red))
+        Graph::new(&[0.0, 0.0, 0.3, 0.3], GraphColor::Fixed(Color::Red))
             .with_baseline(Color::Blue)
             .inverted()
             .render(area, &mut buf);
-        assert_eq!(buf[(0, 0)].symbol(), "¯");
+        assert_eq!(buf[(0, 0)].symbol(), "▔");
         assert_eq!(buf[(0, 0)].fg, Color::Blue);
         assert_eq!(buf[(1, 0)].symbol(), "▀");
+        assert_eq!(buf[(1, 0)].fg, Color::Red);
         let mut buf = Buffer::empty(Rect::new(0, 0, 4, 1));
         Meter { value: 0.375 }.render(Rect::new(0, 0, 4, 1), &mut buf);
         let row: String = (0..4).map(|x| buf[(x, 0)].symbol().to_string()).collect();
@@ -916,16 +897,6 @@ mod block_tests {
         .render(Rect::new(0, 0, 2, 1), &mut buf);
         assert_eq!(buf[(0, 0)].symbol(), "█");
         assert_eq!(buf[(1, 0)].symbol(), "░");
-        glyphs::set(Glyphs::Braille);
-    }
-
-    #[test]
-    fn modo_oitavos() {
-        glyphs::set(Glyphs::Eighths);
-        let area = Rect::new(0, 0, 1, 1);
-        let mut buf = Buffer::empty(area);
-        Graph::new(&[0.5, 0.25], GraphColor::Fixed(Color::Red)).render(area, &mut buf);
-        assert_eq!(buf[(0, 0)].symbol(), "▄");
         glyphs::set(Glyphs::Braille);
     }
 }

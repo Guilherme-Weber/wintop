@@ -159,10 +159,12 @@ mod tests {
     /// primeira, o outro adquire (nome isolado por PID para não colidir com um wintop aberto).
     #[test]
     fn instancia_unica_entre_processos() {
-        // O namespace exige o SID de Administradores habilitado: só num processo elevado.
-        if !crate::win::is_elevated() {
-            return;
-        }
+        // The namespace boundary needs the Administrators SID enabled. Without elevation nothing
+        // here can be checked, so the test fails instead of passing without testing.
+        assert!(
+            crate::win::is_elevated(),
+            "run from an elevated terminal: the single-instance namespace needs Administrators"
+        );
         let name = format!("wintop\\instance_test_{}", std::process::id());
         let first = acquire_named(&name).ok().expect("primeira instância");
         assert_eq!(child(&name), "already");

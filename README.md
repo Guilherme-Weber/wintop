@@ -195,7 +195,7 @@ cargo clippy --all-targets --locked -- -D warnings
 cargo test --locked
 ```
 
-Unit tests run in a regular (unelevated) terminal because the `requireAdministrator` manifest is applied only to the `wintop` binary (`[[bin]] test = false`). The two ACL owner tests in `install::tests` and the standalone hardware spikes in `examples/` require an elevated terminal:
+Unit tests run in a regular (unelevated) terminal because the `requireAdministrator` manifest is applied only to the `wintop` binary (`[[bin]] test = false`). The two ACL owner tests in `install::tests`, the single-instance test in `instance::tests` and the standalone hardware spikes in `examples/` require an elevated terminal:
 
 ```powershell
 cargo run --example spike_pawnio

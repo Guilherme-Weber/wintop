@@ -360,18 +360,18 @@ fn espaco_livre_baixo_aparece_em_80_colunas() {
     assert!(achou, "livre baixo não apareceu em 80x24");
 }
 
-/// Console do Windows 10 com Consolas (sem braille): gráficos e barras só com os blocos do
-/// WGL4 (▄ ▀ █ ▌ ░), no tamanho do conhost do atalho.
+/// `graph_symbols = "block"` (terminals without braille): the Overview draws its graphs and bars
+/// only with WGL4 blocks.
 #[test]
-fn geral_meio_bloco_120x30() {
-    super::glyphs::set(super::glyphs::Glyphs::Halves);
+fn overview_block_mode_120x30() {
+    super::glyphs::set(super::glyphs::Glyphs::Eighths);
     let mut st = filled();
     st.clock = "10:33:28".into();
     let out = render(&mut st, 120, 30);
     super::glyphs::set(super::glyphs::Glyphs::Braille);
     assert!(
         !out.chars().any(|c| ('\u{2800}'..='\u{28FF}').contains(&c)),
-        "braille no modo meio bloco"
+        "braille in block mode"
     );
     insta::assert_snapshot!(out);
 }

@@ -70,6 +70,23 @@ Earlier controlled measurements across versions on the same Ryzen 7 5700X3D + RT
 | Release regression against v1.11.0 (`scripts/regression.ps1 -RestartInstalled`, both builds in the same portable Windows Terminal, Overview idle, 60 s after a 15 s warm-up, portable copies) | v1.11.1 | 0.037% with `WT+OpenConsole` | 35.9 MiB (`133.0 MiB` +host) | v1.11.0 on the same run and host: 0.068%, 35.7 MiB (`133.2 MiB` +host); `--check` identical |
 | Release regression against v1.11.1 (`scripts/regression.ps1 -RestartInstalled`, both builds in the same portable Windows Terminal, Overview idle, 60 s after a 15 s warm-up, portable copies) | v1.11.2 | 0.062% with `WT+OpenConsole` | 35.7 MiB (`132.5 MiB` +host) | v1.11.1 on the same run and host: 0.049%, 35.0 MiB (`131.7 MiB` +host); `--check` identical. An earlier run on the same code measured the reverse (0.062% vs 0.085% for v1.11.1): both are within run-to-run noise. The in-process budget test (`orcamento_de_consumo`) averaged 0.039% |
 
+### v1.11.1 vs v1.11.2, maximized (2026-12-21)
+
+The regression rows above use a small window and one round per version, which cannot resolve a change of a few hundredths of a percent. This comparison ran the two release zips in turns in the same portable Windows Terminal, maximized at 1920×1080 with every Processes column on, 45 s per scenario, and read the CPU from the process cycle counters. CPU is `wintop` + `WindowsTerminal` + `OpenConsole` as a share of all 16 threads, averaged over 4 pairs:
+
+| Scenario | v1.11.1 | v1.11.2 | Change | Lowest to highest pair |
+| --- | --- | --- | --- | --- |
+| Overview, 1 s interval | 0.190% | 0.161% | -15% | -23% to -3% |
+| Minimized | 0.212% | 0.039% | -81% | -82% to -81% |
+| Processes tab | 0.157% | 0.128% | -19% | -32% to -1% |
+| Overview again after Processes | 0.235% | 0.171% | -27% | -32% to -22% |
+| `fps_probe` at 240 FPS with 4x frame-generation markers | 0.353% | 0.284% | -20% | -21% to -18% |
+| Overview, 100 ms interval | 2.215% | 1.743% | -21% | -28% to -12% |
+
+Memory barely changed: `wintop`'s private memory fell by 0.3 to 1.1 MiB (37 to 40 MiB in total). Two more pairs were left out: the window may have been hidden on another virtual desktop during the first, and other work loaded the machine during the second. With them the changes are -10% (Overview, one pair 9% higher) to -81%. A real game with frame generation was not measured.
+
+`scripts/regression.ps1` measures this way since then: alternating rounds, maximized and minimized, cycle counters, limits relative to the baseline, and extra rounds while the noise leaves the result undecided.
+
 ### Memory footprint breakdown
 
 Most of the memory used by `wintop` comes from loaded Windows and vendor libraries rather than application state:

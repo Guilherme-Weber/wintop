@@ -16,10 +16,18 @@
         a metric that is OK on one side and in a hardware state on the other (-HardwareStates:
         GPU fans stopped at low temperature, a disk asleep) is a note, not a regression: the
         state depends on the machine at that moment, not on the build;
-      - the TUI's own usage: each copy runs alone for -Seconds after a -WarmupSec warm-up, and
-        the CPU of wintop plus its console host and its private memory are shown side by side.
-        A rise above -MaxCpuRise percentage points of CPU or -MaxMemRiseMB of private memory is
-        a regression. -SkipTui leaves this case out (for example, with wintop open).
+      - the TUI's own usage, maximized, on the Overview and then minimized: the two copies take
+        turns for -Rounds rounds (old-new, new-old, ...), each measured for -Seconds after a
+        -WarmupSec warm-up, so a change in the machine's load falls on both. CPU is wintop plus
+        its console host, from the process cycle counters (the 15.6 ms ticks of the process
+        times are too coarse for ~0.1%). The averages are compared: a rise above -MaxCpuRisePct
+        percent of the baseline's CPU, or above -MaxMemRiseMB of wintop's private memory, is a
+        regression. When the rounds of one build differ so much that the comparison could not
+        tell such a rise from noise (two standard errors, themselves above the limit, on both
+        sides of it), more rounds run, up to -MaxRounds; still undecided is INCONCLUSIVE and
+        fails too: it proves neither a regression nor its absence. Leave the machine alone
+        meanwhile, on the same virtual desktop. -SkipTui leaves this case out (for example, with
+        wintop open).
 
     Needs an elevated PowerShell 7 (wintop.exe carries the requireAdministrator manifest) and,
     for the TUI case, no wintop open (single instance per session). -RestartInstalled lifts that:
@@ -30,7 +38,7 @@
 
 .EXAMPLE
     pwsh -File scripts/regression.ps1                      # against the latest tag before HEAD
-    pwsh -File scripts/regression.ps1 -Baseline v1.6.1 -Seconds 120 -Keep
+    pwsh -File scripts/regression.ps1 -Baseline v1.6.1 -Rounds 5 -Keep
     pwsh -File scripts/regression.ps1 -SkipTui             # with wintop open
     pwsh -File scripts/regression.ps1 -RestartInstalled    # closes and reopens the installed wintop
 #>
@@ -38,10 +46,15 @@
 [CmdletBinding()]
 param(
     [string]$Baseline,
-    [int]$Seconds = 60,
+    [ValidateRange(2, 100)]
+    [int]$Rounds = 3,
+    [ValidateRange(2, 100)]
+    [int]$MaxRounds = 8,
+    [ValidateRange(5, 3600)]
+    [int]$Seconds = 45,
     [int]$WarmupSec = 15,
-    [double]$MaxCpuRise = 0.1,
-    [double]$MaxMemRiseMB = 8,
+    [double]$MaxCpuRisePct = 25,
+    [double]$MaxMemRiseMB = 2,
     [switch]$SkipTui,
     [switch]$RestartInstalled,
     [switch]$Keep,
@@ -120,8 +133,9 @@ function New-PortableCopy([string]$Name, [string]$Source, [string]$TermSrc = '')
     if ($TermSrc -and (Test-Path (Join-Path $TermSrc 'WindowsTerminal.exe'))) {
         Copy-Item $TermSrc (Join-Path $dir 'terminal') -Recurse
     }
-    # Portable mode (config.toml next to the exe); no update offer and no maximized window.
-    "check_updates = false`nstart_maximized = false`n" |
+    # Portable mode (config.toml next to the exe); no update offer. Maximized: a small window hides
+    # most of the drawing cost.
+    "check_updates = false`nstart_maximized = true`n" |
         Set-Content -Encoding utf8NoBOM (Join-Path $dir 'config.toml')
     Join-Path $dir 'wintop.exe'
 }
@@ -154,7 +168,48 @@ function Get-JsonStates([string]$Text) {
     } | Sort-Object
 }
 
-# CPU of a process tree over a window, as a share of all logical processors.
+if (-not $SkipTui) {
+    Add-Type -Namespace WintopRegression -Name Native -MemberDefinition @'
+[DllImport("kernel32.dll", SetLastError = true)] public static extern bool QueryProcessCycleTime(IntPtr process, out ulong cycles);
+[DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr window, int command);
+[DllImport("user32.dll")] public static extern bool IsIconic(IntPtr window);
+'@
+    # The cycle counters run at the nominal frequency.
+    $cyclesPerSec = 1e6 * [Microsoft.Win32.Registry]::GetValue(
+        'HKEY_LOCAL_MACHINE\HARDWARE\DESCRIPTION\System\CentralProcessor\0', '~MHz', 0)
+    if (-not $cyclesPerSec) { throw 'nominal CPU frequency not found in the registry' }
+}
+
+function Get-Cycles([Diagnostics.Process[]]$Procs) {
+    $sum = 0.0
+    foreach ($p in $Procs) {
+        $c = [uint64]0
+        if (-not [WintopRegression.Native]::QueryProcessCycleTime($p.Handle, [ref]$c)) {
+            throw "QueryProcessCycleTime failed for $($p.Name) ($($p.Id))"
+        }
+        $sum += $c
+    }
+    $sum
+}
+
+# CPU of a process tree over -Seconds, as a share of all logical processors, and its memory.
+function Measure-Window([string]$Scenario, [Diagnostics.Process]$Wintop, [Diagnostics.Process[]]$Procs) {
+    $c0 = Get-Cycles $Procs
+    $t0 = [Diagnostics.Stopwatch]::StartNew()
+    Start-Sleep -Seconds $Seconds
+    if ($Wintop.HasExited) { throw "wintop exited during the measurement (code $($Wintop.ExitCode))" }
+    $c1 = Get-Cycles $Procs
+    $elapsed = $t0.Elapsed.TotalSeconds
+    $Procs | ForEach-Object { $_.Refresh() }
+    [pscustomobject]@{
+        Scenario    = $Scenario
+        CpuPct      = 100 * ($c1 - $c0) / ($cyclesPerSec * $elapsed * [Environment]::ProcessorCount)
+        PrivMB      = $Wintop.PrivateMemorySize64 / 1MB
+        TotalPrivMB = ($Procs | Measure-Object -Property PrivateMemorySize64 -Sum).Sum / 1MB
+    }
+}
+
+# One run of a copy: the Overview, then minimized.
 # Supports both portable Windows Terminal (parent `WindowsTerminal.exe` -> child `OpenConsole.exe`
 # + child `wintop.exe`) and legacy `conhost.exe` (`wintop.exe` -> child `conhost.exe`).
 function Measure-Usage([string]$Exe) {
@@ -186,25 +241,40 @@ function Measure-Usage([string]$Exe) {
             $procs = @($wProc) + @(if ($hostProc) { Get-Process -Id $hostProc.ProcessId })
             $hostLabel = if ($hostProc) { $hostProc.Name } else { 'none found' }
         }
-        $cpu0 = ($procs | ForEach-Object { $_.Refresh(); $_.TotalProcessorTime.TotalSeconds } | Measure-Object -Sum).Sum
-        $t0 = [Diagnostics.Stopwatch]::StartNew()
-        Start-Sleep -Seconds $Seconds
-        if ($wProc.HasExited) { throw "$Exe exited during the measurement (code $($wProc.ExitCode))" }
-        $cpu1 = ($procs | ForEach-Object { $_.Refresh(); $_.TotalProcessorTime.TotalSeconds } | Measure-Object -Sum).Sum
-        $wProc.Refresh()
-        $totalPriv = ($procs | ForEach-Object { $_.Refresh(); $_.PrivateMemorySize64 } | Measure-Object -Sum).Sum / 1MB
-        [pscustomobject]@{
-            CpuPct      = 100 * ($cpu1 - $cpu0) / ($t0.Elapsed.TotalSeconds * [Environment]::ProcessorCount)
-            PrivMB      = $wProc.PrivateMemorySize64 / 1MB
-            TotalPrivMB = $totalPriv
-            Host        = $hostLabel
-        }
+        $launcher.Refresh()
+        $window = $launcher.MainWindowHandle
+        $samples = @(Measure-Window 'Overview' $wProc $procs)
+        [void][WintopRegression.Native]::ShowWindowAsync($window, 6) # SW_MINIMIZE
+        Start-Sleep -Seconds 3
+        if (-not [WintopRegression.Native]::IsIconic($window)) { throw "$Exe did not minimize" }
+        $samples += Measure-Window 'minimized' $wProc $procs
+        if (-not [WintopRegression.Native]::IsIconic($window)) { throw "$Exe was restored during the measurement" }
+        [pscustomobject]@{ Host = $hostLabel; Samples = $samples }
     } finally {
         # Closing the host window sends CTRL_CLOSE_EVENT: the same clean stop as the user's.
         if (-not $launcher.HasExited) {
             $null = $launcher.CloseMainWindow()
             if (-not $launcher.WaitForExit(8000)) { Stop-Process -Id $launcher.Id -Force }
         }
+    }
+}
+
+# CPU of both builds in a scenario. `Noise`: two standard errors of the difference between the
+# averages, as a percentage of the baseline (a rise below it can be chance). `Undecided`: with
+# that noise, the real change can be on either side of -MaxCpuRisePct.
+function Compare-Cpu([double[]]$Old, [double[]]$New) {
+    $o = $Old | Measure-Object -Average -StandardDeviation -Minimum -Maximum
+    $n = $New | Measure-Object -Average -StandardDeviation -Minimum -Maximum
+    if ($o.Minimum -le 0 -or $n.Minimum -le 0) { throw 'a round measured no CPU' }
+    $se = [math]::Sqrt([math]::Pow($o.StandardDeviation, 2) / $o.Count + [math]::Pow($n.StandardDeviation, 2) / $n.Count)
+    $rise = 100 * ($n.Average / $o.Average - 1)
+    $noise = 100 * 2 * $se / $o.Average
+    [pscustomobject]@{
+        Old       = $o.Average
+        New       = $n.Average
+        Rise      = $rise
+        Noise     = $noise
+        Undecided = $noise -gt $MaxCpuRisePct -and [math]::Abs($rise - $MaxCpuRisePct) -lt $noise
     }
 }
 
@@ -266,14 +336,35 @@ try {
         $checkExit = $LASTEXITCODE
         $json = & $exe[$side] --check --json
         $jsonExit = $LASTEXITCODE
-        $usage = if ($SkipTui) { $null } else { Close-InstalledWintop; Measure-Usage $exe[$side] }
         $r[$side] = @{
             version = $version
             help    = $help
             exit    = @("--check: $checkExit", "--check --json: $jsonExit")
             counts  = Get-CheckCounts (Get-Content (Join-Path $out 'check.txt'))
             states  = Get-JsonStates ($json -join "`n")
-            usage   = $usage
+        }
+    }
+
+    $scenarios = 'Overview', 'minimized'
+    $usage = @{ old = @(); new = @() }
+    function Get-Rounds([string]$Side, [string]$Scenario, [string]$Property) {
+        $usage[$Side].Samples | Where-Object Scenario -EQ $Scenario | ForEach-Object { $_.$Property }
+    }
+    if (-not $SkipTui) {
+        Close-InstalledWintop
+        for ($round = 1; $round -le [math]::Max($Rounds, $MaxRounds); $round++) {
+            if ($round -gt $Rounds) {
+                $undecided = $scenarios | Where-Object {
+                    (Compare-Cpu (Get-Rounds 'old' $_ 'CpuPct') (Get-Rounds 'new' $_ 'CpuPct')).Undecided
+                }
+                if (-not $undecided) { break }
+            }
+            $order = if ($round % 2) { 'old', 'new' } else { 'new', 'old' }
+            foreach ($side in $order) { $usage[$side] += Measure-Usage $exe[$side] }
+            foreach ($scenario in $scenarios) {
+                Write-Host ("round {0}    {1,-10} CPU {2:n3}% {3}, {4:n3}% current" -f $round, $scenario,
+                    @(Get-Rounds 'old' $scenario 'CpuPct')[-1], $Baseline, @(Get-Rounds 'new' $scenario 'CpuPct')[-1])
+            }
         }
     }
 
@@ -287,21 +378,34 @@ try {
         Write-Host "note       hardware state, not compared: $note" -ForegroundColor Yellow
     }
 
-    $o = $r.old.usage; $n = $r.new.usage
     if ($SkipTui) { Write-Host 'skipped    TUI usage (-SkipTui)' -ForegroundColor Yellow }
     else {
-    Write-Host ''
-    Write-Host ("TUI over {0} s ({1} s warm-up)      {2,12} {3,12}" -f $Seconds, $WarmupSec, $Baseline, 'current')
-    Write-Host ("  CPU, wintop + terminal host {0,11:n3}% {1,11:n3}%" -f $o.CpuPct, $n.CpuPct)
-    Write-Host ("  private memory of wintop    {0,9:n1} MB {1,9:n1} MB" -f $o.PrivMB, $n.PrivMB)
-    Write-Host ("  private memory total (+host){0,9:n1} MB {1,9:n1} MB" -f $o.TotalPrivMB, $n.TotalPrivMB)
-    Write-Host ("  terminal host               {0,12} {1,12}" -f $o.Host, $n.Host)
-    if ($n.CpuPct - $o.CpuPct -gt $MaxCpuRise) {
-        $failures++; Write-Host "DIFFERENT  TUI CPU rose more than $MaxCpuRise points" -ForegroundColor Red
-    }
-    if ($n.PrivMB - $o.PrivMB -gt $MaxMemRiseMB) {
-        $failures++; Write-Host "DIFFERENT  TUI private memory rose more than $MaxMemRiseMB MB" -ForegroundColor Red
-    }
+        Write-Host ''
+        Write-Host ("TUI, {0} rounds of {1} s ({2} s warm-up), {3} vs {4}" -f $usage.old.Count, $Seconds,
+            $WarmupSec, $usage.old[0].Host, $usage.new[0].Host)
+        foreach ($scenario in $scenarios) {
+            $cpu = Compare-Cpu (Get-Rounds 'old' $scenario 'CpuPct') (Get-Rounds 'new' $scenario 'CpuPct')
+            $priv = @{}; $total = @{}
+            foreach ($side in 'old', 'new') {
+                $priv[$side] = (Get-Rounds $side $scenario 'PrivMB' | Measure-Object -Average).Average
+                $total[$side] = (Get-Rounds $side $scenario 'TotalPrivMB' | Measure-Object -Average).Average
+            }
+            $memRise = $priv.new - $priv.old
+            Write-Host ("  {0,-29}{1,16} {2,16} {3,9}" -f $scenario, $Baseline, 'current', 'change')
+            Write-Host ("    CPU, wintop + host       {0,15:n3}% {1,15:n3}% {2,8:+0;-0;0}% (noise {3:n0}%)" -f
+                $cpu.Old, $cpu.New, $cpu.Rise, $cpu.Noise)
+            Write-Host ("    private memory of wintop {0,13:n1} MB {1,13:n1} MB {2,9:+0.0;-0.0;0.0}" -f $priv.old, $priv.new, $memRise)
+            Write-Host ("    private memory with host {0,13:n1} MB {1,13:n1} MB" -f $total.old, $total.new)
+            if ($cpu.Undecided) {
+                $failures++
+                Write-Host "INCONCLUSIVE  $scenario CPU: the rounds vary too much; run again with the machine idle" -ForegroundColor Red
+            } elseif ($cpu.Rise -gt $MaxCpuRisePct) {
+                $failures++; Write-Host "DIFFERENT  $scenario CPU rose more than $MaxCpuRisePct%" -ForegroundColor Red
+            }
+            if ($memRise -gt $MaxMemRiseMB) {
+                $failures++; Write-Host "DIFFERENT  $scenario private memory rose more than $MaxMemRiseMB MB" -ForegroundColor Red
+            }
+        }
     }
 } finally {
     if ($closedInstalled) {
@@ -312,5 +416,5 @@ try {
     if ($Keep) { Write-Host "Folder kept: $work" } else { Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue }
 }
 
-if ($failures) { throw "$failures case(s) differ from $Baseline" }
+if ($failures) { throw "$failures case(s) differ from $Baseline or are inconclusive" }
 Write-Host "No regressions compared with $Baseline."
