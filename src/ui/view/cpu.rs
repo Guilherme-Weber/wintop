@@ -388,6 +388,13 @@ fn draw_core_grid(
     let (extra_h, extra_w) = (area.height % rows as u16, area.width % cols as u16);
     let at = |k: u16, size: u16, extra: u16| k * size + k.min(extra);
     let narrowest = cw.saturating_sub(1);
+    // The clock shares the line with the usage ("C12 100% 4.05 GHz"), with the longest unit that
+    // fits the narrowest cell and the widest id, so the whole grid looks the same. Only a cell
+    // too narrow even for "4.05G" puts it on a second line.
+    let id_w = 2 + (n - 1).checked_ilog10().unwrap_or(0) as usize;
+    let clock_unit = [" GHz", "GHz", "G"]
+        .into_iter()
+        .find(|u| id_w + " 100% 4.05".len() + u.len() <= usize::from(narrowest));
     // Scratch for fixed graph windows, reused by every cell.
     let (mut pts_buf, mut k_buf) = (Vec::new(), Vec::new());
     for (i, v) in per.iter().enumerate() {
@@ -399,13 +406,10 @@ fn draw_core_grid(
         let pct_str = format!("{}%", num(*v, 0));
         let pct_len = pct_str.len();
         let pct_span = faded(Span::styled(pct_str, usage_pct_style(*v, false)), *v < 0.5);
-        // Clock sempre com unidade completa (`GHz`): na mesma linha do uso com 17+ colunas
-        // ("C12 100% 4.05 GHz"); abaixo disso, na 2ª linha da célula (quando houver altura).
-        // O formato vem da célula mais estreita: a grade inteira fica igual.
         let mut graph_top = 1;
         let inline_clk = ghz(i).and_then(|g| {
-            if narrowest >= 17 {
-                Some(format!(" {g} GHz"))
+            if let Some(unit) = clock_unit {
+                Some(format!(" {g}{unit}"))
             } else {
                 if cell.height >= 3 {
                     line(
@@ -846,4 +850,56 @@ fn ram_bar(
             (None, Err(_)) => {}
         },
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::GraphWindow;
+    use ratatui::{Terminal, backend::TestBackend};
+
+    /// Rows of a 16-thread grid (all at 100%, 4.05 GHz) drawn in cells `cell` columns wide.
+    fn grid_rows(cell: u16) -> Vec<String> {
+        let (w, h) = (cell * 4, 16);
+        let mut t = Terminal::new(TestBackend::new(w, h)).expect("test terminal");
+        t.draw(|f| {
+            draw_core_grid(
+                f,
+                f.area(),
+                &[],
+                &[],
+                &[100.0; 16],
+                Some(&[4050.0; 16]),
+                (GraphWindow::Auto, 1000),
+            );
+        })
+        .expect("draw");
+        let b = t.backend().buffer();
+        (0..h)
+            .map(|y| (0..w).map(|x| b[(x, y)].symbol()).collect())
+            .collect()
+    }
+
+    /// The clock sits on the usage line with the longest unit that fits, never cut; only a cell
+    /// with no room for the shortest one uses a second line.
+    #[test]
+    fn core_clock_shares_the_usage_line() {
+        for (cell, last) in [
+            (18, "C15 100% 4.05 GHz"),
+            (17, "C15 100% 4.05GHz"),
+            (16, "C15  100% 4.05G"),
+            (15, "C15 100% 4.05G"),
+        ] {
+            let rows = grid_rows(cell);
+            assert!(rows[12].trim_end().ends_with(last), "{cell}: {}", rows[12]);
+            assert!(rows[13].trim().is_empty(), "{cell}: {}", rows[13]);
+        }
+        let rows = grid_rows(14);
+        assert!(
+            rows[12].trim_end().ends_with("C15      100%"),
+            "{}",
+            rows[12]
+        );
+        assert!(rows[13].trim_end().ends_with("4.05 GHz"), "{}", rows[13]);
+    }
 }
