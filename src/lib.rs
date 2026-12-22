@@ -221,6 +221,8 @@ pub fn run() {
     };
     // Sobras de uma troca anterior (o exe antigo, que estava em uso).
     install::remove_stale_old(&mode);
+    // A wintop killed with the network columns on screen leaves its ETW session running.
+    collect::net_trace::stop_leftover();
 
     if let ui::Outcome::Restart(pending) = run_ui(&mode) {
         // Versão nova no lugar: a instância é liberada e o exe novo abre neste mesmo console

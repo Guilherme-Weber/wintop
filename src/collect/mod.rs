@@ -43,6 +43,11 @@ pub mod modules;
 mod net;
 #[expect(
     unsafe_code,
+    reason = "ETW callbacks of the per-process network counters"
+)]
+pub mod net_trace;
+#[expect(
+    unsafe_code,
     reason = "own process usage (GetProcessTimes, GetProcessMemoryInfo)"
 )]
 mod own;
@@ -247,8 +252,8 @@ impl SlowCollectors {
         }
         // Aquecimento das taxas que acabaram de entrar em vista.
         let mut warm = false;
-        if want_procs && !self.procs.primed(view.full_procs) {
-            let _ = guarded("process", || self.procs.prime(view.full_procs));
+        if want_procs && !self.procs.primed(view) {
+            let _ = guarded("process", || self.procs.prime(view));
             warm = true;
         }
         if let Ok(g) = &mut self.gpu {
@@ -265,10 +270,12 @@ impl SlowCollectors {
         {
             return None;
         }
-        let procs =
-            want_procs.then(|| guarded("process", || self.procs.read(view.conns, view.full_procs)));
+        let procs = want_procs.then(|| guarded("process", || self.procs.read(view)));
         let proc_conns = (want_procs && view.conns)
             .then(|| self.procs.conns_error())
+            .flatten();
+        let proc_net = (want_procs && view.net)
+            .then(|| self.procs.net_error())
             .flatten();
         let game_ram = if game_pid == 0 {
             None
@@ -297,6 +304,7 @@ impl SlowCollectors {
             procs: procs.map(std::sync::Arc::new),
             game_ram,
             proc_conns,
+            proc_net,
             took: start.elapsed(),
         })
     }

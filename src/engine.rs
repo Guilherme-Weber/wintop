@@ -302,6 +302,7 @@ impl Engine {
             let kicked = (v.procs && !old.procs)
                 || (v.gpu && !old.gpu)
                 || (v.conns && !old.conns)
+                || (v.net && !old.net)
                 || (v.full_procs && !old.full_procs);
             if kicked {
                 st.kick = true;
@@ -646,18 +647,21 @@ mod tests {
                 procs: true,
                 gpu: false,
                 conns: false,
+                net: false,
                 full_procs: true,
             },
             View {
                 procs: true,
                 gpu: false,
                 conns: true,
+                net: true,
                 full_procs: true,
             },
             View {
                 procs: false,
                 gpu: true,
                 conns: false,
+                net: false,
                 full_procs: true,
             },
             View::default(),

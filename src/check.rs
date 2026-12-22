@@ -214,6 +214,7 @@ pub fn run(json: bool) -> i32 {
                 procs: true,
                 gpu: true,
                 conns: false,
+                net: false,
                 full_procs: true,
             },
             0,

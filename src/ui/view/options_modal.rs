@@ -112,6 +112,7 @@ impl OptionsSection {
                 OptionItem::ProcessTree,
                 OptionItem::UserColumn,
                 OptionItem::DiskColumn,
+                OptionItem::NetColumns,
                 OptionItem::ConnsColumn,
                 OptionItem::PathColumn,
             ],
@@ -164,6 +165,7 @@ pub enum OptionItem {
     ProcessTree,
     UserColumn,
     DiskColumn,
+    NetColumns,
     ConnsColumn,
     PathColumn,
     FrametimeAlert,
@@ -192,6 +194,7 @@ impl OptionItem {
             Self::ProcessTree => "Process tree",
             Self::UserColumn => "User column",
             Self::DiskColumn => "Disk column",
+            Self::NetColumns => "Network columns",
             Self::ConnsColumn => "Connections column",
             Self::PathColumn => "Path column",
             Self::FrametimeAlert => "Frametime alert",
@@ -368,6 +371,9 @@ pub(super) fn apply_item(st: &mut State, item: OptionItem, dir: i8) -> bool {
         OptionItem::DiskColumn => {
             st.proc_disk_col = !st.proc_disk_col;
         }
+        OptionItem::NetColumns => {
+            st.proc_net_cols = !st.proc_net_cols;
+        }
         OptionItem::ConnsColumn => {
             st.proc_conns_col = !st.proc_conns_col;
         }
@@ -476,6 +482,10 @@ fn control_value(st: &State, item: OptionItem) -> ControlValue {
         OptionItem::DiskColumn => ControlValue::Toggle {
             on: st.proc_disk_col,
             note: Some(format!("({})", tr("real disk, not cache"))),
+        },
+        OptionItem::NetColumns => ControlValue::Toggle {
+            on: st.proc_net_cols,
+            note: Some(format!("({})", tr("received and sent"))),
         },
         OptionItem::ConnsColumn => ControlValue::Toggle {
             on: st.proc_conns_col,

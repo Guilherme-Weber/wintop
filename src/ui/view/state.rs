@@ -42,6 +42,7 @@ pub struct Prefs {
     pub proc_user_col: bool,
     pub proc_disk_col: bool,
     pub proc_conns_col: bool,
+    pub proc_net_cols: bool,
     pub proc_path_col: bool,
     pub graph_window: GraphWindow,
     pub cpu_temp_alert_c: u32,
@@ -860,6 +861,7 @@ pub struct State {
     pub proc_user_col: bool,
     pub proc_disk_col: bool,
     pub proc_conns_col: bool,
+    pub proc_net_cols: bool,
     pub proc_path_col: bool,
     pub graph_window: GraphWindow,
     pub cpu_temp_alert_c: u32,
@@ -894,6 +896,7 @@ impl State {
             check_updates: true,
             proc_user_col: true,
             proc_disk_col: true,
+            proc_net_cols: true,
             proc_path_col: true,
             cpu_temp_alert_c: crate::config::DEFAULT_CPU_TEMP_ALERT_C,
             gpu_temp_alert_c: crate::config::DEFAULT_GPU_TEMP_ALERT_C,
@@ -1012,6 +1015,7 @@ impl State {
             proc_user_col: self.proc_user_col,
             proc_disk_col: self.proc_disk_col,
             proc_conns_col: self.proc_conns_col,
+            proc_net_cols: self.proc_net_cols,
             proc_path_col: self.proc_path_col,
             graph_window: self.graph_window,
             cpu_temp_alert_c: self.cpu_temp_alert_c,
@@ -1038,6 +1042,7 @@ impl State {
         self.proc_user_col = p.proc_user_col;
         self.proc_disk_col = p.proc_disk_col;
         self.proc_conns_col = p.proc_conns_col;
+        self.proc_net_cols = p.proc_net_cols;
         self.proc_path_col = p.proc_path_col;
         self.graph_window = p.graph_window;
         self.cpu_temp_alert_c = p.cpu_temp_alert_c;
@@ -1174,6 +1179,7 @@ impl State {
             procs: self.tab == Tab::Processes,
             gpu: self.tab == Tab::Gpu,
             conns: self.tab == Tab::Processes && self.proc_conns_col,
+            net: self.tab == Tab::Processes && self.proc_net_cols,
             full_procs: self.tab == Tab::Processes
                 || (self.tab == Tab::Gpu && (self.proc_path_col || self.gpu_detail.is_some())),
         }

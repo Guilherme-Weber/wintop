@@ -178,6 +178,8 @@ pub struct Config {
     pub proc_disk_col: bool,
     /// Show the `Conns` (TCP/UDP sockets) column on the Processes tab.
     pub proc_conns_col: bool,
+    /// `Net in`/`Net out` columns (network bytes/s) of the Processes tab.
+    pub proc_net_cols: bool,
     /// Show the `Path` (executable path, class 148) column on the Processes tab.
     pub proc_path_col: bool,
     /// Time window for Overview graphs (`auto`, `1m`, `5m`, `15m`).
@@ -228,6 +230,7 @@ impl Default for Config {
             proc_user_col: true,
             proc_disk_col: true,
             proc_conns_col: false,
+            proc_net_cols: true,
             proc_path_col: true,
             graph_window: GraphWindow::Auto,
             cpu_temp_alert_c: DEFAULT_CPU_TEMP_ALERT_C,
@@ -308,6 +311,7 @@ fn template(c: &Config) -> String {
          proc_user_col = {}\n\
          proc_disk_col = {}\n\
          proc_conns_col = {}\n\
+         proc_net_cols = {}\n\
          proc_path_col = {}\n\
          \n\
          # Overview graph time window: \"auto\" (panel width), \"1m\", \"5m\", or \"15m\". Key: w.\n\
@@ -346,6 +350,7 @@ fn template(c: &Config) -> String {
         c.proc_user_col,
         c.proc_disk_col,
         c.proc_conns_col,
+        c.proc_net_cols,
         c.proc_path_col,
         c.graph_window.name(),
         c.cpu_temp_alert_c,
@@ -696,6 +701,12 @@ fn from_doc(doc: &DocumentMut, warn: &mut Vec<String>) -> Config {
             None => warn.push("config: proc_conns_col must be true or false".into()),
         }
     }
+    if let Some(v) = doc.get("proc_net_cols") {
+        match v.as_bool() {
+            Some(b) => c.proc_net_cols = b,
+            None => warn.push("config: proc_net_cols must be true or false".into()),
+        }
+    }
     if let Some(v) = doc.get("proc_path_col") {
         match v.as_bool() {
             Some(b) => c.proc_path_col = b,
@@ -813,6 +824,7 @@ fn update_doc(doc: &mut DocumentMut, c: &Config) {
     doc["proc_user_col"] = value(c.proc_user_col);
     doc["proc_disk_col"] = value(c.proc_disk_col);
     doc["proc_conns_col"] = value(c.proc_conns_col);
+    doc["proc_net_cols"] = value(c.proc_net_cols);
     doc["proc_path_col"] = value(c.proc_path_col);
     doc["graph_window"] = value(c.graph_window.name());
     doc["cpu_temp_alert_c"] = value(i64::from(c.cpu_temp_alert_c));
@@ -1230,6 +1242,7 @@ mod tests {
                     back.net_bytes,
                     back.mouse,
                     back.start_maximized,
+                    back.proc_user_col,
                 ),
                 (
                     c.interval_ms,
@@ -1240,6 +1253,7 @@ mod tests {
                     c.net_bytes,
                     c.mouse,
                     c.start_maximized,
+                    c.proc_user_col,
                 )
             );
             assert_eq!(
@@ -1248,9 +1262,9 @@ mod tests {
                     back.language,
                     back.check_updates,
                     back.debug,
-                    back.proc_user_col,
                     back.proc_disk_col,
                     back.proc_conns_col,
+                    back.proc_net_cols,
                     back.proc_path_col,
                     back.graph_window,
                     back.cpu_temp_alert_c,
@@ -1262,9 +1276,9 @@ mod tests {
                     c.language,
                     c.check_updates,
                     c.debug,
-                    c.proc_user_col,
                     c.proc_disk_col,
                     c.proc_conns_col,
+                    c.proc_net_cols,
                     c.proc_path_col,
                     c.graph_window,
                     c.cpu_temp_alert_c,
@@ -1718,6 +1732,23 @@ mod tests_1_1 {
             ),
             (85, 0, 40)
         );
+    }
+
+    #[test]
+    fn proc_net_cols_in_the_config() {
+        let read = |s: &str| {
+            let doc: DocumentMut = s.parse().expect("toml");
+            let mut warn = Vec::new();
+            (from_doc(&doc, &mut warn).proc_net_cols, warn.len())
+        };
+        assert_eq!(read(""), (true, 0));
+        assert_eq!(read("proc_net_cols = false\n"), (false, 0));
+        assert_eq!(read("proc_net_cols = 1\n"), (true, 1));
+        let c = Config {
+            proc_net_cols: false,
+            ..Config::default()
+        };
+        assert_eq!(read(&template(&c)), (false, 0));
     }
 
     #[test]

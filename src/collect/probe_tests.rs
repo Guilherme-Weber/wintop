@@ -185,6 +185,7 @@ fn probe_aparece_na_aba_gpu() {
         procs: true,
         gpu: true,
         conns: false,
+        net: false,
         full_procs: true,
     };
     let s = slow
@@ -455,6 +456,7 @@ fn probe_dois_jogos_segue_o_foco() {
         procs: true,
         gpu: true,
         conns: false,
+        net: false,
         full_procs: true,
     };
     let s = slow
