@@ -69,7 +69,7 @@ Earlier controlled measurements across versions on the same Ryzen 7 5700X3D + RT
 | Release regression against v1.10.0 (`scripts/regression.ps1 -RestartInstalled`, both builds in the same portable Windows Terminal, Overview idle, 60 s after a 15 s warm-up, portable copies) | v1.11.0 | 0.065% with `WT+OpenConsole` | 35.5 MiB (`132.7 MiB` +host) | v1.10.0 on the same run and host: 0.052%, 35.3 MiB (`132.4 MiB` +host); `--check` identical; the difference is within run-to-run noise (v1.10.0 itself measured 0.041% to 0.065%) |
 | Release regression against v1.11.0 (`scripts/regression.ps1 -RestartInstalled`, both builds in the same portable Windows Terminal, Overview idle, 60 s after a 15 s warm-up, portable copies) | v1.11.1 | 0.037% with `WT+OpenConsole` | 35.9 MiB (`133.0 MiB` +host) | v1.11.0 on the same run and host: 0.068%, 35.7 MiB (`133.2 MiB` +host); `--check` identical |
 | Release regression against v1.11.1 (`scripts/regression.ps1 -RestartInstalled`, both builds in the same portable Windows Terminal, Overview idle, 60 s after a 15 s warm-up, portable copies) | v1.11.2 | 0.062% with `WT+OpenConsole` | 35.7 MiB (`132.5 MiB` +host) | v1.11.1 on the same run and host: 0.049%, 35.0 MiB (`131.7 MiB` +host); `--check` identical. An earlier run on the same code measured the reverse (0.062% vs 0.085% for v1.11.1): both are within run-to-run noise. The in-process budget test (`orcamento_de_consumo`) averaged 0.039% |
-| Release regression against v1.11.2 (`scripts/regression.ps1 -RestartInstalled`, both builds in the same portable Windows Terminal, maximized, 3 alternating rounds of 45 s after a 15 s warm-up, cycle counters, portable copies) | v1.12.0 | Overview 0.115%, minimized 0.029%, with `WT+OpenConsole` | 37.1 MiB (`217.1 MiB` +host) | v1.11.2 on the same run and host: 0.162% and 0.039%, 37.0 MiB (`215.0 MiB` +host); `--check` identical. The memory with the host is not comparable with the rows above: those used a small window |
+| Release regression against v1.11.2 (`scripts/regression.ps1 -RestartInstalled`, both builds in the same portable Windows Terminal, maximized, 3 alternating rounds of 45 s after a 15 s warm-up, cycle counters, portable copies) | v1.12.0 | Overview 0.115%, minimized 0.029%, with `WT+OpenConsole` | 37.1 MiB (`217.1 MiB` +host) | v1.11.2 on the same run and host: 0.162% and 0.039%, 37.0 MiB (`215.0 MiB` +host); `--check` identical. The memory with the host is not comparable with the rows above: those used a small window. Other work loaded the machine from 07:30, during the last of the three rounds; the first two alone give -34% and -32% |
 
 ### v1.11.1 vs v1.11.2, maximized (2026-12-21)
 
@@ -107,6 +107,21 @@ What the profiles (40 s WPR traces) and side tests showed:
 - **Terminal renderer:** the default Direct3D 11 backend is the cheapest. On the Overview, `rendering.graphicsAPI: direct2d` cost 10% more in total and `rendering.software: true` 76% more, for 0 to 4 MiB less working set, so the shipped settings stay as they are.
 - **Outside `wintop`'s control:** two NVIDIA driver threads inside Windows Terminal wake about 60 times a second each, minimized or not: about 0.016% of the machine, about 40% of the profiled time that is left while minimized.
 - **Network columns:** with 1.2 GB/s of loopback TCP in 64 KiB writes, `wintop` alone used 0.063% with the `Net in` / `Net out` columns and 0.046% without them; idle, 0.044% and 0.043%. One run of 25 s each; not measured with a network card at 10 Gbps, nor what the events cost in the kernel.
+
+### What the Sixel graphs cost (2026-12-22)
+
+Maximized at 1920×1080, 1 s interval, graphs full of history, 40 s per sample, `wintop` + `WindowsTerminal` + `OpenConsole`. Other work loaded the machine during part of the series, so the CPU columns keep only the two samples per setup taken below 14% total CPU; Processes with Sixel has one. Memory did not depend on the load:
+
+| Drawing | Overview CPU | Processes CPU | Private memory (commit), Overview | Private working set, Overview |
+| --- | --- | --- | --- | --- |
+| Sixel, Direct3D (default) | 0.158% – 0.163% | 0.125% | 220 MB | 106 MB |
+| Sixel, `rendering.graphicsAPI: direct2d` | 0.174% – 0.176% | 0.147% – 0.154% | 174 MB | 106 MB |
+| `graph_symbols = "braille"` | 0.052% – 0.054% | 0.072% – 0.077% | 122 MB | 59 MB |
+
+- **Where it goes:** the terminal keeps every row an image touches as 32-bit pixels, at a fixed 10×20 pixels per cell, from the first to the last column with an image. It does so three times: in `OpenConsole`, in the text buffer and in the renderer's copy. The rest is Direct3D textures and the graphics driver's reserve, which is committed but mostly not resident. A bare maximized terminal commits 84 MB.
+- **It does not grow:** 238 MB right after start, 216 MB three minutes later.
+- **A small window is cheap:** 132 MB at 120×30, which is why the older rows above, measured that way, stay near the ceiling.
+- **Sending only the painted rows of each graph** saved at most 22 MB of commit and 15 MB of working set in a throwaway build with almost empty graphs, and less as peaks fill them. Combined with Direct2D and without the temperature bars it still held 161 MB. Not adopted.
 
 ### Memory footprint breakdown
 
