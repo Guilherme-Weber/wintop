@@ -1,5 +1,5 @@
 //! Utilitários compartilhados pelos spikes da Etapa 0 (não fazem parte do programa).
-#![allow(dead_code)]
+#![expect(dead_code, reason = "each spike uses only part of these helpers")]
 #![expect(
     clippy::disallowed_methods,
     reason = "spike: leitura direta da Shared Memory para comparação, fora do programa"
