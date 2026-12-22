@@ -87,6 +87,26 @@ Memory barely changed: `wintop`'s private memory fell by 0.3 to 1.1 MiB (37 to 4
 
 `scripts/regression.ps1` measures this way since then: alternating rounds, maximized and minimized, cycle counters, limits relative to the baseline, and extra rounds while the noise leaves the result undecided.
 
+### Partial image updates and idle work, after v1.11.2 (2026-12-22)
+
+Same method (portable Windows Terminal maximized at 1920×1080, 45 s per scenario, cycle counters, alternating order), `main` at `edf92b2` against the build with partial Sixel updates, with every graph already full of history. CPU is `wintop` + `WindowsTerminal` + `OpenConsole` as a share of all 16 threads, median of 4 pairs (2 pairs of 40 s at 100 ms):
+
+| Scenario | Before | After | Change | Lowest to highest pair |
+| --- | --- | --- | --- | --- |
+| Overview, 1 s interval | 0.165% | 0.130% | -21% | -23% to -20% |
+| Processes tab | 0.143% | 0.127% | -11% | -14% to -8% |
+| Minimized on the Overview | 0.051% | 0.031% | -39% | -40% to -39% |
+| Minimized on the Processes tab | 0.044% | 0.024% | -45% | -46% to -44% |
+| Overview, 100 ms interval | 1.639% | 1.296% | -21% | -21% to -21% |
+
+Memory did not change beyond noise with the window open; minimized, `wintop`'s private working set is 2.3 MiB smaller (29.7 against 32.0 MiB).
+
+What the profiles (40 s WPR traces) and side tests showed:
+
+- **Terminal renderer:** the default Direct3D 11 backend is the cheapest. On the Overview, `rendering.graphicsAPI: direct2d` cost 10% more in total and `rendering.software: true` 76% more, for 0 to 4 MiB less working set, so the shipped settings stay as they are.
+- **Outside `wintop`'s control:** two NVIDIA driver threads inside Windows Terminal wake about 60 times a second each, minimized or not: about 0.016% of the machine, about 40% of the profiled time that is left while minimized.
+- **Network columns:** with 1.2 GB/s of loopback TCP in 64 KiB writes, `wintop` alone used 0.063% with the `Net in` / `Net out` columns and 0.046% without them; idle, 0.044% and 0.043%. One run of 25 s each; not measured with a network card at 10 Gbps, nor what the events cost in the kernel.
+
 ### Memory footprint breakdown
 
 Most of the memory used by `wintop` comes from loaded Windows and vendor libraries rather than application state:
