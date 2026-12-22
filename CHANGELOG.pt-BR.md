@@ -8,6 +8,12 @@ Todas as mudanças relevantes do projeto. Formato baseado em
 
 ## [Não lançado]
 
+### Alterado
+
+- **Grade por núcleo mais compacta:** o clock de cada processador lógico agora fica na mesma
+  linha do uso também em células mais estreitas (a unidade encurta para `GHz` sem o espaço ou
+  para `G` quando falta lugar), e a linha liberada vai para o gráfico.
+
 ## [1.11.2] - 2026-12-21
 
 ### Alterado

@@ -8,6 +8,12 @@ All notable changes to this project. The format is based on
 
 ## [Unreleased]
 
+### Changed
+
+- **More compact per-core grid:** the clock of each logical processor now shares the line with
+  its usage in narrower cells too (the unit shortens to `GHz` without the space or to `G` when
+  the cell is tight), which gives the freed line to the graph.
+
 ## [1.11.2] - 2026-12-21
 
 ### Changed
