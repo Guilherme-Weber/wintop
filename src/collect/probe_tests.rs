@@ -28,13 +28,15 @@ fn expected_avg_ms() -> f64 {
     ((n - 1.0) * (1000.0 / FPS) + STUTTER_MS) / n
 }
 
-/// Fonte ausente na máquina: pula o teste, ou falha com `WINTOP_REQUIRE_SOURCES=1` (na máquina
-/// do usuário, onde toda fonte tem de existir). `true` = pular.
+/// A source missing on this machine fails the test: a skipped test is reported as "ok", which
+/// reads as validated. `WINTOP_SKIP_MISSING_SOURCES=1` asks for the skip explicitly.
+/// `true` = skip.
 fn missing_source(what: &str) -> bool {
-    if std::env::var_os("WINTOP_REQUIRE_SOURCES").is_some_and(|v| v == "1") {
-        panic!("{what} (WINTOP_REQUIRE_SOURCES=1)");
-    }
-    eprintln!("pulando: {what}");
+    assert!(
+        std::env::var_os("WINTOP_SKIP_MISSING_SOURCES").is_some_and(|v| v == "1"),
+        "{what} (WINTOP_SKIP_MISSING_SOURCES=1 skips this test)"
+    );
+    eprintln!("NOT VALIDATED, skipped: {what}");
     true
 }
 
@@ -98,7 +100,7 @@ fn stop_event() -> OwnedHandle {
     }
 }
 
-/// RTSS aberto (senão pula, ou falha com `WINTOP_REQUIRE_SOURCES=1`).
+/// RTSS open; otherwise the test fails (or skips, see `missing_source`).
 fn rtss_running(c: &mut RtssCollector) -> bool {
     let s = c.sample();
     s.rtss.is_ok() || !missing_source(&format!("RTSS fechado: {:?}", s.rtss))

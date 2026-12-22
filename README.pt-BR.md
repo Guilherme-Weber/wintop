@@ -197,7 +197,7 @@ cargo clippy --all-targets --locked -- -D warnings
 cargo test --locked
 ```
 
-Os testes unitários rodam num terminal comum porque o manifesto `requireAdministrator` vai apenas no binário `wintop` (`[[bin]] test = false`). Os dois testes de dono de ACL em `install::tests` e os spikes em `examples/` exigem um terminal elevado:
+Os testes unitários rodam num terminal comum porque o manifesto `requireAdministrator` vai apenas no binário `wintop` (`[[bin]] test = false`). Os dois testes de dono de ACL em `install::tests`, o de instância única em `instance::tests` e os spikes em `examples/` exigem um terminal elevado:
 
 ```powershell
 cargo run --example spike_pawnio
