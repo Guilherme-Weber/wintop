@@ -555,6 +555,32 @@ pub fn is_classic_console() -> bool {
     classic_console_window().is_some()
 }
 
+/// The console input buffer, opened once for the UI loop's wait. `crossterm::event::poll` opens
+/// `CONIN$` again on every call, and each open is a request the console host has to wake up for,
+/// ten times a second even with the window minimized.
+pub struct ConsoleInput(OwnedHandle);
+
+impl ConsoleInput {
+    pub fn open() -> std::io::Result<Self> {
+        // `File` opens `CONIN$` like `CreateFileW`; waiting needs the handle only.
+        let file = std::fs::File::options()
+            .read(true)
+            .write(true)
+            .open("CONIN$")?;
+        Ok(Self(file.into()))
+    }
+
+    /// Waits up to `timeout` for console input. `true` also when the wait fails, so the caller
+    /// asks `crossterm`, which reports the error.
+    pub fn wait(&self, timeout: std::time::Duration) -> bool {
+        use windows::Win32::Foundation::WAIT_TIMEOUT;
+        use windows::Win32::System::Threading::WaitForSingleObject;
+        let ms = u32::try_from(timeout.as_millis()).unwrap_or(u32::MAX - 1);
+        // SAFETY: the handle is open while `self` lives.
+        unsafe { WaitForSingleObject(HANDLE(self.0.as_raw_handle()), ms) != WAIT_TIMEOUT }
+    }
+}
+
 /// The classic console window (conhost) is minimized. Other hosts answer `false`: their console
 /// window is a hidden pseudo window whose state says nothing about the visible one.
 pub fn is_console_minimized() -> bool {

@@ -312,6 +312,18 @@ fn set_paste(on: bool) {
     };
 }
 
+/// Waits up to `timeout` for a terminal event, on the handle opened once when there is one.
+fn wait_input(
+    console_in: Option<&crate::win::ConsoleInput>,
+    timeout: Duration,
+) -> std::io::Result<bool> {
+    match console_in {
+        Some(c) if !c.wait(timeout) => Ok(false),
+        Some(_) => event::poll(Duration::ZERO),
+        None => event::poll(timeout),
+    }
+}
+
 /// Espera por tecla: metade do intervalo (entre 25 e 100 ms), para não perder coletas.
 fn poll_timeout(interval_ms: u64) -> Duration {
     Duration::from_millis((interval_ms / 2).clamp(25, 100))
@@ -685,6 +697,8 @@ fn event_loop(
         auto_glyphs,
     };
 
+    let console_in = crate::win::ConsoleInput::open().ok();
+
     while !stop.load(Ordering::Relaxed) {
         // Versão nova: a resposta da consulta abre a pergunta (uma vez por abertura), mas só
         // quando nada mais captura o teclado.
@@ -938,7 +952,7 @@ fn event_loop(
         let deadline = Instant::now() + poll_timeout(st.interval_ms);
         while !stop.load(Ordering::Relaxed) {
             let rem = deadline.saturating_duration_since(Instant::now());
-            if !event::poll(rem)? {
+            if !wait_input(console_in.as_ref(), rem)? {
                 break;
             }
             // Drain the queue (e.g. dozens of Resize events while dragging the window) before
