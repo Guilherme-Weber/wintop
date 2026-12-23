@@ -1016,6 +1016,9 @@ const CONFIG_CHECK: Duration = Duration::from_secs(2);
 /// Collects contiguous horizontal `(x, y, width)` runs of cells that previously held Sixel
 /// graphics (`prev_items`), are no longer covered by any current Sixel rect (`cur_items`), AND
 /// were left as unstyled spaces in `buf` (so `ratatui`'s diff skipped writing them).
+///
+/// The bottom text row of a rect that was not on screen before counts as uncovered: an image is
+/// floored to whole 6-pixel bands, so it leaves the last pixels of that row as they were.
 fn collect_vacated_sixel_runs(
     prev_items: &[sixel::SixelItem],
     cur_items: &[sixel::SixelItem],
@@ -1026,7 +1029,8 @@ fn collect_vacated_sixel_runs(
     let covered = |x: u16, y: u16| {
         cur_items.iter().any(|it| {
             let r = it.rect();
-            x >= r.left() && x < r.right() && y >= r.top() && y < r.bottom()
+            r.contains((x, y).into())
+                && (y + 1 < r.bottom() || prev_items.iter().any(|p| p.rect() == r))
         })
     };
     let area = buf.area;
