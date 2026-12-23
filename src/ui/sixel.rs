@@ -2132,10 +2132,24 @@ mod properties {
             while i < data.len() {
                 assert_eq!(&data[i..i + 2], b"\x1b[");
                 i += 2;
+                // `SGR 0` before the erased cells.
+                if data[i..].starts_with(b"0m") {
+                    i += 2;
+                    continue;
+                }
                 let row = num(&mut i) - 1;
                 i += 1;
                 let col = num(&mut i) - 1;
                 assert_eq!(data[i], b'H');
+                if data[i + 1] == b' ' {
+                    let from = i + 1;
+                    i = from + data[from..].iter().take_while(|&&c| c == b' ').count();
+                    let (x0, x1) = (col * cw, (col + i - from) * cw);
+                    for y in row * ch..(row + 1) * ch {
+                        self.px[y * stride + x0..y * stride + x1].fill(None);
+                    }
+                    continue;
+                }
                 let head = b"\x1bP0;1;0q\"1;1;";
                 assert_eq!(&data[i + 1..i + 1 + head.len()], head);
                 i += 1 + head.len();
@@ -2279,6 +2293,42 @@ mod properties {
     }
 
     proptest! {
+        /// A widget that changes size (a text line came or went) leaves nothing of its old size on
+        /// screen, not even in the pixel rows under its last whole band.
+        #[test]
+        fn resized_widget_leaves_no_stale_pixels(
+            values in prop::collection::vec(0.0..=1.0f64, 2..70),
+            sizes in prop::collection::vec((1..30u16, 1..12u16), 2..6),
+            (width, height) in prop_oneof![
+                Just((8u16, 16u16)), Just((10, 20)), Just((16, 32)), Just((7, 15)), Just((9, 19))
+            ],
+        ) {
+            let cell = CellPx { width, height };
+            let blank = ratatui::buffer::Buffer::empty(Rect::new(0, 0, W as u16, H as u16));
+            let (mut enc, mut screen) = (Encoder::default(), Screen::new(cell));
+            let (mut shown, mut runs) = (Vec::new(), Vec::new());
+            for (w, h) in sizes {
+                let items = vec![SixelItem::Graph(SixelPlot {
+                    rect: Rect::new(AT.0, AT.1, w, h),
+                    samples: values.clone(),
+                    under: None,
+                    color: GraphColor::Height,
+                    invert: false,
+                    baseline: None,
+                })];
+                super::super::collect_vacated_sixel_runs(&shown, &items, &blank, &mut runs);
+                let mut out = Vec::new();
+                enc.encode_frame_into(&mut out, &items, &[true], &runs, cell, H as u16);
+                screen.apply(&out);
+                let (mut full, mut whole) = (Vec::new(), Screen::new(cell));
+                Encoder::default()
+                    .encode_frame_into(&mut full, &items, &[true], &[], cell, H as u16);
+                whole.apply(&full);
+                prop_assert!(screen == whole, "stale pixels after a resize to {w}x{h}");
+                shown = items;
+            }
+        }
+
         /// Sending only what changed leaves the same pixels on screen as sending each image
         /// whole, and never touches a text row outside the widget.
         #[test]

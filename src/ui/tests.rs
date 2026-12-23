@@ -4002,8 +4002,12 @@ fn vacated_sixel_runs_only_erase_blank_uncovered_cells() {
     }];
     let mut runs = Vec::new();
     super::collect_vacated_sixel_runs(&prev, &cur, &buf, &mut runs);
-    // Only the blank tail (cols 8..12 on row 4) needs space-erasing; "legend" is untouched.
-    assert_eq!(runs, vec![(8, 4, 4)]);
+    // The new bottom row (3) is erased whole: the image does not paint its last pixels. On row 4
+    // only the blank tail (cols 8..12) needs space-erasing; "legend" is untouched.
+    assert_eq!(runs, vec![(2, 3, 10), (8, 4, 4)]);
+    // An unchanged rect erases nothing.
+    super::collect_vacated_sixel_runs(&cur, &cur, &buf, &mut runs);
+    assert!(runs.is_empty());
 }
 
 #[test]
