@@ -8,14 +8,16 @@ Todas as mudanças relevantes do projeto. Formato baseado em
 
 ## [Não lançado]
 
+## [1.12.1] - 2026-12-23
+
 ### Corrigido
 
 - **Letras de `subst` contadas como unidades:** uma letra que o `subst` apontava para uma unidade
   inteira aparecia ao lado da verdadeira (`D: X:`) e o espaço livre do disco era somado duas
   vezes. Agora só aparecem as letras de volumes reais.
 - **Restos de pixels embaixo de um gráfico:** quando uma linha de texto entrava ou saía de uma
-  caixa (ao abrir um jogo, por exemplo) e o gráfico ficava mais baixo, uma ou duas linhas de
-  pixels do gráfico mais alto continuavam embaixo do novo.
+  caixa (ao abrir um jogo, por exemplo) e o gráfico ficava mais baixo, algumas linhas de pixels
+  do gráfico mais alto continuavam embaixo do novo.
 
 ## [1.12.0] - 2026-12-22
 
