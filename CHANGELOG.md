@@ -8,6 +8,12 @@ All notable changes to this project. The format is based on
 
 ## [Unreleased]
 
+### Fixed
+
+- **Leftover pixels under a graph:** when a text line appeared in or left a box (a game opening,
+  for example) and its graph became shorter, one or two pixel rows of the taller graph stayed
+  under the new one.
+
 ## [1.12.0] - 2026-12-22
 
 ### Added
