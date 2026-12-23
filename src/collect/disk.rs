@@ -16,7 +16,7 @@ use windows::Win32::Devices::DeviceAndDriverInstallation::{
 use windows::Win32::Foundation::{ERROR_NO_MEDIA_IN_DRIVE, ERROR_NOT_READY, GENERIC_READ, HANDLE};
 use windows::Win32::Storage::FileSystem::{
     CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, GetDriveTypeW,
-    GetLogicalDrives, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, OPEN_EXISTING,
+    IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, OPEN_EXISTING,
 };
 use windows::Win32::System::IO::DeviceIoControl;
 use windows::Win32::System::Ioctl::{
@@ -350,17 +350,20 @@ fn parse_extents(b: &[u8]) -> Vec<u32> {
     disks
 }
 
-/// Letras das unidades locais (fixas e removíveis) por disco físico: `(disco, "C:")`.
-/// Unidades de rede e de CD ficam de fora (abri-las pode travar ou não ter disco).
+/// Letters that name a volume. `subst` letters (target `\??\D:` or `\??\D:\folder`) are left out:
+/// one that points to a whole drive opens as that volume and would count its free space twice.
+fn own_letters(devices: Vec<(char, String)>) -> impl Iterator<Item = char> {
+    devices
+        .into_iter()
+        .filter(|(_, target)| !target.starts_with(r"\??\"))
+        .map(|(letter, _)| letter)
+}
+
+/// Letters of the local drives (fixed and removable) by physical disk: `(disk, "C:")`.
+/// Network and CD drives are left out (opening them may hang, or there is no disk).
 fn volume_letters() -> Vec<(u32, String)> {
-    // SAFETY: sem pré-condições.
-    let mask = unsafe { GetLogicalDrives() };
     let mut out = Vec::new();
-    for i in 0..26u8 {
-        if mask & (1 << i) == 0 {
-            continue;
-        }
-        let letter = char::from(b'A' + i);
+    for letter in own_letters(super::proc_path::dos_devices()) {
         let root = wide(&format!(r"{letter}:\"));
         // SAFETY: caminho terminado em zero.
         let kind = unsafe { GetDriveTypeW(PCWSTR(root.as_ptr())) };
@@ -955,6 +958,18 @@ impl DiskCollector {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn subst_letters_are_not_volumes() {
+        let devices = [
+            ('C', r"\Device\HarddiskVolume3"),
+            ('D', r"\Device\HarddiskVolume2"),
+            ('W', r"\??\D:\folder"),
+            ('X', r"\??\D:"),
+        ];
+        let devices = devices.map(|(l, t)| (l, t.to_string())).to_vec();
+        assert_eq!(own_letters(devices).collect::<String>(), "CD");
+    }
 
     #[test]
     fn physical_drive_path_matches_format() {

@@ -10,6 +10,9 @@ All notable changes to this project. The format is based on
 
 ### Fixed
 
+- **`subst` letters counted as drives:** a letter that `subst` pointed to a whole drive appeared
+  next to the real one (`D: X:`) and the free space of the disk was added twice. Only letters of
+  real volumes are listed now.
 - **Leftover pixels under a graph:** when a text line appeared in or left a box (a game opening,
   for example) and its graph became shorter, one or two pixel rows of the taller graph stayed
   under the new one.

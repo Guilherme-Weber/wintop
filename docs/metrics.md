@@ -72,7 +72,7 @@ One row per physical disk; Windows Storage Spaces member disks are grouped benea
 | Capacity (binary GiB/TB, matching Task Manager) | `IOCTL_DISK_GET_LENGTH_INFO`; fallback to `IOCTL_DISK_GET_DRIVE_GEOMETRY_EX` then `IOCTL_STORAGE_READ_CAPACITY` | A | `asleep` (spun-down HDD at discovery, retried every 60 s); `empty` (card reader without media) | Verified on 9 internal disks + 3 USB drives (`capacidade_pelas_reservas` exact byte match) |
 | Free space | `GetDiskFreeSpaceExW` per drive letter, summed per physical disk every 5 s; highlights orange (`disk_low`) below 10% | | `no volume` (pool member or unmounted disk) | Matches Windows Explorer |
 | Storage Space membership | GPT partition GUID `E75CAF8F-F680-4CEE-AFA3-B001E56EFC2D` (`Storage Spaces protective`) via `IOCTL_DISK_GET_DRIVE_LAYOUT_EX` | A | `asleep` | Verified (1 pool, 5 members) |
-| Drive letters | `GetLogicalDrives` + `IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS`, refreshed every 30 s | | | Verified |
+| Drive letters | `GetLogicalDrives` + `IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS`, refreshed every 30 s; `subst` letters (`QueryDosDeviceW` target `\??\...`) are left out | | | Verified |
 | System / pagefile flags (`S`, `P`) | `GetSystemWindowsDirectoryW` and `ExistingPageFiles` registry key mapped to disk numbers | | | Verified |
 | Active time (%) | `IOCTL_DISK_PERFORMANCE` (metadata handle, does not wake sleeping disks): `100 - Δidle / ΔQueryTime`, clamped 0–100 | | | Matches PDH `\PhysicalDisk` within 0.03% without PDH's ~54 MiB memory overhead |
 | Read / write throughput (B/s) | `IOCTL_DISK_PERFORMANCE`: Δ`BytesRead` / Δ`BytesWritten` per second | | | Verified (`escrita_conhecida`) |
