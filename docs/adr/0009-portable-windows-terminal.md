@@ -144,5 +144,5 @@ Defense in depth for the elevated host window:
 Reopen this decision if a future Windows Terminal version adds per-window `--no-tabs` /
 `--settings-file` lockdown flags that remove the need to ship a copy, if an upstream change breaks
 `.portable` isolation or introduces a new privilege-escape vector that cannot be disabled, or if
-private memory grows past what was accepted on 2026-12-22 (220 MB maximized with Sixel, or 133.6 MB
-with `braille`).
+private memory grows past what was accepted on 2026-12-22 (220 MB maximized with Sixel a few
+minutes after start, or 133.6 MB with `braille`).
