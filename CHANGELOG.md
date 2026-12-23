@@ -8,6 +8,12 @@ All notable changes to this project. The format is based on
 
 ## [Unreleased]
 
+### Fixed
+
+- **`subst` letters counted as drives:** a letter that `subst` pointed to a whole drive appeared
+  next to the real one (`D: X:`) and the free space of the disk was added twice. Only letters of
+  real volumes are listed now.
+
 ## [1.12.0] - 2026-12-22
 
 ### Added
