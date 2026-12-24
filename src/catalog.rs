@@ -783,6 +783,9 @@ impl DiskTemp {
         metric(v, "health", "SMART health", &self.health, |p| {
             if *p { "FAILURE PREDICTED" } else { "OK" }.into()
         });
+        if let Some(space) = &self.space {
+            metric(v, "space", "Storage Space", space, |n| format!("disk {n}"));
+        }
     }
 
     pub fn has_failure(&self) -> bool {

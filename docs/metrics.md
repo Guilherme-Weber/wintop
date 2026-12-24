@@ -71,7 +71,8 @@ One row per physical disk; Windows Storage Spaces member disks are grouped benea
 | Media type (SSD or HDD) | `StorageDeviceSeekPenaltyProperty` | | `n/a` (USB flash drives, card readers, or USB bridges that decline the query) | Verified |
 | Capacity (binary GiB/TB, matching Task Manager) | `IOCTL_DISK_GET_LENGTH_INFO`; fallback to `IOCTL_DISK_GET_DRIVE_GEOMETRY_EX` then `IOCTL_STORAGE_READ_CAPACITY` | A | `asleep` (spun-down HDD at discovery, retried every 60 s); `empty` (card reader without media) | Verified on 9 internal disks + 3 USB drives (`capacidade_pelas_reservas` exact byte match) |
 | Free space | `GetDiskFreeSpaceExW` per drive letter, summed per physical disk every 5 s; highlights orange (`disk_low`) below 10% | | `no volume` (pool member or unmounted disk) | Matches Windows Explorer |
-| Storage Space membership | GPT partition GUID `E75CAF8F-F680-4CEE-AFA3-B001E56EFC2D` (`Storage Spaces protective`) via `IOCTL_DISK_GET_DRIVE_LAYOUT_EX` | A | `asleep` | Verified (1 pool, 5 members) |
+| Storage Space membership | GPT partition GUID `E75CAF8F-F680-4CEE-AFA3-B001E56EFC2D` (`Storage Spaces protective`) via `IOCTL_DISK_GET_DRIVE_LAYOUT_EX` | A | `asleep` | Verified (1 pool, 5 members; 2 pools, 4 + 2 members) |
+| Storage Space of each member | Pool GUID in the bus-specific data of the virtual disk's `StorageDeviceProperty`, matched to the one in the `SPACEDB` header of the member's protective partition (one 4 KB read, only with several pools and never on a spun-down disk) | A | `asleep`; `pool without a virtual disk` | Matches `Get-StoragePool \| Get-PhysicalDisk` (2 pools, 4 + 2 members) |
 | Drive letters | `GetLogicalDrives` + `IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS`, refreshed every 30 s; `subst` letters (`QueryDosDeviceW` target `\??\...`) are left out | | | Verified |
 | System / pagefile flags (`S`, `P`) | `GetSystemWindowsDirectoryW` and `ExistingPageFiles` registry key mapped to disk numbers | | | Verified |
 | Active time (%) | `IOCTL_DISK_PERFORMANCE` (metadata handle, does not wake sleeping disks): `100 - Δidle / ΔQueryTime`, clamped 0–100 | | | Matches PDH `\PhysicalDisk` within 0.03% without PDH's ~54 MiB memory overhead |
@@ -80,7 +81,7 @@ One row per physical disk; Windows Storage Spaces member disks are grouped benea
 | IOPS and queue depth | `IOCTL_DISK_PERFORMANCE`: Δ(`ReadCount` + `WriteCount`)/s and instantaneous `QueueDepth` (shown on wide screens and `--check`) | | | Verified |
 | NVMe temperature (and native SATA) | `StorageDeviceTemperatureProperty` (property 52), ignoring sentinel `-32768`, every 10 s | A | | Within ≤ 1 °C of `Get-StorageReliabilityCounter` |
 | SATA temperature | SMART via `IOCTL_STORAGE_PREDICT_FAILURE` (attribute 194, fallback 190; fallback `SMART_RCV_DRIVE_DATA`), every 60 s | A | `asleep` (`GetDevicePowerState` checked first); `n/a` (USB drives without SMART) | Within ≤ 1 °C of `Get-StorageReliabilityCounter`; real spin-down guard verified live on `ST3500418AS` |
-| Storage Space temperature | Maximum temperature across active member disks | A | `multiple pools: mapping pending`; `asleep` (all members asleep) | Verified |
+| Storage Space temperature | Maximum temperature across the active member disks of its pool | A | `asleep` (all members asleep) | Verified |
 | SMART failure prediction | `PredictFailure` from `IOCTL_STORAGE_PREDICT_FAILURE` (red alert if predicted) | A | `not reported by the drive` (NVMe without IOCTL SMART); `see the member disks` (Storage Space) | Verified |
 
 ## Network

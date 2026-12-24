@@ -8,6 +8,12 @@ All notable changes to this project. The format is based on
 
 ## [Unreleased]
 
+### Fixed
+
+- **Several Storage Spaces pools:** with two or more pools, the member disks of all of them were
+  listed under the last virtual disk, without a temperature for any virtual disk. Each virtual
+  disk now has its own members, their count when folded and their highest temperature.
+
 ## [1.12.1] - 2026-12-23
 
 ### Fixed

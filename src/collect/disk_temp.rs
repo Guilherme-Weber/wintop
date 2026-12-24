@@ -3,7 +3,7 @@
 //! - nativa: `StorageDeviceTemperatureProperty` (NVMe e alguns SATA), a cada 10 s;
 //! - SMART: `IOCTL_STORAGE_PREDICT_FAILURE`, atributo 194 (senão 190), a cada 60 s;
 //! - HDD em repouso (`GetDevicePowerState`) não é lido, para não acordá-lo;
-//! - Storage Space: máximo dos membros (com um pool só).
+//! - Storage Space: máximo dos membros do pool dele.
 //!
 //! Offsets conferidos com o MSVC (winioctl.h) na Etapa 0.
 
@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE};
 use windows::Win32::System::Ioctl::{IOCTL_STORAGE_PREDICT_FAILURE, SMART_RCV_DRIVE_DATA};
 
-use super::disk::{Handle, Inventory, discover_all, refresh};
+use super::disk::{Handle, Inventory, PoolId, discover_all, refresh, space_of};
 use crate::debug::debug_log;
 use crate::model::{Bus, DiskTemp, Metric, Missing, fail, neutral};
 
@@ -208,10 +208,19 @@ impl DiskTempCollector {
             return fail("no physical disk could be opened");
         }
         let now = Instant::now();
+        let spaces = self.spaces();
         for (d, st) in &mut self.disks {
             // Cada HDD leva até ~156 ms: a parada do motor não espera a volta inteira.
             if stop.load(Ordering::Relaxed) {
                 break;
+            }
+            // With several pools, the member disk itself says which one it belongs to.
+            if d.is_pool_member() && !spaces.is_empty() && space_of(&spaces, d.pool()).is_err() {
+                let before = d.pool().clone();
+                d.read_pool(now);
+                if *d.pool() != before {
+                    self.cached = None;
+                }
             }
             if !st.due(now) {
                 continue;
@@ -236,17 +245,23 @@ impl DiskTempCollector {
         Ok(list)
     }
 
-    fn build(&self) -> Vec<DiskTemp> {
-        let pools = self
-            .disks
+    /// Virtual disks, with the pool of each one.
+    fn spaces(&self) -> Vec<(u32, Metric<PoolId>)> {
+        self.disks
             .iter()
             .filter(|(d, _)| d.bus() == Some(Bus::Spaces))
-            .count();
-        let members: Vec<&Metric<i16>> = self
+            .map(|(d, _)| (d.number(), d.pool().clone()))
+            .collect()
+    }
+
+    fn build(&self) -> Vec<DiskTemp> {
+        let spaces = self.spaces();
+        // Each member: the virtual disk it belongs to and its temperature.
+        let members: Vec<(Metric<u32>, &Metric<i16>)> = self
             .disks
             .iter()
             .filter(|(d, _)| d.is_pool_member())
-            .map(|(_, st)| &st.value)
+            .map(|(d, st)| (space_of(&spaces, d.pool()), &st.value))
             .collect();
         // Discos cujo layout ainda não foi lido porque estavam em repouso: podem ser membros.
         let unknown_asleep = self.disks.iter().any(|(d, _)| d.has_unknown_pool_status());
@@ -257,9 +272,11 @@ impl DiskTempCollector {
                     DiskTemp {
                         number: d.number(),
                         model: d.model().map(str::to_string),
-                        celsius: pool_temp(pools, &members, unknown_asleep),
+                        // Several virtual disks in one pool share its members.
+                        celsius: pool_temp(&space_of(&spaces, d.pool()), &members, unknown_asleep),
                         source: "pool members",
                         health: neutral("see the member disks"),
+                        space: None,
                     }
                 } else {
                     DiskTemp {
@@ -268,6 +285,7 @@ impl DiskTempCollector {
                         celsius: st.value.clone(),
                         source: st.source,
                         health: st.health.clone(),
+                        space: d.is_pool_member().then(|| space_of(&spaces, d.pool())),
                     }
                 }
             })
@@ -275,15 +293,30 @@ impl DiskTempCollector {
     }
 }
 
-/// Máximo dos membros do pool. Com mais de um pool, a associação membro-pool é pendente.
-/// `unknown_asleep`: há discos em repouso cujo layout (membro ou não) ainda não foi lido.
-fn pool_temp(pools: usize, members: &[&Metric<i16>], unknown_asleep: bool) -> Metric<i16> {
-    if pools > 1 {
-        return neutral("several pools: association pending");
-    }
-    if let Some(max) = members.iter().filter_map(|m| m.as_ref().ok()).max() {
+/// Highest temperature among the members of `space`. `members`: every member disk (virtual disk
+/// it belongs to, temperature). `unknown_asleep`: há discos em repouso cujo layout (membro ou
+/// não) ainda não foi lido.
+fn pool_temp(
+    space: &Metric<u32>,
+    members: &[(Metric<u32>, &Metric<i16>)],
+    unknown_asleep: bool,
+) -> Metric<i16> {
+    let space = space.as_ref().map_err(Clone::clone)?;
+    let own: Vec<&Metric<i16>> = members
+        .iter()
+        .filter(|(s, _)| s.as_ref() == Ok(space))
+        .map(|(_, t)| *t)
+        .collect();
+    if let Some(max) = own.iter().filter_map(|m| m.as_ref().ok()).max() {
         return Ok(*max);
     }
+    // No member known, and some disk could not say its pool: that is the cause.
+    if own.is_empty()
+        && let Some(cause) = members.iter().find_map(|(s, _)| s.as_ref().err())
+    {
+        return Err(cause.clone());
+    }
+    let members = own;
     let all_asleep = members
         .iter()
         .all(|m| matches!(m, Err(Missing::Neutral(_))));
@@ -730,22 +763,33 @@ mod tests {
 
     #[test]
     fn temperatura_do_pool() {
+        let pool_temp = |members: &[&Metric<i16>], unknown_asleep| {
+            let members: Vec<_> = members.iter().map(|m| (Ok(8), *m)).collect();
+            pool_temp(&Ok(8), &members, unknown_asleep)
+        };
         let (a, b): (Metric<i16>, Metric<i16>) = (Ok(35), Ok(41));
         let asleep: Metric<i16> = neutral("asleep");
         let bad: Metric<i16> = fail("x");
-        assert_eq!(pool_temp(1, &[&a, &asleep, &b], false), Ok(41));
-        assert_eq!(pool_temp(1, &[&asleep, &asleep], false), neutral("asleep"));
+        assert_eq!(pool_temp(&[&a, &asleep, &b], false), Ok(41));
+        assert_eq!(pool_temp(&[&asleep, &asleep], false), neutral("asleep"));
         assert!(matches!(
-            pool_temp(1, &[&asleep, &bad], false),
+            pool_temp(&[&asleep, &bad], false),
             Err(Missing::Fail(_))
         ));
-        assert!(matches!(
-            pool_temp(2, &[&a], false),
-            Err(Missing::Neutral(_))
-        ));
         // Todos os membros dormiam na descoberta: o layout não foi lido, o pool está em repouso.
-        assert_eq!(pool_temp(1, &[], true), neutral("asleep"));
-        assert!(matches!(pool_temp(1, &[], false), Err(Missing::Fail(_))));
+        assert_eq!(pool_temp(&[], true), neutral("asleep"));
+        assert!(matches!(pool_temp(&[], false), Err(Missing::Fail(_))));
+    }
+
+    #[test]
+    fn each_pool_has_the_temperature_of_its_own_members() {
+        let (cool, hot): (Metric<i16>, Metric<i16>) = (Ok(35), Ok(41));
+        let members = [(Ok(9), &hot), (Ok(10), &cool), (neutral("asleep"), &hot)];
+        assert_eq!(pool_temp(&Ok(9), &members, false), Ok(41));
+        assert_eq!(pool_temp(&Ok(10), &members, false), Ok(35));
+        // No member found: the cause is the disk that could not say its pool.
+        assert_eq!(pool_temp(&Ok(11), &members, false), neutral("asleep"));
+        assert_eq!(pool_temp(&fail("x"), &members, false), fail("x"));
     }
 
     #[test]

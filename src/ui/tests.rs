@@ -211,6 +211,7 @@ pub(crate) fn slow() -> Slow {
         celsius: c,
         source: s,
         health: Ok(false),
+        space: (n == 1).then_some(Ok(8)),
     };
     Slow {
         gpus: Ok(vec![GpuSlow {
@@ -2970,6 +2971,66 @@ fn membros_do_pool_ficam_logo_abaixo_do_disco_virtual_antes_dos_pendrives() {
         d2_pos < g_pos && g_pos < d10_pos && d10_pos < d11_pos,
         "pendrives antes dos membros:\n{out}"
     );
+}
+
+/// Two pools: each virtual disk has its own members and its own count when folded. A member
+/// whose pool is not known is not drawn under a virtual disk.
+#[test]
+fn each_storage_space_lists_its_own_members() {
+    let mut st = State::new(1000);
+    let mut f = fast(1);
+    let disks = vec![
+        disk(1, "Member 1", &[], Bus::Sata, false, true),
+        disk(2, "Member 2", &[], Bus::Sata, false, true),
+        disk(3, "Member 3", &[], Bus::Sata, false, true),
+        disk(4, "Member 4", &[], Bus::Sata, false, true),
+        disk(9, "Space", &["F:"], Bus::Spaces, false, false),
+        disk(10, "Space", &["G:"], Bus::Spaces, false, false),
+    ];
+    let mut s = slow();
+    s.disk_temps = Ok(disks
+        .iter()
+        .map(|d| crate::model::DiskTemp {
+            number: d.number,
+            model: d.model.clone().ok(),
+            celsius: Ok(40),
+            source: "",
+            health: Ok(false),
+            space: match d.number {
+                1 | 4 => Some(Ok(9)),
+                2 => Some(Ok(10)),
+                3 => Some(crate::model::fail("no Storage Spaces header")),
+                _ => None,
+            },
+        })
+        .collect());
+    f.disks = Ok(disks);
+    st.push_fast(f);
+    st.push_slow(s);
+    st.fold_pool = Some(false);
+    let out = render(&mut st, 160, 60);
+    let mut rest = out.as_str();
+    for row in [
+        "F: Space",
+        "├─ d1 Member 1",
+        "╰─ d4 Member 4",
+        "G: Space",
+        "╰─ d2 Member 2",
+        "d3 Member 3",
+        "d3 pool: no Storage Spaces header",
+    ] {
+        let at = rest
+            .find(row)
+            .unwrap_or_else(|| panic!("{row} missing or out of order:\n{out}"));
+        rest = &rest[at + row.len()..];
+    }
+    assert!(!out.contains("─ d3 Member 3"), "{out}");
+
+    st.fold_pool = Some(true);
+    let out = render(&mut st, 160, 60);
+    assert!(out.contains("F: Space (2 members)"), "{out}");
+    assert!(out.contains("G: Space (1 members)"), "{out}");
+    assert!(!out.contains("d1 Member 1"), "{out}");
 }
 
 /// Options menu snapshot (en-US, pt-BR, and narrow 80x24 floor) plus clickable hitboxes.
