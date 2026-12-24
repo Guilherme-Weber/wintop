@@ -873,9 +873,14 @@ const PT_BR: &[(&str, &str)] = &[
         "no read/write access (not elevated?)",
         "sem acesso de leitura/escrita (não elevado?)",
     ),
+    ("pool without a virtual disk", "pool sem disco virtual"),
     (
-        "several pools: association pending",
-        "vários pools: associação pendente",
+        "a virtual disk does not report its pool",
+        "um disco virtual não informa o pool dele",
+    ),
+    (
+        "no Storage Spaces header",
+        "sem cabeçalho do Storage Spaces",
     ),
     (
         "process changed: select it again",

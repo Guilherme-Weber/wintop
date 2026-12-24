@@ -1140,6 +1140,7 @@ mod tests {
                 celsius: Ok(42),
                 source: "native",
                 health: Ok(true),
+                space: None,
             }]),
             gpus: Ok(vec![]),
             procs: None,

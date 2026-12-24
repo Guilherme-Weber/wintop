@@ -22,34 +22,54 @@ use crate::win::printable;
 // --- Discos ---
 
 /// Ordem de exibição: discos com letra em ordem alfabética (sem letra depois, por número),
-/// com os membros do Storage Space logo abaixo do disco virtual quando há apenas um pool
-/// (recolhidos se `fold`). Devolve `(&disco, é_membro)`.
+/// com os membros de cada Storage Space logo abaixo do disco virtual deles (recolhidos se
+/// `fold`). A member whose virtual disk is not known goes last, as a disk of its own. Devolve
+/// `(&disco, é_membro)`.
 pub(super) fn disk_order(st: &State) -> Vec<(&Disk, bool)> {
     let Some(Ok(list)) = st.fast.as_ref().map(|f| &f.disks) else {
         return Vec::new();
     };
     let mut top: Vec<&Disk> = list.iter().filter(|d| d.pool_member != Ok(true)).collect();
     top.sort_by_key(|d| (d.letters.first().map_or("~", String::as_str), d.number));
-    let members: Vec<&Disk> = if pool_folded(st, list.len()) {
-        Vec::new()
-    } else {
-        list.iter().filter(|d| d.pool_member == Ok(true)).collect()
-    };
-    let spaces_count = top
-        .iter()
-        .filter(|d| matches!(d.bus, Ok(crate::model::Bus::Spaces)))
-        .count();
-    let mut out = Vec::with_capacity(top.len() + members.len());
+    let members = members_with_space(st, list);
+    let folded = pool_folded(st, list.len());
+    let mut out = Vec::with_capacity(list.len());
     for d in top {
         out.push((d, false));
-        if spaces_count == 1 && matches!(d.bus, Ok(crate::model::Bus::Spaces)) {
-            out.extend(members.iter().map(|m| (*m, true)));
+        if is_space(d) && !folded {
+            let own = members.iter().filter(|(_, s)| *s == Some(d.number));
+            out.extend(own.map(|(m, _)| (*m, true)));
         }
     }
-    if spaces_count != 1 {
-        out.extend(members.iter().map(|m| (*m, true)));
-    }
+    let loose = members.iter().filter(|(_, s)| s.is_none());
+    out.extend(loose.map(|(m, _)| (*m, false)));
     out
+}
+
+fn is_space(d: &Disk) -> bool {
+    d.bus == Ok(crate::model::Bus::Spaces)
+}
+
+/// Every Storage Spaces member with the number of its virtual disk (`None`: not known, or not in
+/// `list`). The slow thread finds it out; a single virtual disk needs no answer.
+fn members_with_space<'a>(st: &State, list: &'a [Disk]) -> Vec<(&'a Disk, Option<u32>)> {
+    let spaces: Vec<u32> = list
+        .iter()
+        .filter(|d| is_space(d))
+        .map(|d| d.number)
+        .collect();
+    list.iter()
+        .filter(|d| d.pool_member == Ok(true))
+        .map(|d| {
+            let space = match spaces[..] {
+                [only] => Some(only),
+                _ => disk_temp(st, d)
+                    .and_then(|t| t.space.as_ref()?.as_ref().ok().copied())
+                    .filter(|n| spaces.contains(n)),
+            };
+            (d, space)
+        })
+        .collect()
 }
 
 /// Recolhe os membros do pool por escolha (`d`) ou, no automático, se não couberem.
@@ -134,6 +154,12 @@ pub(super) fn disk_notes(st: &State, width: u16) -> Vec<Line<'static>> {
                 _ => {}
             }
         }
+        // Which pool a member belongs to ("asleep" is already in the temperature column).
+        if let Some(Err(m)) = disk_temp(st, d).and_then(|t| t.space.as_ref())
+            && (matches!(m, Missing::Fail(_)) || tr(&m.to_string()).chars().count() > DISK_TEMP_W)
+        {
+            note(&name, "pool", m);
+        }
         if let Err(m @ Missing::Fail(_)) = &d.free {
             note(&name, "free space", m);
         }
@@ -176,7 +202,7 @@ pub(super) fn draw_disks(
         empty_box(frame, area, "disks", disks);
         return;
     };
-    let members = all.iter().filter(|d| d.pool_member == Ok(true)).count();
+    let members = members_with_space(st, all);
     let folded = pool_folded(st, all.len());
     let right_label = with_window_label(st, &tr("S=sys P=page"));
     let block = boxed_subject("disks", None, &right_label);
@@ -349,14 +375,11 @@ pub(super) fn draw_disks(
         } else {
             format!("{letters}{tag} {model}")
         };
-        if !member
-            && folded
-            && d.bus
-                .as_ref()
-                .is_ok_and(|b| matches!(b, crate::model::Bus::Spaces))
-            && members > 0
-        {
-            name = format!("{letters} {model} ({members}{}", tr(" members)"));
+        if !member && folded && is_space(d) {
+            let own = members.iter().filter(|(_, s)| *s == Some(d.number)).count();
+            if own > 0 {
+                name = format!("{letters} {model} ({own}{}", tr(" members)"));
+            }
         }
         // Pela largura no terminal (nome do PnP com caracteres largos não empurra as colunas).
         let name_cell = table::cell(&name, name_w.saturating_sub(1), false);

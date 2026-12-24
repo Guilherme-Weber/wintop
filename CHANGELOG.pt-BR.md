@@ -8,6 +8,13 @@ Todas as mudanças relevantes do projeto. Formato baseado em
 
 ## [Não lançado]
 
+### Corrigido
+
+- **Vários pools do Storage Spaces:** com dois ou mais pools, os discos membros de todos eles
+  apareciam embaixo do último disco virtual, e nenhum disco virtual tinha temperatura. Agora cada
+  disco virtual mostra os próprios membros, a contagem deles quando recolhidos e a maior
+  temperatura entre eles.
+
 ## [1.12.1] - 2026-12-23
 
 ### Corrigido

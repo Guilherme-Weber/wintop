@@ -524,6 +524,8 @@ pub struct DiskTemp {
     pub source: &'static str,
     /// Previsão de falha do SMART: `Ok(true)` = o disco prevê falha próxima.
     pub health: Metric<bool>,
+    /// Storage Spaces member: number of the virtual disk it belongs to. `None` = not a member.
+    pub space: Option<Metric<u32>>,
 }
 
 /// De onde vêm os frames do jogo.

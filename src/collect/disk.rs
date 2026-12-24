@@ -16,9 +16,9 @@ use windows::Win32::Devices::DeviceAndDriverInstallation::{
 use windows::Win32::Foundation::{ERROR_NO_MEDIA_IN_DRIVE, ERROR_NOT_READY, GENERIC_READ, HANDLE};
 use windows::Win32::Storage::FileSystem::{
     CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, GetDriveTypeW,
-    IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, OPEN_EXISTING,
+    IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, OPEN_EXISTING, ReadFile,
 };
-use windows::Win32::System::IO::DeviceIoControl;
+use windows::Win32::System::IO::{DeviceIoControl, OVERLAPPED};
 use windows::Win32::System::Ioctl::{
     GUID_DEVINTERFACE_DISK, IOCTL_DISK_GET_DRIVE_GEOMETRY_EX, IOCTL_DISK_GET_DRIVE_LAYOUT_EX,
     IOCTL_DISK_GET_LENGTH_INFO, IOCTL_DISK_PERFORMANCE, IOCTL_STORAGE_GET_DEVICE_NUMBER,
@@ -37,17 +37,24 @@ const PROP_SEEK_PENALTY: u32 = 7; // StorageDeviceSeekPenaltyProperty
 const D_VENDOR_OFF: usize = 12;
 const D_PRODUCT_OFF: usize = 16;
 const D_BUS: usize = 28;
+const D_RAW_LEN: usize = 32;
+const D_RAW: usize = 36;
 // DRIVE_LAYOUT_INFORMATION_EX / PARTITION_INFORMATION_EX
 const L_STYLE: usize = 0;
 const L_COUNT: usize = 4;
 const L_ENTRIES: usize = 48;
 const P_SIZE: usize = 144;
+const P_START: usize = 8;
 const P_GPT_TYPE: usize = 32;
 const STYLE_GPT: u32 = 1;
 /// GUID E75CAF8F-F680-4CEE-AFA3-B001E56EFC2D (Storage Spaces protective), em bytes.
 const SPACES_PROTECTIVE: [u8; 16] = [
     0x8F, 0xAF, 0x5C, 0xE7, 0x80, 0xF6, 0xEE, 0x4C, 0xAF, 0xA3, 0xB0, 0x01, 0xE5, 0x6E, 0xFC, 0x2D,
 ];
+/// Start of the protective partition on every member disk: signature, then the pool GUID with its
+/// fields in big-endian order (not documented; checked against `Get-StoragePool`).
+const POOL_SIGNATURE: &[u8; 8] = b"SPACEDB ";
+const POOL_GUID: usize = 32;
 const PAGEFILES_KEY: &str = r"SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management";
 
 /// Espaço livre dos volumes relido a cada 5 s (metadado do sistema de arquivos em memória: não
@@ -157,6 +164,18 @@ impl Handle {
         self.ioctl_into(IOCTL_STORAGE_QUERY_PROPERTY, Some(&q), out)
     }
 
+    /// Reads `out` from byte `offset` of the disk (both multiples of the sector size).
+    fn read_at(&self, offset: u64, out: &mut [u8]) -> Result<usize, String> {
+        let mut ov = OVERLAPPED::default();
+        ov.Anonymous.Anonymous.Offset = offset as u32;
+        ov.Anonymous.Anonymous.OffsetHigh = (offset >> 32) as u32;
+        let mut n = 0u32;
+        // SAFETY: synchronous handle; the local buffer and `ov` outlive the call.
+        unsafe { ReadFile(self.raw(), Some(out), Some(&raw mut n), Some(&raw mut ov)) }
+            .map_err(|e| format!("disk read: error 0x{:X}", e.code().0 & 0xFFFF))?;
+        Ok((n as usize).min(out.len()))
+    }
+
     /// `Some(true)` acordado, `Some(false)` em repouso, `None` sem resposta.
     pub(super) fn awake(&self) -> Option<bool> {
         let mut on = BOOL(1);
@@ -223,19 +242,59 @@ fn model_name(desc: &[u8]) -> Option<String> {
     (!name.is_empty()).then_some(name)
 }
 
+/// GUID of a storage pool, as Windows keeps it in memory.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct PoolId([u8; 16]);
+
+impl PoolId {
+    fn new(guid: &[u8]) -> Option<Self> {
+        let g: [u8; 16] = guid.try_into().ok()?;
+        (g != [0; 16]).then_some(Self(g))
+    }
+
+    /// Pool of a virtual disk: first field of the bus-specific data that the Storage Spaces
+    /// driver adds to the `STORAGE_DEVICE_DESCRIPTOR` (the GUID of the virtual disk follows it).
+    fn of_virtual_disk(desc: &[u8]) -> Option<Self> {
+        if u32_at(desc, D_RAW_LEN)? < 32 {
+            return None;
+        }
+        Self::new(desc.get(D_RAW..D_RAW + 16)?)
+    }
+
+    /// Pool of a member disk, from the start of its protective partition.
+    fn of_member(header: &[u8]) -> Option<Self> {
+        if !header.starts_with(POOL_SIGNATURE) {
+            return None;
+        }
+        let mut g: [u8; 16] = header.get(POOL_GUID..POOL_GUID + 16)?.try_into().ok()?;
+        g[..4].reverse();
+        g[4..6].reverse();
+        g[6..8].reverse();
+        Self::new(&g)
+    }
+}
+
 /// `true` se o layout GPT tem uma partição "Storage Spaces protective".
 fn is_pool_member(layout: &[u8]) -> bool {
+    pool_partition(layout).is_some()
+}
+
+/// Byte where the "Storage Spaces protective" partition of a GPT layout starts.
+fn pool_partition(layout: &[u8]) -> Option<u64> {
     if u32_at(layout, L_STYLE) != Some(STYLE_GPT) {
-        return false;
+        return None;
     }
     // O número de partições não passa do que cabe no buffer (entrada corrompida não vira um
     // laço de bilhões de voltas).
     let fits = layout.len().saturating_sub(L_ENTRIES) / P_SIZE;
     let count = (u32_at(layout, L_COUNT).unwrap_or(0) as usize).min(fits);
-    (0..count).any(|i| {
-        let t = L_ENTRIES + i * P_SIZE + P_GPT_TYPE;
-        layout.get(t..t + 16) == Some(&SPACES_PROTECTIVE[..])
-    })
+    (0..count)
+        .map(|i| L_ENTRIES + i * P_SIZE)
+        .find(|p| {
+            let t = p + P_GPT_TYPE;
+            layout.get(t..t + 16) == Some(&SPACES_PROTECTIVE[..])
+        })
+        .and_then(|p| u64_at(layout, p + P_START))
 }
 
 // DISK_PERFORMANCE (winioctl.h): tempos e QueryTime em unidades de 100 ns.
@@ -403,6 +462,9 @@ pub(super) struct Inventory {
     ssd: Metric<bool>,
     capacity: Metric<u64>,
     pool_member: Metric<bool>,
+    /// Virtual disk: known from the discovery. Member: only after `read_pool`.
+    pool: Metric<PoolId>,
+    pool_tried: Option<Instant>,
     asleep_since: Option<Instant>,
     /// Handle de metadados mantido aberto; USB não (não impedir a remoção segura).
     handle: Option<Handle>,
@@ -426,6 +488,55 @@ impl Inventory {
 
     pub(super) fn is_pool_member(&self) -> bool {
         self.pool_member == Ok(true)
+    }
+
+    pub(super) fn pool(&self) -> &Metric<PoolId> {
+        &self.pool
+    }
+
+    /// Finds out which pool this member disk belongs to: one 4 KB read at the start of its
+    /// protective partition, only while the disk is awake, at most once every `RETRY_ASLEEP`.
+    pub(super) fn read_pool(&mut self, now: Instant) {
+        if self
+            .pool_tried
+            .is_some_and(|t| now.duration_since(t) < RETRY_ASLEEP)
+        {
+            return;
+        }
+        self.pool_tried = Some(now);
+        if let Some(pool) = self.with_handle(Self::member_pool) {
+            self.pool = pool;
+        }
+    }
+
+    fn member_pool(&mut self, meta: &Handle) -> Metric<PoolId> {
+        /// Raw disk reads want an aligned buffer; 4096 also covers 4K-native disks.
+        #[repr(align(4096))]
+        struct Block([u8; 4096]);
+
+        if meta.awake() == Some(false) {
+            return neutral("asleep");
+        }
+        let Some(reader) = Handle::open(self.number, GENERIC_READ.0).filter(|h| self.same_model(h))
+        else {
+            return fail("no read access (not elevated?)");
+        };
+        let layout = reader
+            .ioctl(
+                IOCTL_DISK_GET_DRIVE_LAYOUT_EX,
+                None,
+                L_ENTRIES + 128 * P_SIZE,
+            )
+            .or_else(fail)?;
+        let mut block = Block([0; 4096]);
+        let header = match pool_partition(&layout) {
+            Some(start) => {
+                let n = reader.read_at(start, &mut block.0).or_else(fail)?;
+                &block.0[..n]
+            }
+            None => &[],
+        };
+        PoolId::of_member(header).map_or_else(|| fail("no Storage Spaces header"), Ok)
     }
 
     pub(super) fn has_unknown_pool_status(&self) -> bool {
@@ -466,6 +577,12 @@ impl Inventory {
             Err(_) if bus == Ok(Bus::Usb) => neutral("n/a"),
             Err(e) => fail(e),
         };
+        let pool = desc
+            .as_deref()
+            .ok()
+            .filter(|_| bus == Ok(Bus::Spaces))
+            .and_then(PoolId::of_virtual_disk)
+            .map_or_else(|| fail("not read"), Ok);
         let mut inv = Self {
             number: n,
             model,
@@ -474,6 +591,8 @@ impl Inventory {
             ssd,
             capacity: fail("not read"),
             pool_member: fail("not read"),
+            pool,
+            pool_tried: None,
             asleep_since: None,
             handle: None,
             last: None,
@@ -676,6 +795,35 @@ fn capacity_failure((code, msg): (u32, String)) -> Metric<u64> {
         neutral("empty")
     } else {
         fail(msg)
+    }
+}
+
+/// Number of the virtual disk that a member of pool `member` belongs to. With every virtual disk
+/// (`spaces`: number and pool) in one pool, it is that one and the member's pool is not needed.
+/// A pool with several virtual disks answers with the last one.
+pub(super) fn space_of(spaces: &[(u32, Metric<PoolId>)], member: &Metric<PoolId>) -> Metric<u32> {
+    if one_pool(spaces)
+        && let Some((n, _)) = spaces.last()
+    {
+        return Ok(*n);
+    }
+    let id = member.as_ref().map_err(Clone::clone)?;
+    let owner = spaces.iter().rev().find(|(_, p)| p.as_ref() == Ok(id));
+    match owner {
+        Some((n, _)) => Ok(*n),
+        None if spaces.iter().any(|(_, p)| p.is_err()) => {
+            fail("a virtual disk does not report its pool")
+        }
+        None => neutral("pool without a virtual disk"),
+    }
+}
+
+/// `true` if there is a single virtual disk, or all of them report the same pool.
+fn one_pool(spaces: &[(u32, Metric<PoolId>)]) -> bool {
+    match spaces {
+        [] => false,
+        [_] => true,
+        [(_, first), rest @ ..] => first.is_ok() && rest.iter().all(|(_, p)| p == first),
     }
 }
 
@@ -971,6 +1119,67 @@ mod tests {
         assert_eq!(own_letters(devices).collect::<String>(), "CD");
     }
 
+    /// Descriptor of a virtual disk as the Storage Spaces driver fills it (130 bytes).
+    fn virtual_disk_descriptor(pool: [u8; 16]) -> Vec<u8> {
+        let mut d = vec![0u8; 130];
+        d[D_BUS] = 16;
+        d[D_RAW_LEN] = 94;
+        d[D_RAW..D_RAW + 16].copy_from_slice(&pool);
+        d[D_RAW + 16..D_RAW + 32].copy_from_slice(&[0xEE; 16]);
+        d
+    }
+
+    /// Start of the protective partition of a member (`pool` in the order it is written there).
+    fn member_header(pool: [u8; 16]) -> Vec<u8> {
+        let mut h = vec![0u8; 512];
+        h[..8].copy_from_slice(POOL_SIGNATURE);
+        h[POOL_GUID..POOL_GUID + 16].copy_from_slice(&pool);
+        h
+    }
+
+    /// The same GUID, {00112233-4455-6677-8899-aabbccddeeff}, in the two byte orders.
+    #[test]
+    fn pool_id_matches_between_virtual_disk_and_member() {
+        let memory = [
+            0x33, 0x22, 0x11, 0x00, 0x55, 0x44, 0x77, 0x66, 0x88, 0x99, 0xAA, 0xBB, 0xCC, 0xDD,
+            0xEE, 0xFF,
+        ];
+        let on_disk = [
+            0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xAA, 0xBB, 0xCC, 0xDD,
+            0xEE, 0xFF,
+        ];
+        let space = PoolId::of_virtual_disk(&virtual_disk_descriptor(memory));
+        assert_eq!(space, Some(PoolId(memory)));
+        assert_eq!(PoolId::of_member(&member_header(on_disk)), space);
+        // Nothing to compare: other signature, empty GUID, no bus-specific data.
+        assert_eq!(PoolId::of_member(&[0; 512]), None);
+        assert_eq!(PoolId::of_member(&member_header([0; 16])), None);
+        let mut d = virtual_disk_descriptor(memory);
+        d[D_RAW_LEN] = 0;
+        assert_eq!(PoolId::of_virtual_disk(&d), None);
+    }
+
+    #[test]
+    fn members_go_to_the_virtual_disk_of_their_pool() {
+        let id = |n| Ok(PoolId([n; 16]));
+        let unread = || fail("not read");
+        let two = [(9, id(1)), (10, id(2))];
+        assert_eq!(space_of(&two, &id(1)), Ok(9));
+        assert_eq!(space_of(&two, &id(2)), Ok(10));
+        assert_eq!(
+            space_of(&two, &id(3)),
+            neutral("pool without a virtual disk")
+        );
+        assert_eq!(space_of(&two, &neutral("asleep")), neutral("asleep"));
+        // One pool: the member does not have to be read.
+        assert_eq!(space_of(&[(8, unread())], &unread()), Ok(8));
+        assert_eq!(space_of(&[(8, id(1)), (9, id(1))], &unread()), Ok(9));
+        assert!(matches!(
+            space_of(&[(8, unread()), (9, unread())], &id(1)),
+            Err(Missing::Fail(_))
+        ));
+    }
+
     #[test]
     fn physical_drive_path_matches_format() {
         for n in [0, 7, 10, 63, 1234, u32::MAX] {
@@ -999,8 +1208,12 @@ mod tests {
             let o = X_ENTRIES + i * X_SIZE;
             x[o..o + 4].copy_from_slice(&n.to_le_bytes());
         }
-        crate::fuzz::run("disco", &[l, d, x], 4096, |_, b| {
+        let v = virtual_disk_descriptor([7; 16]);
+        let m = member_header([7; 16]);
+        crate::fuzz::run("disco", &[l, d, x, v, m], 4096, |_, b| {
             let _ = is_pool_member(b);
+            let _ = PoolId::of_virtual_disk(b);
+            let _ = PoolId::of_member(b);
             let _ = model_name(b);
             let disks = parse_extents(b);
             assert!(disks.len() <= MAX_EXTENTS);
@@ -1150,7 +1363,10 @@ mod tests {
         assert!(!is_pool_member(&l));
         let t = L_ENTRIES + P_SIZE + P_GPT_TYPE;
         l[t..t + 16].copy_from_slice(&SPACES_PROTECTIVE);
+        let start = L_ENTRIES + P_SIZE + P_START;
+        l[start..start + 8].copy_from_slice(&135_266_304u64.to_le_bytes());
         assert!(is_pool_member(&l));
+        assert_eq!(pool_partition(&l), Some(135_266_304));
     }
 
     /// Os IOCTLs de reserva da capacidade (pendrives que recusam `IOCTL_DISK_GET_LENGTH_INFO`)

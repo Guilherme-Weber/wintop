@@ -358,6 +358,7 @@ mod tests {
                 celsius: fail("SMART: IOCTL 0x2D1100: error 0x1F"),
                 source: "",
                 health: neutral("not reported"),
+                space: None,
             }]),
             procs: None,
             game_ram: None,
@@ -379,6 +380,7 @@ mod tests {
                 celsius: fail("timeout"),
                 source: "",
                 health: neutral("not reported"),
+                space: None,
             }]),
             ..slow_err.clone()
         };
@@ -394,6 +396,7 @@ mod tests {
                 celsius: Ok(38),
                 source: "SMART 194",
                 health: Ok(false),
+                space: None,
             }]),
             ..slow_err
         };
