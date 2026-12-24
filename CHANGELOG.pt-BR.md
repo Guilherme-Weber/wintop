@@ -8,6 +8,8 @@ Todas as mudanças relevantes do projeto. Formato baseado em
 
 ## [Não lançado]
 
+## [1.12.2] - 2026-12-24
+
 ### Corrigido
 
 - **Vários pools do Storage Spaces:** com dois ou mais pools, os discos membros de todos eles

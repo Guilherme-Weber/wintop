@@ -8,6 +8,8 @@ All notable changes to this project. The format is based on
 
 ## [Unreleased]
 
+## [1.12.2] - 2026-12-24
+
 ### Fixed
 
 - **Several Storage Spaces pools:** with two or more pools, the member disks of all of them were
