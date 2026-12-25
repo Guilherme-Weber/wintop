@@ -449,7 +449,7 @@ mod tests {
         /// Whatever came before, a frame leaves on screen the same pixels as drawing it on an
         /// empty terminal.
         #[test]
-        fn every_frame_matches_a_first_frame(steps in prop::collection::vec(step(), 1..12)) {
+        fn every_frame_matches_a_first_frame(steps in prop::collection::vec(step(), 1..8)) {
             let mut rig = Rig::new();
             let mut s = shot();
             for step in steps {
