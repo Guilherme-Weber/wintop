@@ -225,11 +225,13 @@ impl<S: Column> TableState<S> {
 
     /// The columns that fit in `avail`, with their widths.
     pub(super) fn layout(&self, avail: u16, col_of: impl Fn(S) -> Col) -> TableLayout<S> {
-        let (ids, cols): (Vec<S>, Vec<Col>) = S::ALL
-            .iter()
-            .filter(|c| self.is_shown(**c))
-            .map(|c| (*c, col_of(*c)))
-            .unzip();
+        let shown = S::ALL.len() - self.hidden.count_ones() as usize;
+        let mut ids = Vec::with_capacity(shown);
+        let mut cols = Vec::with_capacity(shown);
+        for &c in S::ALL.iter().filter(|c| self.is_shown(**c)) {
+            ids.push(c);
+            cols.push(col_of(c));
+        }
         let widths = fit(&cols, avail);
         TableLayout { ids, cols, widths }
     }
@@ -240,7 +242,7 @@ impl<S: Column> TableState<S> {
 
     /// Clique na coluna da ordem inverte; em outra, ordena por ela.
     pub fn click_col(&mut self, col: usize) {
-        if let Some(s) = S::from_index(col).filter(|s| s.sorts()) {
+        if let Some(s) = S::from_index(col).filter(|s| s.sorts() && self.is_shown(*s)) {
             if s == self.sort {
                 self.reverse = !self.reverse;
             } else {
@@ -777,13 +779,14 @@ mod column_properties {
             match input {
                 0 => t.apply(TableInput::PrevSort),
                 1 => t.apply(TableInput::NextSort),
-                // Only columns on screen can be clicked.
+                // A header drawn before the column was hidden can still be clicked: ignored.
                 2 => {
-                    let ids: Vec<S> = t
-                        .layout(200, |_| col("x", 3, true, 0))
-                        .on_screen()
-                        .collect();
-                    t.apply(TableInput::ClickCol(ids[at % ids.len()].index()));
+                    let c = S::ALL[at % S::ALL.len()];
+                    let before = (t.sort, t.reverse);
+                    t.apply(TableInput::ClickCol(c.index()));
+                    if !(t.is_shown(c) && c.sorts()) {
+                        assert_eq!((t.sort, t.reverse), before);
+                    }
                 }
                 _ => {
                     let before = t.sort;
