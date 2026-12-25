@@ -2091,23 +2091,23 @@ mod tests {
 }
 
 #[cfg(test)]
-mod properties {
+pub(super) mod properties {
     use super::*;
     use proptest::prelude::*;
 
-    const W: usize = 40;
-    const H: usize = 16;
+    pub(in crate::ui) const W: usize = 40;
+    pub(in crate::ui) const H: usize = 16;
     const AT: (u16, u16) = (3, 2);
 
     /// A screen of pixels (`None` = never painted) that applies cursor moves and Sixel images.
     #[derive(PartialEq)]
-    struct Screen {
+    pub(in crate::ui) struct Screen {
         cell: CellPx,
         px: Vec<Option<(usize, usize, usize)>>,
     }
 
     impl Screen {
-        fn new(cell: CellPx) -> Self {
+        pub(in crate::ui) fn new(cell: CellPx) -> Self {
             let len = W * usize::from(cell.width) * H * usize::from(cell.height);
             Self {
                 cell,
@@ -2115,8 +2115,19 @@ mod properties {
             }
         }
 
+        /// Forgets the pixels of the cells `from..to`, counted row by row.
+        pub(in crate::ui) fn erase(&mut self, from: usize, to: usize) {
+            let (cw, ch) = (usize::from(self.cell.width), usize::from(self.cell.height));
+            for at in from..to.min(W * H) {
+                let (row, x) = (at / W, at % W * cw);
+                for y in row * ch..(row + 1) * ch {
+                    self.px[y * W * cw + x..][..cw].fill(None);
+                }
+            }
+        }
+
         /// Returns the cell rows the images touched, as the terminal counts them.
-        fn apply(&mut self, data: &[u8]) -> Vec<std::ops::Range<usize>> {
+        pub(in crate::ui) fn apply(&mut self, data: &[u8]) -> Vec<std::ops::Range<usize>> {
             let (cw, ch) = (usize::from(self.cell.width), usize::from(self.cell.height));
             let stride = W * cw;
             let mut touched = Vec::new();
@@ -2316,7 +2327,7 @@ mod properties {
                     invert: false,
                     baseline: None,
                 })];
-                super::super::collect_vacated_sixel_runs(&shown, &items, &blank, &mut runs);
+                crate::ui::present::collect_vacated_runs(&shown, &items, &blank, &mut runs);
                 let mut out = Vec::new();
                 enc.encode_frame_into(&mut out, &items, &[true], &runs, cell, H as u16);
                 screen.apply(&out);
