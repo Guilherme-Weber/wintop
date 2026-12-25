@@ -8,6 +8,8 @@ Todas as mudanças relevantes do projeto. Formato baseado em
 
 ## [Não lançado]
 
+## [1.12.3] - 2026-12-25
+
 ### Corrigido
 
 - **Processos ordenados por uma coluna oculta:** esconder a coluna que ordenava a tabela deixava a
