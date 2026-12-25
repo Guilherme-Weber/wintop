@@ -219,9 +219,6 @@ pub struct SlowCollectors {
     procs: procs::ProcCollector,
 }
 
-/// Espera entre a 1ª leitura das taxas (aba recém-aberta) e a publicada.
-const TAB_WARMUP: std::time::Duration = std::time::Duration::from_millis(300);
-
 impl SlowCollectors {
     pub fn new(nvml: SharedNvml) -> Self {
         Self {
@@ -246,47 +243,16 @@ impl SlowCollectors {
         game_pid: u32,
     ) -> Option<Slow> {
         let start = Instant::now();
-        let want_procs = view.procs || view.gpu;
-        if !want_procs {
-            self.procs.reset(game_pid != 0);
-        }
-        // Aquecimento das taxas que acabaram de entrar em vista.
-        let mut warm = false;
-        if want_procs && !self.procs.primed(view) {
-            let _ = guarded("process", || self.procs.prime(view));
-            warm = true;
-        }
-        if let Ok(g) = &mut self.gpu {
-            warm |= catch_unwind(AssertUnwindSafe(|| g.prepare_engines(view.gpu))).unwrap_or(false);
-        }
-        if warm && wait(TAB_WARMUP) {
-            return None;
-        }
-        // Aba trocada entre Processos e GPU logo depois de uma leitura: a taxa precisa de uma
-        // janela mínima (senão o tempo do sistema nem avançou um tick e a CPU sai 0%).
-        if want_procs
-            && let Some(left) = TAB_WARMUP.checked_sub(self.procs.since_last())
-            && wait(left)
-        {
-            return None;
-        }
-        let procs = want_procs.then(|| guarded("process", || self.procs.read(view)));
-        // Known only when the list was read: a read that failed never got to these sources.
-        let listed = matches!(procs, Some(Ok(_)));
-        let proc_conns =
-            (listed && view.conns).then(|| self.procs.conns_error().map_or(Ok(()), Err));
-        let proc_net = (listed && view.net).then(|| self.procs.net_error().map_or(Ok(()), Err));
-        let game_ram = if game_pid == 0 {
-            None
-        } else if let Some(Ok(list)) = &procs {
-            list.iter()
-                .find(|p| p.pid == game_pid)
-                .map(|p| (game_pid, p.mem))
-        } else {
-            self.procs
-                .private_ws_cached(game_pid)
-                .map(|mem| (game_pid, mem))
-        };
+        // The GPU engine rates warm up in the same wait as the process ones.
+        let gpu_warming = self.gpu.as_mut().is_ok_and(|g| {
+            catch_unwind(AssertUnwindSafe(|| g.prepare_engines(view.gpu))).unwrap_or(false)
+        });
+        let procs::Collected {
+            list: procs,
+            conns: proc_conns,
+            net: proc_net,
+            game_ram,
+        } = self.procs.collect(view, game_pid, gpu_warming, wait)?;
         // Nomes dos processos: da lista recém-lida (aba aberta); senão o cache do coletor.
         // Borrowed: no copy of every process name.
         let names: Option<std::collections::HashMap<u32, &str>> = match &procs {
