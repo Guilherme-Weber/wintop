@@ -5,12 +5,13 @@ use std::sync::Arc;
 
 use ratatui::layout::Rect;
 
+use super::drawer::DetailPath;
 use super::events_tab::{AlertThresholds, EventFilter, EventLog};
 use super::gpu::busiest_engine;
 use super::gpu_detail::GpuDetailUi;
 use super::gpu_tab::{self, GpuCol};
 use super::options_modal::{OptionsSection, OptionsUi};
-use super::proc_detail::{DetailCmd, DetailConns, DetailPath, ProcDetailUi};
+use super::proc_detail::{DetailCmd, DetailConns, ProcDetailUi};
 use super::procs_tab::{self, ProcCol};
 use super::table::{TableOps, TableState};
 use crate::collect::proc_ctl::{AffinityInfo, Priority, ProcTarget, subtree_targets};
@@ -433,6 +434,31 @@ pub enum Tab {
     Gpu,
     Sensors,
     Events,
+}
+
+impl Tab {
+    /// In the order of the tab strip (keys `1` to `5`).
+    pub const ALL: [Self; 5] = [
+        Self::Overview,
+        Self::Processes,
+        Self::Gpu,
+        Self::Sensors,
+        Self::Events,
+    ];
+
+    /// The tab `by` positions to the right, wrapping.
+    fn step(self, by: usize) -> Self {
+        let at = Self::ALL.iter().position(|t| *t == self).unwrap_or(0);
+        Self::ALL[(at + by) % Self::ALL.len()]
+    }
+
+    pub fn next(self) -> Self {
+        self.step(1)
+    }
+
+    pub fn prev(self) -> Self {
+        self.step(Self::ALL.len() - 1)
+    }
 }
 
 /// Narrows a sample to the `f32` history: NaN stays a gap, a finite value beyond the `f32` range

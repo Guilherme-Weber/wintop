@@ -9,30 +9,26 @@
 //! `ONNX`) remains strictly **on demand** (`r` key or clicking `[r] read runtimes`) and continues
 //! to refuse the active game and every RTSS-hooked process.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 
 use ratatui::Frame;
-use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
-use ratatui::text::{Line, Span};
-use ratatui::widgets::Paragraph;
+use ratatui::text::Span;
 
-use super::proc_detail::{
-    DetailPath, SIDE_BY_SIDE_MIN_W, draw_right_graph, drawer_block, split_drawer_panes,
+use super::drawer::{
+    DetailPath, Drawer, MiniGraph, MiniHistory, SIDE_BY_SIDE_MIN_W, truncate_cells,
 };
 use super::state::{GpuDetailHit, RuntimeStatus};
 use super::table::pct_cell;
-use super::{label, line, missing, text};
+use super::{key_span, label, line, missing, text};
 use crate::collect::proc_ctl::ProcTarget;
 use crate::fmt::{bytes, num};
 use crate::i18n::tr;
 use crate::model::{GpuProc, Proc};
 use crate::ui::theme::th;
-use crate::ui::widgets::{Graph, GraphColor, Meter};
+use crate::ui::widgets::{GraphColor, Meter};
 use crate::win::{printable, printable_cow};
-
-/// Maximum samples kept in the per-process GPU % / VRAM mini-graphs while the drawer is open.
-const MINI_HISTORY: usize = 120;
 
 /// Peak engine utilization across all WDDM engines for a single GPU process (0..=100).
 pub(super) fn busiest_proc_gpu(p: &GpuProc) -> Option<f64> {
@@ -51,8 +47,8 @@ pub struct GpuDetailUi {
     pub category: &'static str,
     pub vram_total: Option<u64>,
     pub path: DetailPath,
-    pub gpu_hist: VecDeque<f64>,
-    pub vram_hist: VecDeque<f64>,
+    pub gpu_hist: MiniHistory,
+    pub vram_hist: MiniHistory,
     pub exited: bool,
 }
 
@@ -68,19 +64,15 @@ impl GpuDetailUi {
             name: snap.name.clone(),
             create: proc_snap.as_ref().map_or(0, |p| p.create),
         };
-        let mut gpu_hist = VecDeque::with_capacity(MINI_HISTORY);
-        let mut vram_hist = VecDeque::with_capacity(MINI_HISTORY);
-        gpu_hist.push_back(busiest_proc_gpu(&snap).unwrap_or(0.0));
-        vram_hist.push_back(snap.local as f64);
         Self {
+            gpu_hist: MiniHistory::new(busiest_proc_gpu(&snap).unwrap_or(0.0)),
+            vram_hist: MiniHistory::new(snap.local as f64),
             target,
             snap,
             proc_snap,
             category,
             vram_total,
             path: DetailPath::Loading,
-            gpu_hist,
-            vram_hist,
             exited: false,
         }
     }
@@ -119,16 +111,8 @@ impl GpuDetailUi {
                     self.target.create = p.create;
                 }
             }
-            if self.gpu_hist.len() == MINI_HISTORY {
-                self.gpu_hist.pop_front();
-            }
-            self.gpu_hist.push_back(busiest_proc_gpu(gp).unwrap_or(0.0));
-            self.gpu_hist.make_contiguous();
-            if self.vram_hist.len() == MINI_HISTORY {
-                self.vram_hist.pop_front();
-            }
-            self.vram_hist.push_back(gp.local as f64);
-            self.vram_hist.make_contiguous();
+            self.gpu_hist.push(busiest_proc_gpu(gp).unwrap_or(0.0));
+            self.vram_hist.push(gp.local as f64);
         } else {
             self.exited = true;
         }
@@ -146,41 +130,6 @@ pub(super) fn drawer_height(avail_w: u16, avail_h: u16) -> u16 {
     let min_top = if avail_h >= 18 { 8 } else { 6 };
     let max_drawer = avail_h.saturating_sub(min_top).max(6);
     desired.min(max_drawer).min(avail_h)
-}
-
-fn truncate_cells(s: &str, max_w: usize) -> String {
-    if Span::raw(s).width() <= max_w {
-        return s.to_string();
-    }
-    if max_w <= 1 {
-        return "…".into();
-    }
-    let mut out = String::new();
-    let mut w = 0usize;
-    for ch in s.chars() {
-        let mut buf = [0u8; 4];
-        let cw = Span::raw(&*ch.encode_utf8(&mut buf)).width();
-        if w + cw + 1 > max_w {
-            break;
-        }
-        out.push(ch);
-        w += cw;
-    }
-    out.push('…');
-    out
-}
-
-fn key_span(k: &str) -> Span<'static> {
-    Span::styled(
-        tr(k).into_owned(),
-        Style::new().fg(th().title).add_modifier(Modifier::BOLD),
-    )
-}
-
-fn row_label(name: &str, width: usize) -> Span<'static> {
-    let t = tr(name);
-    let pad = width.saturating_sub(Span::raw(t.as_ref()).width());
-    Span::styled(format!(" {t}{:pad$} ", ""), Style::new().fg(th().label))
 }
 
 /// Draws the docked bottom GPU Process Detail drawer and returns clickable `[× close]`,
@@ -205,30 +154,24 @@ pub(super) fn draw_gpu_detail_drawer(
     } else {
         format!("{} {} · {cat}", ui.target.pid, printable(&ui.target.name))
     };
-    let (block, close_btn) = drawer_block("GPU Process", &subject, area);
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-
-    if inner.height < 4 || inner.width < 30 {
+    let d = Drawer::open(
+        frame,
+        area,
+        "GPU Process",
+        &subject,
+        &["Path", "VRAM", "Engines", "Process", "Runtimes"],
+    );
+    let close_btn = d.close_btn;
+    if !d.has_room() {
         return Some(GpuDetailHit {
             close_btn,
             open_btn: None,
             runtimes_btn: None,
         });
     }
-
-    let footer_y = inner.bottom().saturating_sub(1);
-    let content_h = footer_y.saturating_sub(inner.y);
-    let (left, right_graphs) = split_drawer_panes(frame, inner, content_h);
-
-    let lbl_w = ["Path", "VRAM", "Engines", "Process", "Runtimes"]
-        .iter()
-        .map(|k| Span::raw(tr(k).as_ref()).width())
-        .max()
-        .unwrap_or(8)
-        + 1;
-    let prefix_w = lbl_w + 2;
-    let val_max = usize::from(left.width).saturating_sub(prefix_w + 1);
+    let left = d.left;
+    let prefix_w = d.value_x();
+    let val_max = d.value_w();
 
     let mut y = left.y;
     let mut open_btn = None;
@@ -236,38 +179,7 @@ pub(super) fn draw_gpu_detail_drawer(
 
     // 1. Path + [o] open
     if y < left.bottom() {
-        let btn_txt = format!("[o] {}", tr("open"));
-        let btn_w = Span::raw(btn_txt.as_str()).width();
-        let avail = val_max.saturating_sub(btn_w + 2);
-        let (path_span, path_w) = match &ui.path {
-            DetailPath::Loading => {
-                let s = format!("({})", tr("reading..."));
-                let w = Span::raw(s.as_str()).width();
-                (Span::styled(s, Style::new().fg(th().neutral)), w)
-            }
-            DetailPath::Ready(Ok(p)) => {
-                let shown = truncate_cells(&printable(p), avail);
-                let w = Span::raw(shown.as_str()).width();
-                (text(shown), w)
-            }
-            DetailPath::Ready(Err(e)) => {
-                let shown = truncate_cells(&printable(&tr(e)), avail);
-                let w = Span::raw(shown.as_str()).width();
-                (Span::styled(shown, Style::new().fg(th().neutral)), w)
-            }
-        };
-        let mut spans = vec![row_label("Path", lbl_w), path_span];
-        if left.width as usize > prefix_w + path_w + btn_w + 2 {
-            let gap = usize::from(left.width).saturating_sub(prefix_w + path_w + btn_w + 1);
-            spans.push(Span::raw(" ".repeat(gap)));
-            let bx = left.x + (prefix_w + path_w + gap) as u16;
-            open_btn = Some(Rect::new(bx, y, btn_w as u16, 1).intersection(left));
-            spans.push(Span::styled(
-                btn_txt,
-                Style::new().fg(th().accent).add_modifier(Modifier::BOLD),
-            ));
-        }
-        line(frame, spans, left.x, y, left.width, left);
+        open_btn = d.path_row(frame, y, &ui.path);
         y += 1;
     }
 
@@ -287,9 +199,9 @@ pub(super) fn draw_gpu_detail_drawer(
             }
             None => (local_str, None),
         };
-        let left_spans = vec![row_label("VRAM", lbl_w), text(left_val)];
+        let left_spans = vec![d.label("VRAM"), text(left_val)];
         let left_w: usize = left_spans.iter().map(Span::width).sum();
-        if right_graphs.is_some() {
+        if d.side_by_side() {
             let avail_bar = usize::from(left.width).saturating_sub(left_w + 3);
             if let Some(pct) = ratio
                 && avail_bar >= 8
@@ -358,7 +270,7 @@ pub(super) fn draw_gpu_detail_drawer(
 
     // 3. Engines — all WDDM engines reported for this process, sorted descending by utilization.
     if y < left.bottom() {
-        let mut spans = vec![row_label("Engines", lbl_w)];
+        let mut spans = vec![d.label("Engines")];
         match &ui.snap.engines {
             Ok(list) if !list.is_empty() => {
                 let mut sorted: Vec<(&str, f64)> =
@@ -398,7 +310,7 @@ pub(super) fn draw_gpu_detail_drawer(
 
     // 4. Process — User, CPU %, RAM, Threads, Handles (from slow process snapshot)
     if y < left.bottom() {
-        let mut spans = vec![row_label("Process", lbl_w)];
+        let mut spans = vec![d.label("Process")];
         if let Some(p) = &ui.proc_snap {
             let user_str = p.user.as_deref().map_or_else(|| "-".to_string(), printable);
             spans.extend([
@@ -437,7 +349,7 @@ pub(super) fn draw_gpu_detail_drawer(
 
     // 5. Runtimes — on demand (`r` or clicking `[r] read runtimes`), ADR 0004 anticheat safe.
     if y < left.bottom() {
-        let mut spans = vec![row_label("Runtimes", lbl_w)];
+        let mut spans = vec![d.label("Runtimes")];
         match runtimes
             .get(&ui.target.pid)
             .filter(|(n, _)| n == &ui.target.name)
@@ -471,91 +383,46 @@ pub(super) fn draw_gpu_detail_drawer(
     }
 
     // 6. Live graphs: side-by-side right column (tall!) when wide enough, else stacked bottom row.
-    let gpu_slice = ui.gpu_hist.as_slices().0;
-    let vram_slice = ui.vram_hist.as_slices().0;
+    let gpu_slice = ui.gpu_hist.samples();
+    let vram_slice = ui.vram_hist.samples();
     let vram_cap = ui.vram_total.filter(|&t| t > 0).map_or_else(
         || vram_slice.iter().copied().fold(1.0_f64, f64::max) * 1.15,
         |t| t as f64,
     );
 
-    if let Some(right) = right_graphs {
-        let top_h = right.height / 2;
-        let bot_h = right.height.saturating_sub(top_h);
-        let gpu_area = Rect::new(right.x, right.y, right.width, top_h);
-        let vram_area = Rect::new(right.x, right.y + top_h, right.width, bot_h);
-        let gpu_live = match busiest_proc_gpu(&ui.snap) {
-            Some(v) => Span::styled(format!("{}%", num(v, 1)), super::usage_pct_style(v, true)),
-            None => Span::styled("-", Style::new().fg(th().label)),
-        };
-        draw_right_graph(
-            frame,
-            gpu_area,
-            "GPU %",
-            gpu_live,
-            gpu_slice,
-            100.0,
-            GraphColor::Value,
-        );
-        draw_right_graph(
-            frame,
-            vram_area,
-            "VRAM",
-            Span::styled(
-                bytes(ui.snap.local),
-                Style::new().fg(th().text).add_modifier(Modifier::BOLD),
-            ),
-            vram_slice,
-            vram_cap,
-            GraphColor::Fixed(th().vram_app),
-        );
-    } else if y < footer_y {
-        let graph_h = (footer_y.saturating_sub(y)).min(2);
-        let graph_area = Rect::new(left.x + 1, y, left.width.saturating_sub(2), graph_h);
-        let [gpu_col, _, vram_col] = Layout::horizontal([
-            Constraint::Percentage(48),
-            Constraint::Length(2),
-            Constraint::Percentage(48),
-        ])
-        .areas(graph_area);
-
-        let draw_mini = |frame: &mut Frame<'_>,
-                         col: Rect,
-                         title: &str,
-                         data: &[f64],
-                         max_v: f64,
-                         color: GraphColor| {
-            let lbl = format!("{title} ");
-            let lw = Span::raw(lbl.as_str()).width() as u16;
-            if col.width <= lw + 4 {
-                return;
-            }
-            line(
-                frame,
-                vec![Span::styled(lbl, Style::new().fg(th().label))],
-                col.x,
-                col.y,
-                lw,
-                col,
-            );
-            let g_rect = Rect::new(col.x + lw, col.y, col.width - lw, col.height);
-            let (norm, n) = super::proc_detail::mini_samples(data, max_v);
-            frame.render_widget(Graph::new(&norm[..n], color), g_rect);
-        };
-
-        draw_mini(frame, gpu_col, "GPU %", gpu_slice, 100.0, GraphColor::Value);
-        draw_mini(
-            frame,
-            vram_col,
-            "VRAM",
-            vram_slice,
-            vram_cap,
-            GraphColor::Fixed(th().vram_app),
-        );
-    }
+    let gpu_live = match busiest_proc_gpu(&ui.snap) {
+        Some(v) => Span::styled(format!("{}%", num(v, 1)), super::usage_pct_style(v, true)),
+        None => Span::styled("-", Style::new().fg(th().label)),
+    };
+    d.graphs(
+        frame,
+        y,
+        1,
+        [
+            MiniGraph {
+                title: "GPU %",
+                live: gpu_live,
+                data: gpu_slice,
+                max: 100.0,
+                color: GraphColor::Value,
+            },
+            MiniGraph {
+                title: "VRAM",
+                live: Span::styled(
+                    bytes(ui.snap.local),
+                    Style::new().fg(th().text).add_modifier(Modifier::BOLD),
+                ),
+                data: vram_slice,
+                max: vram_cap,
+                color: GraphColor::Fixed(th().vram_app),
+            },
+        ],
+    );
 
     // 7. Footer shortcuts
-    if footer_y < inner.bottom() {
-        let hints = vec![
+    d.footer(
+        frame,
+        vec![
             Span::raw(" "),
             key_span("o"),
             label(" open location  "),
@@ -565,12 +432,8 @@ pub(super) fn draw_gpu_detail_drawer(
             label(" runtimes  "),
             key_span("enter/esc"),
             label(" close"),
-        ];
-        frame.render_widget(
-            Paragraph::new(Line::from(hints)),
-            Rect::new(inner.x, footer_y, inner.width, 1),
-        );
-    }
+        ],
+    );
 
     Some(GpuDetailHit {
         close_btn,
@@ -595,15 +458,15 @@ mod tests {
             engines: Ok(vec![("3D".into(), 92.5), ("Copy".into(), 4.0)]),
         };
         let mut ui = GpuDetailUi::new(gp0.clone(), None, "game", Some(16 << 30));
-        assert_eq!(ui.gpu_hist.len(), 1);
-        assert_eq!(ui.gpu_hist[0], 92.5);
+        assert_eq!(ui.gpu_hist.samples().len(), 1);
+        assert_eq!(ui.gpu_hist.samples()[0], 92.5);
         let mut gp1 = gp0;
         gp1.engines = Ok(vec![("3D".into(), 60.0)]);
         gp1.local = 6 << 30;
         ui.update_from(&[gp1], None, Some("game"), Some(16 << 30));
         assert!(!ui.exited);
-        assert_eq!(ui.gpu_hist.len(), 2);
-        assert_eq!(ui.gpu_hist[1], 60.0);
+        assert_eq!(ui.gpu_hist.samples().len(), 2);
+        assert_eq!(ui.gpu_hist.samples()[1], 60.0);
         ui.update_from(&[], None, None, None);
         assert!(ui.exited);
     }

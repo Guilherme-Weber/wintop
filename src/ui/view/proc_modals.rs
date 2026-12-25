@@ -8,7 +8,7 @@ use ratatui::text::Span;
 use ratatui::widgets::{Clear, Paragraph};
 
 use super::state::{AffinityUi, ApplyScope, ModalHit, PriorityUi, default_grid_cols};
-use super::{boxed_subject, label, label_raw, line, wrap};
+use super::{boxed_subject, key_span, label, label_raw, line, wrap};
 use crate::collect::proc_ctl::Priority;
 use crate::i18n::tr;
 use crate::ui::theme::th;
@@ -16,13 +16,6 @@ use crate::win::printable;
 
 /// Largura fixa de cada célula no grid de threads: `" [x] 00 "` (8 colunas).
 const CELL_W: u16 = 8;
-
-fn key_span(k: &str) -> Span<'static> {
-    Span::styled(
-        tr(k).into_owned(),
-        Style::new().fg(th().title).add_modifier(Modifier::BOLD),
-    )
-}
 
 fn scope_style(active: bool) -> Style {
     if active {

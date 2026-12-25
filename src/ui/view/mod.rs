@@ -25,6 +25,7 @@ use crate::win::{printable, printable_cow, sanitize_string};
 mod controller;
 mod cpu;
 mod disks;
+mod drawer;
 pub(in crate::ui) mod events_tab;
 mod game;
 mod gpu;
@@ -43,6 +44,10 @@ pub(super) use controller::Effect;
 use cpu::draw_cpu;
 use disks::{disk_notes, disk_order, draw_disks};
 #[cfg(test)]
+pub use drawer::DetailPath;
+#[cfg(test)]
+pub use drawer::MiniHistory;
+#[cfg(test)]
 pub use events_tab::EventFilter;
 use game::draw_game;
 pub(super) use gpu::vram_legend;
@@ -56,7 +61,7 @@ use net::draw_net;
 #[cfg(test)]
 pub use options_modal::{OptionsFocus, OptionsSection, OptionsUi};
 #[cfg(test)]
-pub use proc_detail::{DetailCmd, DetailConns, DetailPath, ProcDetailUi};
+pub use proc_detail::{DetailCmd, DetailConns, ProcDetailUi};
 #[cfg(test)]
 pub use procs_tab::ProcCol;
 use state::MinMax;
@@ -831,6 +836,14 @@ pub(super) fn gpu_pane(frame: &mut Frame<'_>, area: Rect, st: &State) -> (Rect, 
     (rest, pane.is_some())
 }
 
+/// A key name in a line of shortcuts.
+fn key_span(k: &str) -> Span<'static> {
+    Span::styled(
+        tr(k).into_owned(),
+        Style::new().fg(th().title).add_modifier(Modifier::BOLD),
+    )
+}
+
 fn draw_overview(frame: &mut Frame<'_>, body: Rect, st: &mut State) {
     // Uma caixa ampliada ocupa a aba inteira.
     if let Some(z) = st.zoom()
@@ -965,13 +978,7 @@ fn draw_tabs(frame: &mut Frame<'_>, area: Rect, st: &mut State) {
         tab("5", &tr("Events"), Tab::Events),
     ];
     let mut x = area.x;
-    for (sp, t) in spans.iter().zip([
-        Tab::Overview,
-        Tab::Processes,
-        Tab::Gpu,
-        Tab::Sensors,
-        Tab::Events,
-    ]) {
+    for (sp, t) in spans.iter().zip(Tab::ALL) {
         let w = sp.width() as u16;
         st.hits.tabs.push((x, x + w, t));
         x += w;

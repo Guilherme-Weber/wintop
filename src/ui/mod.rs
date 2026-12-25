@@ -1883,6 +1883,72 @@ mod controller_tests {
         assert_eq!(st.proc_table.sort, view::ProcCol::Path);
     }
 
+    /// The global shortcuts do the same with a detail drawer docked and without one; the keys of
+    /// the tab behind the drawer do nothing.
+    #[test]
+    fn drawers_keep_the_global_shortcuts_and_block_the_tab_keys() {
+        let open = |tab: view::Tab, drawer: bool| {
+            let mut st = view::State::new(1000);
+            st.set_tab(tab);
+            let p = crate::model::Proc {
+                pid: 4242,
+                name: "app.exe".into(),
+                create: 77,
+                ..Default::default()
+            };
+            let g = crate::model::GpuProc {
+                pid: 4242,
+                name: "app.exe".into(),
+                local: 0,
+                non_local: 0,
+                committed: 0,
+                paged_override: None,
+                engines: Ok(Vec::new()),
+            };
+            st.procs = Some(Arc::new(Ok(vec![p])));
+            st.gpu_procs = Some(Arc::new(Ok(vec![g])));
+            if drawer {
+                let _ = st.on_key(key(KeyCode::Enter), &[], false);
+                assert!(st.proc_detail.is_some() || st.gpu_detail.is_some());
+            }
+            st
+        };
+        let seen = |st: &view::State| (st.tab, st.paused, st.prefs.clone(), st.modal.clone());
+        for tab in [view::Tab::Processes, view::Tab::Gpu] {
+            let keys = "12345?p +-=_qQP".chars().map(KeyCode::Char);
+            for code in keys.chain([KeyCode::Tab, KeyCode::BackTab, KeyCode::F(2)]) {
+                let (mut root, mut docked) = (open(tab, false), open(tab, true));
+                let untouched = seen(&docked);
+                let a = root.on_key(key(code), &[], false);
+                let b = docked.on_key(key(code), &[], false);
+                assert_eq!(format!("{a:?}"), format!("{b:?}"), "{tab:?} {code:?}");
+                assert!(seen(&root) == seen(&docked), "{tab:?} {code:?}");
+                assert!(
+                    a.1.contains(&Effect::Quit)
+                        || seen(&docked) != untouched
+                        || code == KeyCode::Char(if tab == view::Tab::Gpu { '3' } else { '2' })
+                );
+            }
+            for code in [
+                KeyCode::Char('/'),
+                KeyCode::Char('e'),
+                KeyCode::Char('g'),
+                KeyCode::Char('z'),
+                KeyCode::Char('f'),
+                KeyCode::Char('i'),
+                KeyCode::Delete,
+                KeyCode::Down,
+                KeyCode::Right,
+            ] {
+                let mut st = open(tab, true);
+                let untouched = seen(&st);
+                let (dirty, eff) = st.on_key(key(code), &[], false);
+                assert!(!dirty && eff.is_empty(), "{tab:?} {code:?}: {eff:?}");
+                assert!(seen(&st) == untouched, "{tab:?} {code:?}");
+            }
+        }
+    }
+
     #[test]
     fn gpu_detail_drawer_lifecycle_and_anticheat() {
         let mut st = view::State::new(1000);

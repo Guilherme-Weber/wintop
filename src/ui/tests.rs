@@ -1593,6 +1593,14 @@ fn aba_gpu_ordena_por_coluna_e_filtra() {
     assert_eq!(t.sort, GpuCol::default());
 }
 
+fn history(values: &[f64]) -> view::MiniHistory {
+    let mut h = view::MiniHistory::new(values[0]);
+    for &v in &values[1..] {
+        h.push(v);
+    }
+    h
+}
+
 #[test]
 fn ajuda_e_pausa_aparecem() {
     let mut st = filled();
@@ -3115,12 +3123,8 @@ fn sample_detail_state() -> State {
     ]));
     ui.started_at = Some("2026-12-12 09:14".into());
     ui.elapsed_secs = Some(3 * 3600 + 12 * 60);
-    ui.cpu_hist = std::collections::VecDeque::from([3.0, 6.0, 12.4, 9.0, 14.0]);
-    ui.mem_hist = std::collections::VecDeque::from([
-        (1300 * MB) as f64,
-        (1380 * MB) as f64,
-        (1450 * MB) as f64,
-    ]);
+    ui.cpu_hist = history(&[3.0, 6.0, 12.4, 9.0, 14.0]);
+    ui.mem_hist = history(&[(1300 * MB) as f64, (1380 * MB) as f64, (1450 * MB) as f64]);
     st.proc_detail = Some(Box::new(ui));
     st
 }
@@ -3178,12 +3182,8 @@ fn sample_gpu_detail_state() -> State {
     ui.path = view::DetailPath::Ready(Ok(
         r"D:\SteamLibrary\steamapps\common\Deadlock\game\bin\win64\deadlock.exe".into(),
     ));
-    ui.gpu_hist = std::collections::VecDeque::from([42.0, 68.0, 88.0, 94.2, 92.5]);
-    ui.vram_hist = std::collections::VecDeque::from([
-        (5800 * MB) as f64,
-        (6500 * MB) as f64,
-        (7168 * MB) as f64,
-    ]);
+    ui.gpu_hist = history(&[42.0, 68.0, 88.0, 94.2, 92.5]);
+    ui.vram_hist = history(&[(5800 * MB) as f64, (6500 * MB) as f64, (7168 * MB) as f64]);
     st.gpu_detail = Some(Box::new(ui));
     st
 }

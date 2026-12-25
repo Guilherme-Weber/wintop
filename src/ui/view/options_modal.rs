@@ -11,7 +11,7 @@ use ratatui::text::Span;
 use ratatui::widgets::{Clear, Paragraph};
 
 use super::state::{ModalHit, OptionItemHit, State};
-use super::{boxed, label, line, wrap};
+use super::{boxed, key_span, label, line, wrap};
 use crate::config::FoldPool;
 use crate::engine::{STEP_MS, clamp_interval};
 use crate::i18n::{Lang, tr};
@@ -537,13 +537,6 @@ fn control_value(st: &State, item: OptionItem) -> ControlValue {
             note: None,
         },
     }
-}
-
-fn key_span(k: &str) -> Span<'static> {
-    Span::styled(
-        tr(k).into_owned(),
-        Style::new().fg(th().title).add_modifier(Modifier::BOLD),
-    )
 }
 
 /// Draws the centered Options menu modal and returns clickable regions for mouse input.
