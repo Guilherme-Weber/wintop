@@ -302,21 +302,22 @@ pub(super) fn step_frametime_alert(current: f64, dir: i8) -> f64 {
 pub(super) fn apply_item(st: &mut State, item: OptionItem, dir: i8) -> bool {
     match item {
         OptionItem::Theme => {
-            st.theme_name = if dir < 0 {
-                theme::prev(&st.theme_name)
+            st.prefs.theme = if dir < 0 {
+                theme::prev(st.theme_name())
             } else {
-                theme::next(&st.theme_name)
+                theme::next(st.theme_name())
             }
             .to_string();
+            st.forced_mono = false;
         }
         OptionItem::Language => {
-            st.language = match st.language {
+            st.prefs.language = match st.prefs.language {
                 Lang::EnUs => Lang::PtBr,
                 Lang::PtBr => Lang::EnUs,
             };
         }
         OptionItem::GraphSymbols => {
-            st.graph_symbols = match (st.graph_symbols, dir < 0) {
+            st.prefs.graph_symbols = match (st.prefs.graph_symbols, dir < 0) {
                 (Symbols::Auto, false) | (Symbols::Braille, true) => Symbols::Sixel,
                 (Symbols::Sixel, false) | (Symbols::Block, true) => Symbols::Braille,
                 (Symbols::Braille, false) | (Symbols::Auto, true) => Symbols::Block,
@@ -324,83 +325,84 @@ pub(super) fn apply_item(st: &mut State, item: OptionItem, dir: i8) -> bool {
             };
         }
         OptionItem::UsagePctColor => {
-            st.color_usage_pct = !st.color_usage_pct;
+            st.prefs.color_usage_pct = !st.prefs.color_usage_pct;
         }
         OptionItem::NetworkUnit => {
-            st.net_bytes = !st.net_bytes;
+            st.prefs.net_bytes = !st.prefs.net_bytes;
         }
         OptionItem::Mouse => {
-            st.mouse = !st.mouse;
+            st.prefs.mouse = !st.prefs.mouse;
         }
         OptionItem::StartMaximized => {
-            st.start_maximized = !st.start_maximized;
+            st.prefs.start_maximized = !st.prefs.start_maximized;
         }
         OptionItem::RefreshInterval => {
             let next = if dir < 0 {
-                st.interval_ms.saturating_sub(STEP_MS)
+                st.prefs.interval_ms.saturating_sub(STEP_MS)
             } else {
-                st.interval_ms.saturating_add(STEP_MS)
+                st.prefs.interval_ms.saturating_add(STEP_MS)
             };
-            st.interval_ms = clamp_interval(next);
+            st.prefs.interval_ms = clamp_interval(next);
         }
         OptionItem::GraphWindow => {
-            st.graph_window = if dir < 0 {
-                st.graph_window.prev()
+            st.prefs.graph_window = if dir < 0 {
+                st.prefs.graph_window.prev()
             } else {
-                st.graph_window.next()
+                st.prefs.graph_window.next()
             };
         }
         OptionItem::GameBox => {
             st.toggle_game();
         }
         OptionItem::StorageSpace => {
-            let cur = FoldPool::from_option(st.fold_pool);
-            let next = match (cur, dir < 0) {
+            st.prefs.fold_pool = match (st.prefs.fold_pool, dir < 0) {
                 (FoldPool::Auto, false) | (FoldPool::Expand, true) => FoldPool::Fold,
                 (FoldPool::Fold, false) | (FoldPool::Auto, true) => FoldPool::Expand,
                 (FoldPool::Expand, false) | (FoldPool::Fold, true) => FoldPool::Auto,
             };
-            st.fold_pool = next.as_option();
         }
         OptionItem::ProcessTree => {
             st.proc_tree = !st.proc_tree;
         }
         OptionItem::UserColumn => {
-            st.proc_user_col = !st.proc_user_col;
+            st.prefs.proc_user_col = !st.prefs.proc_user_col;
         }
         OptionItem::DiskColumn => {
-            st.proc_disk_col = !st.proc_disk_col;
+            st.prefs.proc_disk_col = !st.prefs.proc_disk_col;
         }
         OptionItem::NetColumns => {
-            st.proc_net_cols = !st.proc_net_cols;
+            st.prefs.proc_net_cols = !st.prefs.proc_net_cols;
         }
         OptionItem::ConnsColumn => {
-            st.proc_conns_col = !st.proc_conns_col;
+            st.prefs.proc_conns_col = !st.prefs.proc_conns_col;
         }
         OptionItem::PathColumn => {
-            st.proc_path_col = !st.proc_path_col;
+            st.prefs.proc_path_col = !st.prefs.proc_path_col;
         }
         OptionItem::FrametimeAlert => {
             let step = if dir == 0 { 1 } else { dir };
-            st.frametime_alert_ms = step_frametime_alert(st.frametime_alert_ms, step);
+            st.prefs.frametime_alert_ms = step_frametime_alert(st.prefs.frametime_alert_ms, step);
         }
         OptionItem::CpuTempAlert => {
             let step = if dir == 0 { 1 } else { dir };
-            st.cpu_temp_alert_c = step_u32_preset(&CPU_TEMP_PRESETS, st.cpu_temp_alert_c, step);
+            st.prefs.cpu_temp_alert_c =
+                step_u32_preset(&CPU_TEMP_PRESETS, st.prefs.cpu_temp_alert_c, step);
         }
         OptionItem::GpuTempAlert => {
             let step = if dir == 0 { 1 } else { dir };
-            st.gpu_temp_alert_c = step_u32_preset(&GPU_TEMP_PRESETS, st.gpu_temp_alert_c, step);
+            st.prefs.gpu_temp_alert_c =
+                step_u32_preset(&GPU_TEMP_PRESETS, st.prefs.gpu_temp_alert_c, step);
         }
         OptionItem::FpsDropAlert => {
             let step = if dir == 0 { 1 } else { dir };
-            st.fps_drop_alert_pct = step_u32_preset(&FPS_DROP_PRESETS, st.fps_drop_alert_pct, step);
+            st.prefs.fps_drop_alert_pct =
+                step_u32_preset(&FPS_DROP_PRESETS, st.prefs.fps_drop_alert_pct, step);
         }
         OptionItem::CheckUpdates => {
-            st.check_updates = !st.check_updates;
+            st.prefs.check_updates = !st.prefs.check_updates;
         }
         OptionItem::DebugLog => {
-            st.debug = !st.debug;
+            st.prefs.debug = !st.prefs.debug;
         }
         OptionItem::OpenConfigFolder => {
             return dir == 0;
@@ -418,123 +420,116 @@ enum ControlValue {
 fn control_value(st: &State, item: OptionItem) -> ControlValue {
     match item {
         OptionItem::Theme => ControlValue::Cycle {
-            val: st.theme_name.clone(),
-            note: (st.theme_name == theme::AUTO).then(|| format!("({})", theme::th().name)),
+            val: st.theme_name().to_string(),
+            note: (st.theme_name() == theme::AUTO).then(|| format!("({})", theme::th().name)),
         },
         OptionItem::Language => ControlValue::Cycle {
-            val: match st.language {
+            val: match st.prefs.language {
                 Lang::EnUs => "English (US)".into(),
                 Lang::PtBr => "Português (BR)".into(),
             },
             note: None,
         },
         OptionItem::GraphSymbols => ControlValue::Cycle {
-            val: tr(st.graph_symbols.name()).into_owned(),
-            note: (st.graph_symbols == Symbols::Auto).then(|| "(sixel)".into()),
+            val: tr(st.prefs.graph_symbols.name()).into_owned(),
+            note: (st.prefs.graph_symbols == Symbols::Auto).then(|| "(sixel)".into()),
         },
         OptionItem::UsagePctColor => ControlValue::Toggle {
-            on: st.color_usage_pct,
+            on: st.prefs.color_usage_pct,
             note: Some(format!("({})", tr("graph gradient"))),
         },
         OptionItem::NetworkUnit => ControlValue::Cycle {
-            val: tr(if st.net_bytes { "bytes" } else { "bits" }).into_owned(),
+            val: tr(if st.prefs.net_bytes { "bytes" } else { "bits" }).into_owned(),
             note: None,
         },
         OptionItem::Mouse => ControlValue::Toggle {
-            on: st.mouse,
+            on: st.prefs.mouse,
             note: None,
         },
         OptionItem::StartMaximized => ControlValue::Toggle {
-            on: st.start_maximized,
+            on: st.prefs.start_maximized,
             note: Some(format!("({})", tr("wintop window"))),
         },
         OptionItem::RefreshInterval => ControlValue::Cycle {
-            val: format!("{} ms", st.interval_ms),
+            val: format!("{} ms", st.prefs.interval_ms),
             note: Some(format!("({})", tr("+ / - keys"))),
         },
         OptionItem::GraphWindow => ControlValue::Cycle {
-            val: tr(st.graph_window.label()).into_owned(),
+            val: tr(st.prefs.graph_window.label()).into_owned(),
             note: Some(format!("({})", tr("w on Overview"))),
         },
         OptionItem::GameBox => ControlValue::Toggle {
             on: !st.hide_game(),
             note: Some(format!("({})", tr("f on Overview"))),
         },
-        OptionItem::StorageSpace => {
-            let key = match FoldPool::from_option(st.fold_pool) {
-                FoldPool::Auto => "auto",
-                FoldPool::Fold => "fold",
-                FoldPool::Expand => "expand",
-            };
-            ControlValue::Cycle {
-                val: tr(key).into_owned(),
-                note: None,
-            }
-        }
+        OptionItem::StorageSpace => ControlValue::Cycle {
+            val: tr(st.prefs.fold_pool.name()).into_owned(),
+            note: None,
+        },
         OptionItem::ProcessTree => ControlValue::Toggle {
             on: st.proc_tree,
             note: Some(format!("({})", tr("e on Processes"))),
         },
         OptionItem::UserColumn => ControlValue::Toggle {
-            on: st.proc_user_col,
+            on: st.prefs.proc_user_col,
             note: None,
         },
         OptionItem::DiskColumn => ControlValue::Toggle {
-            on: st.proc_disk_col,
+            on: st.prefs.proc_disk_col,
             note: Some(format!("({})", tr("real disk, not cache"))),
         },
         OptionItem::NetColumns => ControlValue::Toggle {
-            on: st.proc_net_cols,
+            on: st.prefs.proc_net_cols,
             note: Some(format!("({})", tr("received and sent"))),
         },
         OptionItem::ConnsColumn => ControlValue::Toggle {
-            on: st.proc_conns_col,
+            on: st.prefs.proc_conns_col,
             note: Some(format!("({})", tr("TCP/UDP sockets"))),
         },
         OptionItem::PathColumn => ControlValue::Toggle {
-            on: st.proc_path_col,
+            on: st.prefs.proc_path_col,
             note: Some(format!("({})", tr("executable location"))),
         },
         OptionItem::FrametimeAlert => {
-            let fps = (1000.0 / st.frametime_alert_ms.max(1.0)).round() as u32;
+            let fps = (1000.0 / st.prefs.frametime_alert_ms.max(1.0)).round() as u32;
             ControlValue::Cycle {
                 val: format!(
                     "{} ms",
-                    crate::i18n::decimal(format!("{:.1}", st.frametime_alert_ms))
+                    crate::i18n::decimal(format!("{:.1}", st.prefs.frametime_alert_ms))
                 ),
                 note: Some(format!("(~{fps} FPS)")),
             }
         }
         OptionItem::CpuTempAlert => ControlValue::Cycle {
-            val: if st.cpu_temp_alert_c == 0 {
+            val: if st.prefs.cpu_temp_alert_c == 0 {
                 tr("off").into_owned()
             } else {
-                format!("{} °C", st.cpu_temp_alert_c)
+                format!("{} °C", st.prefs.cpu_temp_alert_c)
             },
             note: Some(format!("({})", tr("Events tab"))),
         },
         OptionItem::GpuTempAlert => ControlValue::Cycle {
-            val: if st.gpu_temp_alert_c == 0 {
+            val: if st.prefs.gpu_temp_alert_c == 0 {
                 tr("off").into_owned()
             } else {
-                format!("{} °C", st.gpu_temp_alert_c)
+                format!("{} °C", st.prefs.gpu_temp_alert_c)
             },
             note: Some(format!("({})", tr("Events tab"))),
         },
         OptionItem::FpsDropAlert => ControlValue::Cycle {
-            val: if st.fps_drop_alert_pct == 0 {
+            val: if st.prefs.fps_drop_alert_pct == 0 {
                 tr("off").into_owned()
             } else {
-                format!("{}%", st.fps_drop_alert_pct)
+                format!("{}%", st.prefs.fps_drop_alert_pct)
             },
             note: Some(format!("({})", tr("below average"))),
         },
         OptionItem::CheckUpdates => ControlValue::Toggle {
-            on: st.check_updates,
+            on: st.prefs.check_updates,
             note: Some(format!("({})", tr("on startup"))),
         },
         OptionItem::DebugLog => ControlValue::Toggle {
-            on: st.debug,
+            on: st.prefs.debug,
             note: Some("(wintop-debug.log)".into()),
         },
         OptionItem::OpenConfigFolder => ControlValue::Action {

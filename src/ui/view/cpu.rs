@@ -274,10 +274,10 @@ pub(super) fn draw_cpu(frame: &mut Frame<'_>, area: Rect, st: &State) -> Option<
     let slots = usize::from(g.width) * 2;
     let cpu_pts = st
         .cpu
-        .window_samples(st.graph_window, st.interval_ms, slots);
+        .window_samples(st.prefs.graph_window, st.prefs.interval_ms, slots);
     let kern_pts = st
         .cpu_kernel
-        .window_samples(st.graph_window, st.interval_ms, slots);
+        .window_samples(st.prefs.graph_window, st.prefs.interval_ms, slots);
     frame.render_widget(
         Graph::new(&cpu_pts, GraphColor::Height)
             .with_under(&kern_pts)
@@ -293,7 +293,7 @@ pub(super) fn draw_cpu(frame: &mut Frame<'_>, area: Rect, st: &State) -> Option<
             &st.cores_kernel,
             per,
             c.freq_per_logical.as_deref().ok(),
-            (st.graph_window, st.interval_ms),
+            (st.prefs.graph_window, st.prefs.interval_ms),
         ),
         Err(e) => {
             put(

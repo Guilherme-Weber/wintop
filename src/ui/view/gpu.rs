@@ -438,7 +438,7 @@ pub(super) fn draw_gpu(
     let gpu_pts = st
         .gpu
         .get(sel)
-        .map(|s| s.window_samples(st.graph_window, st.interval_ms, slots));
+        .map(|s| s.window_samples(st.prefs.graph_window, st.prefs.interval_ms, slots));
     frame.render_widget(
         Graph::new(
             gpu_pts
@@ -465,7 +465,7 @@ pub(super) fn draw_gpu(
         panel_draw,
         &cells,
         st.gpu_video.get(sel),
-        (st.graph_window, st.interval_ms),
+        (st.prefs.graph_window, st.prefs.interval_ms),
     );
 
     // Leituras da placa (clocks, temp, potência, ventoinhas, PCIe/driver) acima do divisor.

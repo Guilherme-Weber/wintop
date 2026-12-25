@@ -240,9 +240,9 @@ pub fn run(json: bool) -> i32 {
         r.line("", "config.toml", &Ok(()), |()| {
             format!(
                 "{path} (theme {}, interval {} ms, debug {})",
-                cfg.config.theme,
-                cfg.config.interval_ms,
-                if cfg.config.debug { "on" } else { "off" }
+                cfg.config.prefs.theme,
+                cfg.config.prefs.interval_ms,
+                if cfg.config.prefs.debug { "on" } else { "off" }
             )
         });
     } else {

@@ -74,7 +74,7 @@ fn members_with_space<'a>(st: &State, list: &'a [Disk]) -> Vec<(&'a Disk, Option
 
 /// Recolhe os membros do pool por escolha (`d`) ou, no automático, se não couberem.
 pub(super) fn pool_folded(st: &State, total: usize) -> bool {
-    st.fold_pool.unwrap_or(total > 12)
+    st.prefs.fold_pool.as_option().unwrap_or(total > 12)
 }
 
 /// Marca de uma coluna estreita sem valor: "!" para falha, "?" para estado neutro.
@@ -469,8 +469,11 @@ pub(super) fn draw_disks(
             && let Some(s) = st.disks.get(&d.number)
         {
             let rect = Rect::new(inner.x + name_w + left_w, y, spark_w, 1).intersection(inner);
-            let pts =
-                s.window_samples(st.graph_window, st.interval_ms, usize::from(rect.width) * 2);
+            let pts = s.window_samples(
+                st.prefs.graph_window,
+                st.prefs.interval_ms,
+                usize::from(rect.width) * 2,
+            );
             frame.render_widget(
                 Graph::new(&pts, GraphColor::Value).with_baseline(th().dim),
                 rect,

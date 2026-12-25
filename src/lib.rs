@@ -285,19 +285,19 @@ fn run_ui(mode: &install::Mode) -> ui::Outcome {
     // Configuração do usuário: intervalo, tema, pool e ignorados do RTSS (erro = padrões e aviso
     // na tela; nunca impede de abrir).
     let cfg = config::Store::load_home(true);
-    debug::set_enabled(cfg.config().debug);
+    debug::set_enabled(cfg.config().prefs.debug);
     for w in cfg.warnings() {
         debug::log("config", w);
     }
     ui::theme::set(ui::theme::build_with_no_color(
-        &cfg.config().theme,
+        &cfg.config().prefs.theme,
         &cfg.config().colors,
         ui::theme::no_color(),
     ));
-    let interval = cfg.config().interval_ms;
+    let interval = cfg.config().prefs.interval_ms;
     let ignored = cfg.config().rtss_ignored.clone();
     // Versão nova: consultada numa thread (a TUI pergunta quando a resposta chegar).
-    let updates = cfg.config().check_updates.then(|| ui::UpdateCtx {
+    let updates = cfg.config().prefs.check_updates.then(|| ui::UpdateCtx {
         rx: update::spawn_check(),
         mode: mode.clone(),
     });

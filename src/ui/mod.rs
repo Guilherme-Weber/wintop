@@ -130,8 +130,8 @@ pub fn run(
     if stop.load(Ordering::Relaxed) {
         return Ok(Outcome::Quit);
     }
-    let (symbols, why) = glyphs::prepare(cfg.config().graph_symbols);
-    let auto_glyphs = if cfg.config().graph_symbols == glyphs::Symbols::Auto {
+    let (symbols, why) = glyphs::prepare(cfg.config().prefs.graph_symbols);
+    let auto_glyphs = if cfg.config().prefs.graph_symbols == glyphs::Symbols::Auto {
         symbols
     } else {
         glyphs::Glyphs::Braille
@@ -170,7 +170,7 @@ pub fn run(
     {
         host.place(rect);
     }
-    if cfg.config().start_maximized {
+    if cfg.config().prefs.start_maximized {
         if let Some(host) = wt_host {
             host.maximize();
         } else {
@@ -186,7 +186,7 @@ pub fn run(
         crate::terminal::caps::TerminalCaps::default()
     };
     theme::set_terminal_bg_light(caps.bg_is_light());
-    if cfg.config().theme == theme::AUTO {
+    if cfg.config().prefs.theme == theme::AUTO {
         theme::set(theme::build_with_no_color(
             theme::AUTO,
             &cfg.config().colors,
@@ -231,7 +231,7 @@ pub fn run(
         }
     }));
     set_paste(true);
-    set_mouse(cfg.config().mouse);
+    set_mouse(cfg.config().prefs.mouse);
     // Declared after the session: on the way out the threads stop (handles closed, PawnIO and NVML
     // released) before the terminal is restored.
     let engine = start().map_err(std::io::Error::other)?;
@@ -364,7 +364,7 @@ impl LoopRuntime<'_> {
         match effect {
             Effect::Quit => return Some(Outcome::Quit),
             Effect::SetInterval(ms) => {
-                st.interval_ms = self.engine.set_interval_ms(ms);
+                st.prefs.interval_ms = self.engine.set_interval_ms(ms);
             }
             Effect::SetView(v) => self.engine.set_view(v),
             Effect::SetTheme {
@@ -380,13 +380,6 @@ impl LoopRuntime<'_> {
                 let t = theme::build_with_no_color(&name, &colors, forced_mono);
                 theme::set(t);
                 crate::terminal::vt::set_terminal_bg(t.bg_rgb());
-                st.theme_name = if forced_mono {
-                    "mono".to_string()
-                } else if name == theme::AUTO {
-                    theme::AUTO.to_string()
-                } else {
-                    t.name.to_string()
-                };
             }
             Effect::SetMouse(on) => set_mouse(on),
             Effect::SetDebug(on) => crate::debug::set_enabled(on),
@@ -401,30 +394,8 @@ impl LoopRuntime<'_> {
                 }
             }
             Effect::SaveConfig => {
-                let p = st.prefs();
                 let mut c = self.cfg.config().clone();
-                c.interval_ms = p.interval_ms;
-                c.theme = p.theme;
-                c.fold_pool = crate::config::FoldPool::from_option(p.fold_pool);
-                c.show_game = p.show_game;
-                c.frametime_alert_ms = p.frametime_alert_ms;
-                c.net_bytes = p.net_bytes;
-                c.mouse = p.mouse;
-                c.start_maximized = p.start_maximized;
-                c.graph_symbols = p.graph_symbols;
-                c.color_usage_pct = p.color_usage_pct;
-                c.language = p.language;
-                c.check_updates = p.check_updates;
-                c.debug = p.debug;
-                c.proc_user_col = p.proc_user_col;
-                c.proc_disk_col = p.proc_disk_col;
-                c.proc_conns_col = p.proc_conns_col;
-                c.proc_net_cols = p.proc_net_cols;
-                c.proc_path_col = p.proc_path_col;
-                c.graph_window = p.graph_window;
-                c.cpu_temp_alert_c = p.cpu_temp_alert_c;
-                c.gpu_temp_alert_c = p.gpu_temp_alert_c;
-                c.fps_drop_alert_pct = p.fps_drop_alert_pct;
+                c.prefs.clone_from(&st.prefs);
                 if let Some(ev) = self.cfg.save(&c) {
                     handle_store_event(ev, self.cfg, st);
                 }
@@ -650,16 +621,9 @@ fn event_loop(
     let no_color = theme::no_color();
     let mut st = view::State::new(engine.interval_ms());
     st.sync_config(cfg.config(), cfg.warnings(), no_color);
-    st.interval_ms = engine.interval_ms();
-    st.theme_name = if no_color {
-        "mono".to_string()
-    } else if cfg.config().theme == theme::AUTO {
-        theme::AUTO.to_string()
-    } else {
-        theme::th().name.to_string()
-    };
+    st.prefs.interval_ms = engine.interval_ms();
     st.refresh_hz = crate::win::primary_refresh_hz();
-    crate::i18n::set(cfg.config().language);
+    crate::i18n::set(cfg.config().prefs.language);
     // Config editado com o wintop aberto: a data do arquivo é conferida a cada 2 s.
     let mut cfg_checked = Instant::now();
     // Window placement read every 2 s (one cheap user32 call) and saved when it moves, so closing
@@ -806,7 +770,7 @@ fn event_loop(
             rt.engine.set_view(st.view());
         }
         if dirty && !minimized {
-            let sixel_cell = if st.graph_symbols.wants_sixel()
+            let sixel_cell = if st.prefs.graph_symbols.wants_sixel()
                 && caps.sixel
                 && matches!(st.modal, view::Modal::None)
             {
@@ -953,7 +917,7 @@ fn event_loop(
                 graphs_dirty = false;
             }
         }
-        let deadline = Instant::now() + poll_timeout(st.interval_ms);
+        let deadline = Instant::now() + poll_timeout(st.prefs.interval_ms);
         while !stop.load(Ordering::Relaxed) {
             let rem = deadline.saturating_duration_since(Instant::now());
             if !wait_input(console_in.as_ref(), rem)? {
@@ -1135,7 +1099,7 @@ fn tick_clock(st: &mut view::State, last_second: &mut (u16, u16, u16)) -> bool {
         st.refresh_hz = crate::win::primary_refresh_hz();
     }
     // Paused, the screen stays as it is.
-    !st.paused && st.interval_ms > 1000
+    !st.paused && st.prefs.interval_ms > 1000
 }
 
 /// Result of a short background job spawned by the UI loop (on-demand runtimes, file location,
@@ -1190,7 +1154,7 @@ mod controller_tests {
     #[test]
     fn efeitos_derivados_das_preferencias() {
         let mut st = view::State::new(1000);
-        st.theme_name = "default".into();
+        st.prefs.theme = "default".into();
         let colors = vec![("border".to_string(), "#010203".to_string())];
         // Changing theme inside the Options menu emits SetTheme + SaveConfig.
         let _ = st.on_key(key(KeyCode::F(2)), &colors, false);
@@ -1199,7 +1163,7 @@ mod controller_tests {
             eff,
             vec![
                 Effect::SetTheme {
-                    name: st.theme_name.clone(),
+                    name: st.prefs.theme.clone(),
                     colors: colors.clone(),
                     honor_no_color: false,
                 },
@@ -1217,15 +1181,18 @@ mod controller_tests {
         assert!(!dirty_d && eff_d.is_empty());
 
         let c = crate::config::Config {
-            interval_ms: 2500,
-            show_game: false,
+            prefs: crate::config::Prefs {
+                interval_ms: 2500,
+                show_game: false,
+                ..Default::default()
+            },
             ..Default::default()
         };
         st.set_zoom(Some(view::Zoom::Game));
         let eff = st.apply_config(&c, &[], false);
         assert!(!eff.contains(&Effect::SaveConfig), "{eff:?}");
         assert!(eff.contains(&Effect::SetInterval(2500)), "{eff:?}");
-        assert_eq!(st.prefs().interval_ms, 2500);
+        assert_eq!(st.prefs.interval_ms, 2500);
         assert!(st.hide_game() && st.zoom().is_none());
     }
 
@@ -1251,7 +1218,7 @@ mod controller_tests {
     #[test]
     fn modal_exclusivo_esc_em_camadas_e_caps_lock() {
         let mut st = view::State::new(1000);
-        st.theme_name = "default".into();
+        st.prefs.theme = "default".into();
 
         // Zoom na aba Geral: Esc desfaz o zoom antes de sair.
         let (dirty, eff) = st.on_key(key(KeyCode::Char('Z')), &[], false);
@@ -1315,7 +1282,7 @@ mod controller_tests {
 
         // Caps Lock em atalhos: `+`, `-`, `T`, `P`, `Q`.
         let (_, eff) = st.on_key(key(KeyCode::Char('+')), &[], false);
-        assert_eq!(st.interval_ms, 1100);
+        assert_eq!(st.prefs.interval_ms, 1100);
         assert_eq!(eff, vec![Effect::SetInterval(1100), Effect::SaveConfig]);
         let (_, eff) = st.on_key(key(KeyCode::Char('P')), &[], false);
         // Paused, the lists stop being collected.
@@ -1543,14 +1510,19 @@ mod controller_tests {
         theme::set(init);
         assert!(theme::th().is_mono());
         st.sync_config(&crate::config::Config::default(), &[], true);
-        assert_eq!(st.theme_name, "mono");
+        assert_eq!(st.theme_name(), "mono");
+        // Another option saved meanwhile keeps the theme the user configured.
+        let (_, eff) = st.on_key(key(KeyCode::Char('+')), &[], false);
+        assert!(eff.contains(&Effect::SaveConfig));
+        assert_eq!(st.prefs.theme, "default");
+        assert_eq!(st.theme_name(), "mono");
 
         // F2 opens Options on Interface -> Theme; Right changes theme and disables honor_no_color.
         let (dirty, eff) = st.on_key(key(KeyCode::F(2)), &[], false);
         assert!(dirty && eff.is_empty() && matches!(st.modal, view::Modal::Options(_)));
         let (dirty, eff) = st.on_key(key(KeyCode::Right), &[], false);
         assert!(dirty);
-        let next = theme::build_with_no_color(&st.theme_name, &[], false);
+        let next = theme::build_with_no_color(st.theme_name(), &[], false);
         theme::set(next);
         assert!(!theme::th().is_mono());
         assert!(eff.iter().any(|e| matches!(
@@ -1698,7 +1670,7 @@ mod controller_tests {
     #[test]
     fn options_menu_keyboard_mouse_and_effects() {
         let mut st = view::State::new(1000);
-        st.theme_name = "default".into();
+        st.prefs.theme = "default".into();
         st.hits.options_btn = Some((100, 112));
 
         // Clicking [F2 Options] on row 0 opens the modal; clicking again closes it.
@@ -1717,50 +1689,50 @@ mod controller_tests {
         let _ = st.on_key(key(KeyCode::F(2)), &[], false);
         let _ = st.on_key(key(KeyCode::Down), &[], false);
         let (_, eff) = st.on_key(key(KeyCode::Right), &[], false);
-        assert_eq!(st.language, crate::i18n::Lang::PtBr);
+        assert_eq!(st.prefs.language, crate::i18n::Lang::PtBr);
         assert!(eff.contains(&Effect::SetLanguage(crate::i18n::Lang::PtBr)));
         assert!(eff.contains(&Effect::SaveConfig));
 
         let _ = st.on_key(key(KeyCode::Down), &[], false);
         let (_, eff) = st.on_key(key(KeyCode::Right), &[], false);
-        assert_eq!(st.graph_symbols, glyphs::Symbols::Sixel);
+        assert_eq!(st.prefs.graph_symbols, glyphs::Symbols::Sixel);
         assert!(eff.contains(&Effect::SetGraphSymbols(glyphs::Symbols::Sixel)));
 
         let _ = st.on_key(key(KeyCode::Down), &[], false);
         let (_, eff) = st.on_key(key(KeyCode::Enter), &[], false);
-        assert!(!st.color_usage_pct && eff.contains(&Effect::SaveConfig));
+        assert!(!st.prefs.color_usage_pct && eff.contains(&Effect::SaveConfig));
 
         let _ = st.on_key(key(KeyCode::Down), &[], false);
         let (_, eff) = st.on_key(key(KeyCode::Right), &[], false);
-        assert!(st.net_bytes && eff.contains(&Effect::SaveConfig));
+        assert!(st.prefs.net_bytes && eff.contains(&Effect::SaveConfig));
 
         let _ = st.on_key(key(KeyCode::Down), &[], false);
         let (_, eff) = st.on_key(key(KeyCode::Enter), &[], false);
-        assert!(!st.mouse && eff.contains(&Effect::SetMouse(false)));
+        assert!(!st.prefs.mouse && eff.contains(&Effect::SetMouse(false)));
 
         // Jump to section 2 (Overview) and cycle Graph window (row 1) + Storage Space (row 3).
         let _ = st.on_key(key(KeyCode::Char('2')), &[], false);
         let _ = st.on_key(key(KeyCode::Down), &[], false);
         let (_, eff) = st.on_key(key(KeyCode::Right), &[], false);
-        assert_eq!(st.graph_window, crate::config::GraphWindow::Min1);
+        assert_eq!(st.prefs.graph_window, crate::config::GraphWindow::Min1);
         assert!(eff.contains(&Effect::SaveConfig));
         let _ = st.on_key(key(KeyCode::Down), &[], false);
         let _ = st.on_key(key(KeyCode::Down), &[], false);
         let (_, eff) = st.on_key(key(KeyCode::Right), &[], false);
-        assert_eq!(st.fold_pool, Some(true));
+        assert_eq!(st.prefs.fold_pool, crate::config::FoldPool::Fold);
         assert!(eff.contains(&Effect::SaveConfig));
 
         // Jump to section 4 (Alerts) and step frametime alert.
         let _ = st.on_key(key(KeyCode::Char('4')), &[], false);
         let (_, eff) = st.on_key(key(KeyCode::Left), &[], false);
-        assert!((st.frametime_alert_ms - 25.0).abs() < 1e-9);
+        assert!((st.prefs.frametime_alert_ms - 25.0).abs() < 1e-9);
         assert!(eff.contains(&Effect::SaveConfig));
 
         // Jump to section 5 (Updates and debug): toggle debug (row 1), activate Open config folder (row 2).
         let _ = st.on_key(key(KeyCode::Char('5')), &[], false);
         let _ = st.on_key(key(KeyCode::Down), &[], false);
         let (_, eff) = st.on_key(key(KeyCode::Enter), &[], false);
-        assert!(st.debug && eff.contains(&Effect::SetDebug(true)));
+        assert!(st.prefs.debug && eff.contains(&Effect::SetDebug(true)));
 
         let _ = st.on_key(key(KeyCode::Down), &[], false);
         let (_, eff) = st.on_key(key(KeyCode::Enter), &[], false);
@@ -1877,11 +1849,11 @@ mod controller_tests {
 
         // Hiding User, Disk, Conns, and Path columns skips them when cycling sort with
         // Left/Right.
-        st.proc_user_col = false;
-        st.proc_disk_col = false;
-        st.proc_conns_col = false;
-        st.proc_net_cols = false;
-        st.proc_path_col = false;
+        st.prefs.proc_user_col = false;
+        st.prefs.proc_disk_col = false;
+        st.prefs.proc_conns_col = false;
+        st.prefs.proc_net_cols = false;
+        st.prefs.proc_path_col = false;
         st.proc_table.sort = view::ProcSort::Name;
         let _ = st.on_key(key(KeyCode::Right), &[], false);
         assert_eq!(st.proc_table.sort, view::ProcSort::Cpu);
@@ -1891,7 +1863,7 @@ mod controller_tests {
         st.proc_table.sort = view::ProcSort::Write;
         let _ = st.on_key(key(KeyCode::Right), &[], false);
         assert_eq!(st.proc_table.sort, view::ProcSort::Pid);
-        st.proc_net_cols = true;
+        st.prefs.proc_net_cols = true;
         st.proc_table.sort = view::ProcSort::Write;
         for want in [
             view::ProcSort::NetIn,
@@ -1901,12 +1873,12 @@ mod controller_tests {
             let _ = st.on_key(key(KeyCode::Right), &[], false);
             assert_eq!(st.proc_table.sort, want);
         }
-        st.proc_net_cols = false;
-        st.proc_conns_col = true;
+        st.prefs.proc_net_cols = false;
+        st.prefs.proc_conns_col = true;
         st.proc_table.sort = view::ProcSort::Write;
         let _ = st.on_key(key(KeyCode::Right), &[], false);
         assert_eq!(st.proc_table.sort, view::ProcSort::Conns);
-        st.proc_path_col = true;
+        st.prefs.proc_path_col = true;
         let _ = st.on_key(key(KeyCode::Right), &[], false);
         assert_eq!(st.proc_table.sort, view::ProcSort::Path);
     }

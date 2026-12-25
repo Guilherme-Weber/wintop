@@ -59,10 +59,12 @@ pub(super) fn draw_game(frame: &mut Frame<'_>, area: Rect, st: &State) {
     let vis_samples = usize::from(area.width.saturating_sub(2) / 2) * 2;
     let has_history =
         st.game_fps
-            .has_finite_in_window(st.graph_window, st.interval_ms, vis_samples)
-            || st
-                .game_ft
-                .has_finite_in_window(st.graph_window, st.interval_ms, vis_samples);
+            .has_finite_in_window(st.prefs.graph_window, st.prefs.interval_ms, vis_samples)
+            || st.game_ft.has_finite_in_window(
+                st.prefs.graph_window,
+                st.prefs.interval_ms,
+                vis_samples,
+            );
     let block = match g {
         Some(g) => {
             // Sem resolução: a causa vai para as linhas de baixo, com a cor do estado.
@@ -92,7 +94,7 @@ pub(super) fn draw_game(frame: &mut Frame<'_>, area: Rect, st: &State) {
     let inner = block.inner(area);
     frame.render_widget(block, area);
     let mut lines = match (g, &fps.game) {
-        (Some(g), _) => game_lines(g, st.interval_ms),
+        (Some(g), _) => game_lines(g, st.prefs.interval_ms),
         (None, Err(_)) if rtss_failed => {
             let mut v = vec![Line::from(vec![
                 label("RTSS "),
@@ -164,7 +166,12 @@ pub(super) fn draw_game(frame: &mut Frame<'_>, area: Rect, st: &State) {
     let n = usize::from(fps_area.width) * 2;
     // Teto = taxa do monitor principal (acima dela, cor própria); sem ela, degraus pelo máximo.
     let ceil = st.refresh_hz.map_or_else(
-        || fps_ceiling(st.game_fps.window_max(st.graph_window, st.interval_ms, n)),
+        || {
+            fps_ceiling(
+                st.game_fps
+                    .window_max(st.prefs.graph_window, st.prefs.interval_ms, n),
+            )
+        },
         f64::from,
     );
     let ceil_label = if st.refresh_hz.is_some() {
@@ -229,12 +236,12 @@ pub(super) fn draw_game(frame: &mut Frame<'_>, area: Rect, st: &State) {
     )
     .intersection(fps_area);
     let fps_slots = usize::from(gr.width) * 2;
-    let fps_pts = st
-        .game_fps
-        .window_samples(st.graph_window, st.interval_ms, fps_slots);
-    let real_pts = st
-        .game_real
-        .window_samples(st.graph_window, st.interval_ms, fps_slots);
+    let fps_pts =
+        st.game_fps
+            .window_samples(st.prefs.graph_window, st.prefs.interval_ms, fps_slots);
+    let real_pts =
+        st.game_real
+            .window_samples(st.prefs.graph_window, st.prefs.interval_ms, fps_slots);
     let mut fps_graph = Graph::new(
         &fps_pts,
         GraphColor::Bands {
@@ -258,7 +265,7 @@ pub(super) fn draw_game(frame: &mut Frame<'_>, area: Rect, st: &State) {
             // Como no FPS: marca curta sem valor (a causa inteira está nas linhas de baixo).
             g.map_or_else(idle, |g| match &g.frametime {
                 Ok((a, _, _)) => {
-                    let c = if *a >= st.frametime_alert_ms {
+                    let c = if *a >= st.prefs.frametime_alert_ms {
                         th().frametime_spike
                     } else {
                         th().frametime
@@ -296,15 +303,17 @@ pub(super) fn draw_game(frame: &mut Frame<'_>, area: Rect, st: &State) {
         ft_area.height.saturating_sub(1),
     )
     .intersection(ft_area);
-    let ft_pts =
-        st.game_ft
-            .window_samples(st.graph_window, st.interval_ms, usize::from(gr.width) * 2);
+    let ft_pts = st.game_ft.window_samples(
+        st.prefs.graph_window,
+        st.prefs.interval_ms,
+        usize::from(gr.width) * 2,
+    );
     let mut ft_graph = Graph::new(
         &ft_pts,
         GraphColor::Threshold {
             base: th().frametime,
             alert: th().frametime_spike,
-            at: st.frametime_alert_ms / FT_CEIL_MS,
+            at: st.prefs.frametime_alert_ms / FT_CEIL_MS,
         },
     )
     .with_scale(FT_CEIL_MS);
