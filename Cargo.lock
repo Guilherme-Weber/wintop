@@ -2285,7 +2285,7 @@ dependencies = [
 
 [[package]]
 name = "wintop"
-version = "1.12.2"
+version = "1.12.3"
 dependencies = [
  "ed25519-dalek",
  "insta",

@@ -8,6 +8,8 @@ All notable changes to this project. The format is based on
 
 ## [Unreleased]
 
+## [1.12.3] - 2026-12-25
+
 ### Fixed
 
 - **Processes sorted by a hidden column:** hiding the column the table was sorted by left the list
