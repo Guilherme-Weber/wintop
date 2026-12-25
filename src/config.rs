@@ -1206,6 +1206,8 @@ mod tests {
     #[test]
     fn fuzz_arquivo_de_configuracao() {
         let full = "interval_ms = 500\ntheme = \"nord\"\nfold_pool = \"fold\"\n\
+                    color_usage_pct = false\nremember_window = false\n\
+                    window_rect = [0, 0, 800, 600]\n\
                     [rtss]\nignored = [\"a.exe\", \"B.EXE \"]\n[colors]\nborder = \"#112233\"\n";
         let odd =
             "rtss = 3\ncolors = { text = \"#zzzzzz\", nope = \"#000000\" }\ninterval_ms = -1\n";
