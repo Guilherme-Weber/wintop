@@ -1769,10 +1769,11 @@ impl State {
         // Disk readings change only with the slow collection: a fast tick walks them only to
         // seed a new temperature bucket.
         let include_disks = advance_ms == 0 || new_bucket;
-        super::sensors_tab::walk_numeric(self, include_disks, &mut |id, now, is_temp| {
-            if let Some(v) = now {
+        super::sensors_tab::walk_numeric(self, include_disks, &mut |n| {
+            let id = n.id;
+            if let Some(v) = n.now {
                 map.entry(id).or_default().update(v);
-                if is_temp {
+                if n.is_temp {
                     saw_temp = true;
                     temps.entry(id).or_default().update_current(v);
                 }

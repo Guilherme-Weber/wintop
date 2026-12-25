@@ -75,10 +75,29 @@ pub(in crate::ui) struct SensorRow {
     pub id: Option<SensorId>,
 }
 
-/// Uma leitura no percurso dos sensores: a linha da aba, montada só quando pedida (the session
-/// min/max uses `walk_numeric`).
+/// One step of the sensor walk. The tab builds the row; the session (min/max and temperature
+/// history), on every collection, reads only the number: nothing is cloned or allocated until
+/// `row` is called.
 pub(in crate::ui) struct Reading<'a> {
     pub row: &'a dyn Fn() -> SensorRow,
+    /// The numeric sensor of the row (`None` in text rows).
+    pub number: Option<Number>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(in crate::ui) struct Number {
+    pub id: SensorId,
+    pub now: Option<f64>,
+    /// Has a thermal limit: kept in the temperature history.
+    pub is_temp: bool,
+}
+
+/// A numeric reading by reference (`Metric<f64>` without cloning the cause of a missing one).
+type Num<'a> = Result<f64, &'a Missing>;
+
+/// The number of a metric, without cloning it.
+fn num_of<T: Copy>(m: &Metric<T>, f: impl Fn(T) -> f64) -> Num<'_> {
+    m.as_ref().map(|&v| f(v))
 }
 
 type Out<'o> = &'o mut dyn FnMut(Reading<'_>);
@@ -86,16 +105,16 @@ type Out<'o> = &'o mut dyn FnMut(Reading<'_>);
 /// Unidade, casas decimais e limite térmico (cor semântica da temperatura).
 type Fmt = (&'static str, usize, Option<f64>);
 
-/// Sensor numérico: `id` e o valor atual vão para a sessão; a linha, para a aba.
+/// Numeric sensor: identity and current value go to the session; the row, to the tab.
 fn sensor(
     out: Out<'_>,
     id: SensorId,
     group: &dyn Fn() -> String,
     name: &dyn Fn() -> String,
-    m: Metric<f64>,
+    m: Num<'_>,
     fmt: Fmt,
 ) {
-    sensor_with_tail(out, id, group, name, None, m, fmt);
+    sensor_with_tail(out, id, group, name, &|| None, m, fmt);
 }
 
 fn sensor_with_tail(
@@ -103,19 +122,23 @@ fn sensor_with_tail(
     id: SensorId,
     group: &dyn Fn() -> String,
     name: &dyn Fn() -> String,
-    raw_tail: Option<&str>,
-    m: Metric<f64>,
+    raw_tail: &dyn Fn() -> Option<String>,
+    m: Num<'_>,
     (unit, dec, limit): Fmt,
 ) {
-    let tail = raw_tail.map(str::to_string);
     out(Reading {
-        row: &move || SensorRow {
+        row: &|| SensorRow {
             group: group(),
             name: name(),
-            raw_tail: tail.clone(),
-            value: SensorValue::Num(m.clone(), unit, dec, limit),
+            raw_tail: raw_tail(),
+            value: SensorValue::Num(m.map_err(Missing::clone), unit, dec, limit),
             id: Some(id),
         },
+        number: Some(Number {
+            id,
+            now: m.ok(),
+            is_temp: limit.is_some(),
+        }),
     });
 }
 
@@ -129,6 +152,7 @@ fn text(out: Out<'_>, group: &dyn Fn() -> String, name: &str, m: &dyn Fn() -> Me
             value: SensorValue::Text(m()),
             id: None,
         },
+        number: None,
     });
 }
 
@@ -148,6 +172,7 @@ fn failed_num(
             value: SensorValue::Num(Err(e.clone()), "°C", 1, limit),
             id: None,
         },
+        number: None,
     });
 }
 
@@ -158,9 +183,23 @@ fn model_hash(model: Option<&str>) -> u64 {
     h.finish()
 }
 
-/// O único percurso dos sensores físicos (CPU, GPU n, discos): a aba monta as linhas a partir
-/// dele e a sessão acompanha mínimo e máximo pelos mesmos `SensorId`.
+/// The only walk of the physical sensors (CPU, GPU n, battery, disks): the tab builds its rows
+/// from it and the session follows min/max with the same `SensorId`s (`walk_numeric`).
 pub(in crate::ui) fn walk(st: &State, out: Out<'_>) {
+    walk_parts(st, true, out);
+}
+
+/// The numeric sensors of `walk`. Disks only with `include_disks` (their reading changes only
+/// with the slow collection).
+pub(in crate::ui) fn walk_numeric(st: &State, include_disks: bool, out: &mut dyn FnMut(Number)) {
+    walk_parts(st, include_disks, &mut |r| {
+        if let Some(n) = r.number {
+            out(n);
+        }
+    });
+}
+
+fn walk_parts(st: &State, include_disks: bool, out: Out<'_>) {
     let Some(f) = &st.fast else {
         return;
     };
@@ -173,7 +212,7 @@ pub(in crate::ui) fn walk(st: &State, out: Out<'_>) {
                 SensorId::CpuMain,
                 &cpu,
                 &main,
-                s.tctl.clone(),
+                num_of(&s.tctl, |v| v),
                 ("°C", 1, Some(s.limit)),
             );
             match &s.ccds {
@@ -198,7 +237,7 @@ pub(in crate::ui) fn walk(st: &State, out: Out<'_>) {
                 SensorId::CpuPower,
                 &cpu,
                 &power,
-                s.package_power.clone(),
+                num_of(&s.package_power, |v| v),
                 ("W", 1, None),
             );
         }
@@ -211,7 +250,7 @@ pub(in crate::ui) fn walk(st: &State, out: Out<'_>) {
             SensorId::CpuClock,
             &cpu,
             &clock,
-            c.freq_mhz.clone(),
+            num_of(&c.freq_mhz, |v| v),
             ("MHz", 0, None),
         );
     }
@@ -224,14 +263,16 @@ pub(in crate::ui) fn walk(st: &State, out: Out<'_>) {
         Err(e) => text(out, &|| "GPU".to_string(), "Sensors", &|| Err(e.clone())),
     }
     battery(f, out);
-    disks(st, out);
+    if include_disks {
+        disks(st, out);
+    }
 }
 
 fn battery(f: &crate::model::Fast, out: Out<'_>) {
     let grp = || "Battery".to_string();
     match &f.battery {
         Ok(Some(b)) => {
-            let status = {
+            let status = || {
                 let base = if b.charging {
                     "AC (charging)"
                 } else if b.ac_online {
@@ -252,7 +293,7 @@ fn battery(f: &crate::model::Fast, out: Out<'_>) {
                     tr(base).into_owned()
                 }
             };
-            text(out, &grp, "Status", &|| Ok(status.clone()));
+            text(out, &grp, "Status", &|| Ok(status()));
             if let Some(pct) = b.percent {
                 sensor(
                     out,
@@ -289,8 +330,7 @@ fn gpu(st: &State, g: &crate::model::Gpu, out: Out<'_>) {
         return;
     }
     let id = |s: GpuSensor| SensorId::Gpu(g.index, s);
-    let u = |m: &Metric<u32>| m.clone().map(f64::from);
-    let first = |m: &Metric<(u32, u32)>| m.clone().map(|(a, _)| f64::from(a));
+    let first = |(a, _): (u32, u32)| f64::from(a);
     let slowdown = f64::from(g.temp_slowdown.as_ref().copied().unwrap_or(95));
     let n = |s: &'static str| move || s.to_string();
     sensor(
@@ -298,7 +338,7 @@ fn gpu(st: &State, g: &crate::model::Gpu, out: Out<'_>) {
         id(GpuSensor::Temperature),
         &grp,
         &n("Temperature"),
-        u(&g.temp),
+        num_of(&g.temp, f64::from),
         ("°C", 0, Some(slowdown)),
     );
     sensor(
@@ -306,7 +346,7 @@ fn gpu(st: &State, g: &crate::model::Gpu, out: Out<'_>) {
         id(GpuSensor::Slowdown),
         &grp,
         &n("Slowdown limit"),
-        u(&g.temp_slowdown),
+        num_of(&g.temp_slowdown, f64::from),
         ("°C", 0, None),
     );
     if !matches!(g.temp_margin, Err(Missing::Neutral(_))) {
@@ -315,7 +355,7 @@ fn gpu(st: &State, g: &crate::model::Gpu, out: Out<'_>) {
             id(GpuSensor::ThermalMargin),
             &grp,
             &n("Thermal margin"),
-            g.temp_margin.clone().map(f64::from),
+            num_of(&g.temp_margin, f64::from),
             ("°C", 0, None),
         );
     }
@@ -329,16 +369,12 @@ fn gpu(st: &State, g: &crate::model::Gpu, out: Out<'_>) {
         id(GpuSensor::Power),
         &grp,
         &n(power_name),
-        g.power.clone().map(|(p, _)| p),
+        num_of(&g.power, |(p, _)| p),
         ("W", 1, None),
     );
-    let limit = g.power.clone().and_then(|(_, l)| {
-        if l > 0.0 {
-            Ok(l)
-        } else {
-            crate::model::neutral("not reported by the driver")
-        }
-    });
+    let no_limit = Missing::Neutral("not reported by the driver".into());
+    let limit =
+        num_of(&g.power, |(_, l)| l).and_then(|l| if l > 0.0 { Ok(l) } else { Err(&no_limit) });
     sensor(
         out,
         id(GpuSensor::PowerLimit),
@@ -352,7 +388,7 @@ fn gpu(st: &State, g: &crate::model::Gpu, out: Out<'_>) {
         id(GpuSensor::ClockGraphics),
         &grp,
         &n("Graphics clock"),
-        first(&g.clock_graphics),
+        num_of(&g.clock_graphics, first),
         ("MHz", 0, None),
     );
     sensor(
@@ -360,7 +396,7 @@ fn gpu(st: &State, g: &crate::model::Gpu, out: Out<'_>) {
         id(GpuSensor::ClockSm),
         &grp,
         &n("SM clock"),
-        first(&g.clock_sm),
+        num_of(&g.clock_sm, first),
         ("MHz", 0, None),
     );
     sensor(
@@ -368,7 +404,7 @@ fn gpu(st: &State, g: &crate::model::Gpu, out: Out<'_>) {
         id(GpuSensor::ClockMem),
         &grp,
         &n("Memory clock"),
-        first(&g.clock_mem),
+        num_of(&g.clock_mem, first),
         ("MHz", 0, None),
     );
     sensor(
@@ -376,7 +412,7 @@ fn gpu(st: &State, g: &crate::model::Gpu, out: Out<'_>) {
         id(GpuSensor::ClockVideo),
         &grp,
         &n("Video clock"),
-        first(&g.clock_video),
+        num_of(&g.clock_video, first),
         ("MHz", 0, None),
     );
     match &g.fans {
@@ -388,7 +424,7 @@ fn gpu(st: &State, g: &crate::model::Gpu, out: Out<'_>) {
                     id(GpuSensor::FanPercent(i)),
                     &grp,
                     &speed,
-                    fan.percent.clone().map(f64::from),
+                    num_of(&fan.percent, f64::from),
                     ("%", 0, None),
                 );
                 let rpm = || format!("Fan {} RPM", i + 1);
@@ -397,7 +433,7 @@ fn gpu(st: &State, g: &crate::model::Gpu, out: Out<'_>) {
                     id(GpuSensor::FanRpm(i)),
                     &grp,
                     &rpm,
-                    fan.rpm.clone().map(f64::from),
+                    num_of(&fan.rpm, f64::from),
                     ("RPM", 0, None),
                 );
             }
@@ -415,6 +451,7 @@ fn gpu(st: &State, g: &crate::model::Gpu, out: Out<'_>) {
             value: SensorValue::Throttle(g.throttle.clone(), g.power_is_apu),
             id: None,
         },
+        number: None,
     });
     text(out, &grp, "PCIe link", &|| {
         g.pcie_link
@@ -424,13 +461,13 @@ fn gpu(st: &State, g: &crate::model::Gpu, out: Out<'_>) {
     // Tráfego PCIe (coleta lenta), pela mesma junção de toda a interface (`slow_of`).
     match (st.slow_of(g), st.slow.as_ref().map(|s| &s.gpus)) {
         (Some(s), _) => {
-            let mb = |m: &Metric<u64>| m.clone().map(|v| v as f64 / 1e6);
+            let mb = |v: u64| v as f64 / 1e6;
             sensor(
                 out,
                 id(GpuSensor::PcieTx),
                 &grp,
                 &n("PCIe TX"),
-                mb(&s.pcie_tx),
+                num_of(&s.pcie_tx, mb),
                 ("MB/s", 1, None),
             );
             sensor(
@@ -438,7 +475,7 @@ fn gpu(st: &State, g: &crate::model::Gpu, out: Out<'_>) {
                 id(GpuSensor::PcieRx),
                 &grp,
                 &n("PCIe RX"),
-                mb(&s.pcie_rx),
+                num_of(&s.pcie_rx, mb),
                 ("MB/s", 1, None),
             );
         }
@@ -460,14 +497,12 @@ fn disks(st: &State, out: Out<'_>) {
                 let t = r.temp;
                 let model = r.disk.and_then(|d| d.model.as_ref().ok());
                 let name = || format!("Disk {}", t.number);
-                let tail = model.map(|m| format!(" {}", printable(m)));
-                fn changed<T>() -> Metric<T> {
-                    crate::model::neutral("disk changed: waiting for a new reading")
-                }
+                let tail = || model.map(|m| format!(" {}", printable(m)));
+                let changed = Missing::Neutral("disk changed: waiting for a new reading".into());
                 let value = if r.current {
-                    t.celsius.clone().map(f64::from)
+                    num_of(&t.celsius, f64::from)
                 } else {
-                    changed()
+                    Err(&changed)
                 };
                 let health = || {
                     if r.current {
@@ -475,22 +510,14 @@ fn disks(st: &State, out: Out<'_>) {
                             .clone()
                             .map(|p| if p { "FAILURE PREDICTED" } else { "OK" }.to_string())
                     } else {
-                        changed()
+                        Err(changed.clone())
                     }
                 };
                 let id = SensorId::Disk {
                     number: t.number,
                     model: model_hash(model.map(String::as_str)),
                 };
-                sensor_with_tail(
-                    out,
-                    id,
-                    &grp,
-                    &name,
-                    tail.as_deref(),
-                    value,
-                    ("°C", 0, Some(70.0)),
-                );
+                sensor_with_tail(out, id, &grp, &name, &tail, value, ("°C", 0, Some(70.0)));
                 // Recuada sob o disco da linha de cima (sem repetir o nome inteiro).
                 text(out, &grp, "  SMART", &health);
             }
@@ -499,108 +526,6 @@ fn disks(st: &State, out: Out<'_>) {
         None => text(out, &grp, "Temperature", &|| {
             Err(Missing::Neutral("waiting for the first reading".into()))
         }),
-    }
-}
-
-/// `walk`'s numeric sensors (identity, current value, is a temperature) in the same order and
-/// with the same `SensorId`s, without building rows or cloning metrics: what the session min/max
-/// and temperature history need on every collection. Disks only with `include_disks` (their
-/// reading changes only with the slow collection). Parity with `walk` is checked in `ui::tests`.
-pub(in crate::ui) fn walk_numeric(
-    st: &State,
-    include_disks: bool,
-    out: &mut dyn FnMut(SensorId, Option<f64>, bool),
-) {
-    let Some(f) = &st.fast else {
-        return;
-    };
-    if let Ok(s) = &f.cpu_sensors {
-        out(SensorId::CpuMain, s.tctl.as_ref().ok().copied(), true);
-        if let Ok(list) = &s.ccds {
-            for (i, (_, t)) in list.iter().enumerate() {
-                out(SensorId::CpuZone(i), Some(*t), true);
-            }
-        }
-        out(
-            SensorId::CpuPower,
-            s.package_power.as_ref().ok().copied(),
-            false,
-        );
-    }
-    if let Ok(c) = &f.cpu {
-        out(SensorId::CpuClock, c.freq_mhz.as_ref().ok().copied(), false);
-    }
-    if let Ok(list) = &f.gpus {
-        for g in list {
-            gpu_numeric(st, g, out);
-        }
-    }
-    if let Ok(Some(b)) = &f.battery {
-        if let Some(pct) = b.percent {
-            out(SensorId::BatteryCharge, Some(f64::from(pct)), false);
-        }
-        if let Some(w) = b.rate_w {
-            out(SensorId::BatteryPower, Some(w), false);
-        }
-    }
-    if include_disks && matches!(st.slow.as_ref().map(|s| &s.disk_temps), Some(Ok(_))) {
-        for r in st.disk_readings() {
-            let model = r.disk.and_then(|d| d.model.as_ref().ok());
-            let now = if r.current {
-                r.temp.celsius.as_ref().ok().map(|&c| f64::from(c))
-            } else {
-                None
-            };
-            let id = SensorId::Disk {
-                number: r.temp.number,
-                model: model_hash(model.map(String::as_str)),
-            };
-            out(id, now, true);
-        }
-    }
-}
-
-fn gpu_numeric(
-    st: &State,
-    g: &crate::model::Gpu,
-    out: &mut dyn FnMut(SensorId, Option<f64>, bool),
-) {
-    if g.no_nvml.is_some() {
-        return;
-    }
-    let id = |s: GpuSensor| SensorId::Gpu(g.index, s);
-    let u = |m: &Metric<u32>| m.as_ref().ok().map(|&v| f64::from(v));
-    let first = |m: &Metric<(u32, u32)>| m.as_ref().ok().map(|&(a, _)| f64::from(a));
-    out(id(GpuSensor::Temperature), u(&g.temp), true);
-    out(id(GpuSensor::Slowdown), u(&g.temp_slowdown), false);
-    if !matches!(g.temp_margin, Err(Missing::Neutral(_))) {
-        let v = g.temp_margin.as_ref().ok().map(|&v| f64::from(v));
-        out(id(GpuSensor::ThermalMargin), v, false);
-    }
-    let power = g.power.as_ref().ok();
-    out(id(GpuSensor::Power), power.map(|&(p, _)| p), false);
-    let limit = power.and_then(|&(_, l)| (l > 0.0).then_some(l));
-    out(id(GpuSensor::PowerLimit), limit, false);
-    out(
-        id(GpuSensor::ClockGraphics),
-        first(&g.clock_graphics),
-        false,
-    );
-    out(id(GpuSensor::ClockSm), first(&g.clock_sm), false);
-    out(id(GpuSensor::ClockMem), first(&g.clock_mem), false);
-    out(id(GpuSensor::ClockVideo), first(&g.clock_video), false);
-    if let Ok(fans) = &g.fans {
-        for (i, fan) in fans.iter().enumerate() {
-            let pct = fan.percent.as_ref().ok().map(|&v| f64::from(v));
-            out(id(GpuSensor::FanPercent(i)), pct, false);
-            let rpm = fan.rpm.as_ref().ok().map(|&v| f64::from(v));
-            out(id(GpuSensor::FanRpm(i)), rpm, false);
-        }
-    }
-    if let Some(s) = st.slow_of(g) {
-        let mb = |m: &Metric<u64>| m.as_ref().ok().map(|&v| v as f64 / 1e6);
-        out(id(GpuSensor::PcieTx), mb(&s.pcie_tx), false);
-        out(id(GpuSensor::PcieRx), mb(&s.pcie_rx), false);
     }
 }
 

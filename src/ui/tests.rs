@@ -2725,7 +2725,7 @@ fn walk_numeric_matches_the_sensor_rows_without_allocating() {
         })
         .collect();
     let mut got = Vec::new();
-    walk_numeric(&st, true, &mut |id, now, temp| got.push((id, now, temp)));
+    walk_numeric(&st, true, &mut |n| got.push((n.id, n.now, n.is_temp)));
     assert!(
         got.iter()
             .any(|(id, ..)| matches!(id, view::sensors_tab::SensorId::Disk { .. }))
@@ -2733,9 +2733,29 @@ fn walk_numeric_matches_the_sensor_rows_without_allocating() {
     assert_eq!(got, want);
 
     let mut count = 0;
-    let ((), n) =
-        crate::alloc_count::allocations(|| walk_numeric(&st, true, &mut |_, _, _| count += 1));
+    let ((), n) = crate::alloc_count::allocations(|| walk_numeric(&st, true, &mut |_| count += 1));
     assert_eq!((n, count), (0, want.len()));
+
+    // Missing readings (the cause has text) and a disk changed since its reading cost nothing
+    // either.
+    let mut st = tab_state(view::Tab::Sensors);
+    let mut f = fast(1);
+    if let Ok(g) = &mut f.gpus {
+        g[0].temp = crate::model::fail(String::from("NVML: a cause with its own text"));
+        g[0].power = Ok((40.0, 0.0));
+    }
+    if let Ok(d) = &mut f.disks {
+        for d in d.iter_mut() {
+            d.model = Ok("another disk".into());
+        }
+    }
+    st.push_fast(f);
+    let mut missing = 0;
+    let ((), n) = crate::alloc_count::allocations(|| {
+        walk_numeric(&st, true, &mut |n| missing += usize::from(n.now.is_none()));
+    });
+    assert_eq!(n, 0);
+    assert!(missing > 2, "{missing}");
 }
 
 #[test]
