@@ -5,6 +5,7 @@
 //! the terminal; each frame goes to the console in a single write (`FrameWriter`).
 
 pub mod glyphs;
+mod present;
 pub mod sixel;
 pub mod theme;
 mod view;
@@ -634,25 +635,7 @@ fn event_loop(
     let mut dirty = true;
     let mut last_second = (u16::MAX, 0, 0);
     let mut applying: Option<crate::update::ApplyHandle> = None;
-    // Built on the first Sixel frame and dropped when Sixel is off (modal, other symbols).
-    let mut sixel_enc: Option<sixel::Encoder> = None;
-    let mut prev_sixel_items: Vec<sixel::SixelItem> = Vec::new();
-    // Index of the shown item each current item matched (`usize::MAX` = changed).
-    let mut shown_idx: Vec<usize> = Vec::new();
-    // The Sixel images must be rebuilt: anything but a text-only redraw (FPS number, clock).
-    let mut graphs_dirty = true;
-    let mut prev_sixel_palette: Option<[(u8, u8, u8); 5]> = None;
-    let mut prev_layout_key: Option<(
-        view::Tab,
-        Option<view::Zoom>,
-        bool,
-        bool,
-        bool,
-        view::SensorsView,
-    )> = None;
-    let mut changed_items: Vec<bool> = Vec::new();
-    let mut erase_runs: Vec<(u16, u16, u16)> = Vec::new();
-    let mut resized = false;
+    let mut presenter = present::Presenter::default();
     let mut rt = LoopRuntime {
         engine,
         cfg,
@@ -674,7 +657,7 @@ fn event_loop(
         {
             let shown = st.on_update_offer(v);
             dirty |= shown;
-            graphs_dirty |= shown;
+            presenter.graphs_changed(shown);
         }
         match poll_apply(rt.applying, &mut st) {
             Some(Ok(pending)) => {
@@ -686,7 +669,7 @@ fn event_loop(
                     crate::terminal::vt::TaskbarProgress::Error(100),
                 );
                 dirty = true;
-                graphs_dirty = true;
+                presenter.graphs_changed(true);
             }
             None => {
                 if let Some(handle) = rt.applying.as_ref() {
@@ -706,7 +689,7 @@ fn event_loop(
         for ev in rt.cfg.poll() {
             handle_store_event(ev, rt.cfg, &mut st);
             dirty = true;
-            graphs_dirty = true;
+            presenter.graphs_changed(true);
         }
         // Cada redesenho também acorda o terminal (que conta no orçamento de CPU): as fontes
         // fora de fase esperam o próximo tick da coleta rápida quando a tela não depende delas.
@@ -724,7 +707,7 @@ fn event_loop(
                 BgJob::ProcConns { target, conns } => st.finish_proc_conns(&target, conns),
             }
             dirty = true;
-            graphs_dirty = true;
+            presenter.graphs_changed(true);
         }
         if cfg_checked.elapsed() >= CONFIG_CHECK {
             cfg_checked = Instant::now();
@@ -736,12 +719,12 @@ fn event_loop(
                     }
                 }
                 dirty = true;
-                graphs_dirty = true;
+                presenter.graphs_changed(true);
             }
         }
         let (ing_dirty, ing_graphs) = st.ingest(rt.engine, &mut seen);
         dirty |= ing_dirty;
-        graphs_dirty |= ing_graphs;
+        presenter.graphs_changed(ing_graphs);
         // A clock-only redraw leaves the graphs as they are.
         dirty |= tick_clock(&mut st, &mut last_second);
         if placement_checked.elapsed() >= PLACEMENT_CHECK {
@@ -751,7 +734,7 @@ fn event_loop(
         // Expira a mensagem curta mesmo com a tela pausada (mantém `view::draw` puro).
         if st.expire_toast(Instant::now()) {
             dirty = true;
-            graphs_dirty = true;
+            presenter.graphs_changed(true);
             if rt.applying.is_none() {
                 crate::terminal::vt::clear_taskbar_progress();
             }
@@ -762,8 +745,7 @@ fn event_loop(
         if minimized != st.minimized {
             if !minimized {
                 dirty = true;
-                resized = true;
-                graphs_dirty = true;
+                presenter.repaint();
             }
             st.minimized = minimized;
             // The lists nobody sees stop being collected; restored, they are read at once.
@@ -778,8 +760,8 @@ fn event_loop(
             } else {
                 None
             };
-            let use_sixel = sixel_cell.is_some();
-            let layout_key = (
+            // Another of these replaces the whole screen; anything else moves within it.
+            let layout = (
                 st.tab,
                 st.zoom(),
                 st.hide_game(),
@@ -787,135 +769,23 @@ fn event_loop(
                 st.gpu_detail.is_some(),
                 st.sensors_view,
             );
-            // Only do a full synchronized clear on major view transitions (leaving Sixel mode,
-            // terminal resize, tab/zoom/drawer/sensors-view switch). In-tab minor shifts never
-            // clear the whole screen — only vacated blank cells are space-erased.
-            let view_switched = prev_layout_key.is_some_and(|k| k != layout_key);
-            let need_clear_before =
-                !prev_sixel_items.is_empty() && (!use_sixel || resized || view_switched);
-            resized = false;
-            if !use_sixel {
-                sixel_enc = None;
-            }
-            // Text-only redraw over unchanged graphs: the images on screen stay, and no Sixel
-            // item is built, compared or encoded.
-            let mut keep_images = use_sixel
-                && !graphs_dirty
-                && !need_clear_before
-                && !view_switched
-                && !prev_sixel_items.is_empty()
-                && prev_sixel_palette == Some(sixel::palette_signature());
-
             if caps.sync_update {
                 use ratatui::crossterm::terminal::BeginSynchronizedUpdate;
                 let _ =
                     ratatui::crossterm::queue!(&mut *frame.borrow_mut(), BeginSynchronizedUpdate);
             }
-            if need_clear_before {
-                let _ = terminal.clear();
-                prev_sixel_items.clear();
-                prev_sixel_palette = None;
-            }
-            let mut items = Vec::new();
-            erase_runs.clear();
-            let draw_res = loop {
-                if keep_images {
-                    sixel::begin_frame_keep_existing();
-                } else {
-                    sixel::begin_frame(use_sixel);
-                }
-                let res = terminal
-                    .draw(|f| {
-                        view::draw(f, &mut st);
-                        if use_sixel && !keep_images {
-                            items = sixel::take_items();
-                            if !prev_sixel_items.is_empty() {
-                                collect_vacated_sixel_runs(
-                                    &prev_sixel_items,
-                                    &items,
-                                    f.buffer_mut(),
-                                    &mut erase_runs,
-                                );
-                            }
-                        }
-                    })
-                    .map(|f| f.area.height);
-                // A text line that came or went moved a graph: draw again, with the images, in
-                // the same frame (the second pass only adds what the first one left out).
-                if keep_images && !sixel::kept_layout_matches(&prev_sixel_items) && res.is_ok() {
-                    keep_images = false;
-                    continue;
-                }
-                break res;
-            };
-            if !use_sixel {
-                let _ = sixel::take_items();
-            }
-            if keep_images {
-                prev_layout_key = Some(layout_key);
-            } else if let Ok(term_h) = draw_res
-                && let Some(cell) = sixel_cell
-            {
-                let cur_palette = sixel::palette_signature();
-                let force_all =
-                    prev_sixel_items.is_empty() || prev_sixel_palette != Some(cur_palette);
-                let enc = sixel_enc.get_or_insert_with(sixel::Encoder::default);
-                if force_all {
-                    enc.reset_cache();
-                }
-                changed_items.clear();
-                changed_items.reserve(items.len());
-                shown_idx.clear();
-                // A widget that went away is forgotten, so it is drawn whole when it returns.
-                let mut any_changed =
-                    !erase_runs.is_empty() || items.len() != prev_sixel_items.len();
-                for (idx, item) in items.iter().enumerate() {
-                    let same = |p: &sixel::SixelItem| sixel::visually_equal(p, item, cell);
-                    let shown = if force_all {
-                        None
-                    } else if prev_sixel_items.get(idx).is_some_and(same) {
-                        Some(idx)
-                    } else {
-                        prev_sixel_items.iter().position(same)
-                    };
-                    any_changed |= shown.is_none();
-                    changed_items.push(shown.is_none());
-                    shown_idx.push(shown.unwrap_or(usize::MAX));
-                }
-                if any_changed {
-                    enc.encode_frame_into(
-                        &mut frame.borrow_mut(),
-                        &items,
-                        &changed_items,
-                        &erase_runs,
-                        cell,
-                        term_h,
-                    );
-                    // Items not resent keep the values that are on screen.
-                    for (item, &i) in items.iter_mut().zip(&shown_idx) {
-                        if let Some(shown) = prev_sixel_items.get(i) {
-                            sixel::keep_shown(item, shown);
-                        }
-                    }
-                    prev_sixel_items = items;
-                    prev_sixel_palette = Some(cur_palette);
-                }
-                prev_layout_key = Some(layout_key);
-            } else if !use_sixel {
-                prev_layout_key = Some(layout_key);
-            }
+            let drawn = presenter.frame(terminal, frame, layout, sixel_cell, |f| {
+                view::draw(f, &mut st)
+            });
             if caps.sync_update {
                 use ratatui::crossterm::terminal::EndSynchronizedUpdate;
                 let _ = ratatui::crossterm::queue!(&mut *frame.borrow_mut(), EndSynchronizedUpdate);
             }
             // The whole frame in one write.
             let written = emit_frame(frame);
-            draw_res?;
+            drawn?;
             written?;
             dirty = false;
-            if !keep_images {
-                graphs_dirty = false;
-            }
         }
         let deadline = Instant::now() + poll_timeout(st.prefs.interval_ms);
         while !stop.load(Ordering::Relaxed) {
@@ -949,7 +819,7 @@ fn event_loop(
                     }
                     Event::Resize(..) => {
                         only_moved = false;
-                        resized = true;
+                        presenter.repaint();
                         (true, Vec::new())
                     }
                     Event::Mouse(m) => {
@@ -959,7 +829,7 @@ fn event_loop(
                     _ => (false, Vec::new()),
                 };
                 dirty |= ev_dirty;
-                graphs_dirty |= ev_dirty || !effects.is_empty();
+                presenter.graphs_changed(ev_dirty || !effects.is_empty());
                 for eff in effects {
                     if let Some(outcome) = rt.execute(eff, &mut st) {
                         return Ok(outcome);
@@ -978,64 +848,6 @@ fn event_loop(
 }
 
 const CONFIG_CHECK: Duration = Duration::from_secs(2);
-
-/// Collects contiguous horizontal `(x, y, width)` runs of cells that previously held Sixel
-/// graphics (`prev_items`), are no longer covered by any current Sixel rect (`cur_items`), AND
-/// were left as unstyled spaces in `buf` (so `ratatui`'s diff skipped writing them).
-///
-/// The bottom text row of a rect that was not on screen before counts as uncovered: an image is
-/// floored to whole 6-pixel bands, so it leaves the last pixels of that row as they were.
-fn collect_vacated_sixel_runs(
-    prev_items: &[sixel::SixelItem],
-    cur_items: &[sixel::SixelItem],
-    buf: &ratatui::buffer::Buffer,
-    out: &mut Vec<(u16, u16, u16)>,
-) {
-    out.clear();
-    let covered = |x: u16, y: u16| {
-        cur_items.iter().any(|it| {
-            let r = it.rect();
-            r.contains((x, y).into())
-                && (y + 1 < r.bottom() || prev_items.iter().any(|p| p.rect() == r))
-        })
-    };
-    let area = buf.area;
-    let is_default_blank = |c: &ratatui::buffer::Cell| {
-        c.symbol() == " "
-            && c.fg == ratatui::style::Color::Reset
-            && c.bg == ratatui::style::Color::Reset
-            && c.modifier.is_empty()
-    };
-    for prev in prev_items {
-        // Fast path: skip rects that still exist unchanged in `cur_items`.
-        if cur_items.iter().any(|it| it.rect() == prev.rect()) {
-            continue;
-        }
-        let r = prev.rect().intersection(area);
-        for y in r.top()..r.bottom() {
-            let mut x = r.left();
-            while x < r.right() {
-                if !covered(x, y)
-                    && let Some(cell) = buf.cell((x, y))
-                    && is_default_blank(cell)
-                {
-                    let start = x;
-                    x += 1;
-                    while x < r.right()
-                        && !covered(x, y)
-                        && let Some(c) = buf.cell((x, y))
-                        && is_default_blank(c)
-                    {
-                        x += 1;
-                    }
-                    out.push((start, y, x - start));
-                } else {
-                    x += 1;
-                }
-            }
-        }
-    }
-}
 
 /// Atualização em aplicação: `Some(Ok)` = pronta para reiniciar; `Some(Err)` = falhou (aviso já
 /// na tela); `None` = nada novo.
