@@ -1184,14 +1184,17 @@ mod tests {
         assert_eq!(none.game_ram, None);
 
         // Tab opened: one wait of the whole window, then a list with rates.
-        let spin = std::thread::spawn(|| {
-            let t = Instant::now();
-            while t.elapsed() < WARMUP * 2 {
-                std::hint::spin_loop();
-            }
+        let done = std::sync::atomic::AtomicBool::new(false);
+        let open = std::thread::scope(|s| {
+            s.spawn(|| {
+                while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                    std::hint::spin_loop();
+                }
+            });
+            let open = c.collect(CLASS_5, me, false, sleep);
+            done.store(true, std::sync::atomic::Ordering::Relaxed);
+            open.expect("cycle")
         });
-        let open = c.collect(CLASS_5, me, false, sleep).expect("cycle");
-        spin.join().expect("spin");
         let list = open.list.expect("on screen").expect("read");
         let own = list.iter().find(|p| p.pid == me).expect("own process");
         assert!(own.cpu > 0.0, "{own:?}");
@@ -1204,6 +1207,8 @@ mod tests {
             conns: true,
             ..CLASS_5
         };
+        // As if read just now, however slow the machine is.
+        c.prev_sys = c.prev_sys.map(|(sys, _)| (sys, Instant::now()));
         let next = c.collect(view, 0, false, sleep).expect("cycle");
         assert_eq!((next.conns, next.net), (Some(Ok(())), None));
         assert!(next.game_ram.is_none());
