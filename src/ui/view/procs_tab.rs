@@ -67,6 +67,20 @@ impl SortCol for ProcSort {
     }
 }
 
+impl ProcSort {
+    /// Whether the column is on screen (the optional ones follow the preferences).
+    pub(super) fn shown(self, st: &State) -> bool {
+        match self {
+            Self::User => st.proc_user_col,
+            Self::Disk => st.proc_disk_col,
+            Self::NetIn | Self::NetOut => st.proc_net_cols,
+            Self::Conns => st.proc_conns_col,
+            Self::Path => st.proc_path_col,
+            _ => true,
+        }
+    }
+}
+
 /// The table columns, in `ProcSort` order. A hidden one has width 0.
 fn proc_cols(st: &State) -> [Col; 15] {
     let hidden = || col("", 0, true, 0);
@@ -333,12 +347,20 @@ pub(super) fn draw_processes(frame: &mut Frame<'_>, area: Rect, st: &mut State) 
             // the header (a cell has no room for it).
             let conns_err = st
                 .proc_conns_col
-                .then(|| st.slow.as_ref().and_then(|s| s.proc_conns.clone()))
+                .then(|| {
+                    st.slow
+                        .as_ref()?
+                        .proc_conns
+                        .as_ref()?
+                        .as_ref()
+                        .err()
+                        .cloned()
+                })
                 .flatten();
             // The ETW network session: same treatment.
             let net_err = st
                 .proc_net_cols
-                .then(|| st.slow.as_ref().and_then(|s| s.proc_net.clone()))
+                .then(|| st.slow.as_ref()?.proc_net.as_ref()?.as_ref().err().cloned())
                 .flatten();
             let mut right = if !st.filter.is_empty() || st.is_filtering() {
                 filter_header(rows.len(), list.len(), &st.filter, st.is_filtering())

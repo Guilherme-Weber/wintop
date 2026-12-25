@@ -674,10 +674,10 @@ pub struct Slow {
     pub procs: Option<Arc<Metric<Vec<Proc>>>>,
     /// Working set privado (bytes) do jogo em foco (`(pid, bytes)`), via `SystemProcessInformation`.
     pub game_ram: Option<(u32, u64)>,
-    /// Failure of the socket tables behind the `Conns` column (`None`: read fine or not read).
-    pub proc_conns: Option<Missing>,
-    /// Failure of the ETW session behind the network columns (`None`: running or not started).
-    pub proc_net: Option<Missing>,
+    /// State of the socket tables behind the `Conns` column (`None`: not read, column hidden).
+    pub proc_conns: Option<Metric<()>>,
+    /// State of the ETW session behind the network columns (`None`: not started, columns hidden).
+    pub proc_net: Option<Metric<()>>,
     pub took: Duration,
 }
 

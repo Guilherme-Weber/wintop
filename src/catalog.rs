@@ -898,12 +898,23 @@ impl Slow {
             v.device(&format!("gpu.{}", g.index), &format!("GPU {}", g.index));
             g.visit(v);
         });
-        if let Some(p) = &self.procs {
+        if self.procs.is_some() || self.proc_conns.is_some() || self.proc_net.is_some() {
             v.section("slow.procs", "Processes");
+        }
+        if let Some(p) = &self.procs {
             metric(v, "", "Process list", p, |l| {
                 let cpu: f64 = l.iter().map(|p| p.cpu).sum();
                 format!("{} processes, CPU sum {cpu:.1}%", l.len())
             });
+        }
+        // Sources of optional columns, read only while they are on screen.
+        for (key, label, m) in [
+            ("connections", "Socket tables", &self.proc_conns),
+            ("network", "Network session", &self.proc_net),
+        ] {
+            if let Some(m) = m {
+                metric(v, key, label, m, |()| "OK".into());
+            }
         }
         v.section("slow.disk_temps", "Disk temperature");
         devices(v, &self.disk_temps, |v, t| {
@@ -1005,6 +1016,18 @@ mod tests {
             );
         }
         unique(&k.keys);
+        // The sources of the optional Processes columns, only while they are read.
+        let columns = ["slow.procs.connections", "slow.procs.network"];
+        assert!(!k.keys.iter().any(|x| columns.contains(&x.as_str())));
+        let mut s = crate::ui::tests::slow();
+        s.proc_conns = Some(Ok(()));
+        s.proc_net = Some(crate::model::fail("x"));
+        let mut k = Keys::default();
+        s.visit(&mut k);
+        for key in columns {
+            assert!(k.keys.iter().any(|x| x == key), "{key}: {:?}", k.keys);
+        }
+        assert!(any_fail(|v| s.visit(v)));
     }
 
     #[test]

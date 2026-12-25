@@ -8,6 +8,19 @@ All notable changes to this project. The format is based on
 
 ## [Unreleased]
 
+### Fixed
+
+- **Processes sorted by a hidden column:** hiding the column the table was sorted by left the list
+  in an order that no header showed. It now goes back to the default order (CPU).
+- **Failures missing from the footer:** a failure of the socket tables (`Conns`) or of the network
+  session (`Net in` / `Net out`) was red in the Processes tab but absent from the footer count and
+  from `wintop-debug.log`.
+- **Terminal background after a failed start:** with a theme that sets its own background, an
+  error while opening left the terminal with that color.
+- **Portable update without the `.portable` marker:** updating a portable copy that had lost the
+  marker of its own terminal did not write it again when the terminal version was the same.
+- The `active` header of the disks graph was in English in the pt-BR interface.
+
 ## [1.12.2] - 2026-12-24
 
 ### Fixed

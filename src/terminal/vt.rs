@@ -98,6 +98,12 @@ pub fn set_terminal_bg(bg: Option<(u8, u8, u8)>) {
     let _ = out.flush();
 }
 
+/// Whether the background color is wintop's.
+#[cfg(test)]
+pub fn terminal_bg_is_set() -> bool {
+    LAST_TERMINAL_BG.load(Ordering::Relaxed) != 0
+}
+
 /// Restores the terminal's original background color (`OSC 111`), safe to call on exit and panic.
 pub fn reset_terminal_bg() {
     set_terminal_bg(None);

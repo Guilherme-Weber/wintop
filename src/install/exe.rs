@@ -789,6 +789,9 @@ fn write_portable_terminal(
         }
         tdir.write_bytes(crate::terminal::PORTABLE_MARKER, b"")?;
         tdir.write(crate::terminal::VERSION_FILE, &format!("{want_ver}\n"))?;
+    } else if !tpath.join(crate::terminal::PORTABLE_MARKER).exists() {
+        // Same version, but without the marker the terminal would use the user's own settings.
+        tdir.write_bytes(crate::terminal::PORTABLE_MARKER, b"")?;
     }
     let settings_dir = tdir
         .sub("settings", true)?
