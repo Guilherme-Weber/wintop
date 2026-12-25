@@ -710,6 +710,21 @@ pub(super) struct ProcCollector {
     devices_at: Option<Instant>,
 }
 
+/// Time between the first reading of the rates (tab just opened) and the published one, and the
+/// shortest window between two readings.
+const WARMUP: std::time::Duration = std::time::Duration::from_millis(300);
+
+/// What one cycle of `ProcCollector` found. `None` = not on screen, so not read.
+pub(super) struct Collected {
+    pub list: Option<Metric<Vec<Proc>>>,
+    /// The socket tables and the network session behind the optional columns (known only when the
+    /// list was read: a read that failed never got to them).
+    pub conns: Option<Metric<()>>,
+    pub net: Option<Metric<()>>,
+    /// Private working set of the game in focus, with or without the list.
+    pub game_ram: Option<(u32, u64)>,
+}
+
 /// How long the drive letter map is reused (a drive mounted later shows within this time).
 const DEVICES_TTL: std::time::Duration = std::time::Duration::from_secs(30);
 
@@ -734,10 +749,72 @@ impl ProcCollector {
         }
     }
 
+    /// One slow cycle: the list with its rates when a tab shows it (warming up first when the tab
+    /// has just opened), and the RAM of the game in focus (`game_pid`, 0 = none).
+    ///
+    /// `warming`: another source has just started its own rates and needs the same wait.
+    /// `wait`: interruptible wait (`true` = stop); stopping returns `None`, so that a shutdown is
+    /// not published as failures.
+    pub(super) fn collect(
+        &mut self,
+        view: View,
+        game_pid: u32,
+        warming: bool,
+        wait: impl Fn(std::time::Duration) -> bool,
+    ) -> Option<Collected> {
+        let wanted = view.procs || view.gpu;
+        let mut warming = warming;
+        if !wanted {
+            self.reset(game_pid != 0);
+        } else if !self.primed(view) {
+            // A failure shows up in the read below.
+            let _ = super::guarded("process", || self.prime(view));
+            warming = true;
+        }
+        if warming && wait(WARMUP) {
+            return None;
+        }
+        if !wanted {
+            return Some(Collected {
+                list: None,
+                conns: None,
+                net: None,
+                game_ram: (game_pid != 0)
+                    .then(|| self.private_ws_cached(game_pid))
+                    .flatten()
+                    .map(|mem| (game_pid, mem)),
+            });
+        }
+        // Switching between Processes and GPU right after a reading: with a shorter window the
+        // system time may not even advance a tick, and the CPU would read 0%.
+        if let Some(left) = WARMUP.checked_sub(self.since_last())
+            && wait(left)
+        {
+            return None;
+        }
+        let list = super::guarded("process", || self.read(view));
+        let source =
+            |on: bool, e: Option<Missing>| (on && list.is_ok()).then(|| e.map_or(Ok(()), Err));
+        let conns = source(view.conns, self.conns_error());
+        let net = source(view.net, self.net_error());
+        let game_ram = match &list {
+            _ if game_pid == 0 => None,
+            Ok(l) => l.iter().find(|p| p.pid == game_pid).map(|p| p.mem),
+            Err(_) => self.private_ws_cached(game_pid),
+        }
+        .map(|mem| (game_pid, mem));
+        Some(Collected {
+            list: Some(list),
+            conns,
+            net,
+            game_ram,
+        })
+    }
+
     /// Sem leitura anterior (a aba acabou de abrir): as taxas só existem a partir da 2ª. With
     /// `full_procs`, the previous read must also have been class 148 (the disk rates need its
     /// counters); with `net`, the network session must be counting already (or have failed).
-    pub(super) fn primed(&self, view: View) -> bool {
+    fn primed(&self, view: View) -> bool {
         self.prev_sys.is_some()
             && (self.full_read || !(view.full_procs && self.use_full))
             && (self.net.is_some() || !view.net)
@@ -762,12 +839,12 @@ impl ProcCollector {
     }
 
     /// Failure of the network session.
-    pub(super) fn net_error(&self) -> Option<Missing> {
+    fn net_error(&self) -> Option<Missing> {
         self.net.as_ref()?.as_ref().err().cloned()
     }
 
     /// Tempo desde a última leitura (`MAX` sem leitura).
-    pub(super) fn since_last(&self) -> std::time::Duration {
+    fn since_last(&self) -> std::time::Duration {
         self.prev_sys
             .map_or(std::time::Duration::MAX, |(_, t)| t.elapsed())
     }
@@ -775,7 +852,7 @@ impl ProcCollector {
     /// Forgets the readings (tab closed: the next opening starts from scratch). With `keep_buf`
     /// (a game in focus needs its RAM through the class 5 list) the buffer is kept, unless it is
     /// above 2 MiB (left over from class 148): class 5 then reallocates its smaller one.
-    pub(super) fn reset(&mut self, keep_buf: bool) {
+    fn reset(&mut self, keep_buf: bool) {
         self.prev = HashMap::new();
         self.prev_scratch = HashMap::new();
         self.net_buf = Vec::new();
@@ -790,7 +867,7 @@ impl ProcCollector {
     /// Working set privado de `pid` reaproveitando o buffer (sem abrir o processo nem alocar
     /// nomes de todos os processos: seguro para anticheat). Usado na aba Geral para mostrar a RAM
     /// do jogo na barra da memória.
-    pub(super) fn private_ws_cached(&mut self, pid: u32) -> Option<u64> {
+    fn private_ws_cached(&mut self, pid: u32) -> Option<u64> {
         let b = query_raw_buf(&mut self.buf).ok()?;
         find_private_ws(b, pid).ok()?
     }
@@ -821,7 +898,7 @@ impl ProcCollector {
 
     /// Warm-up read (a tab just opened): only the counters the rates need, without decoding
     /// names, SIDs or paths and without the socket tables. The network session starts here.
-    pub(super) fn prime(&mut self, view: View) -> Metric<()> {
+    fn prime(&mut self, view: View) -> Metric<()> {
         self.follow_net(view.net);
         let (len, ext) = self.query_list(view.full_procs).or_else(fail)?;
         let sys = system_time().or_else(fail)?;
@@ -840,7 +917,7 @@ impl ProcCollector {
     }
 
     /// Failure of the socket count in the last `read(true)`.
-    pub(super) fn conns_error(&self) -> Option<Missing> {
+    fn conns_error(&self) -> Option<Missing> {
         self.conns_err.clone()
     }
 
@@ -848,7 +925,7 @@ impl ProcCollector {
     /// column is visible: four system-wide tables per read). `view.net`: also the network bytes
     /// of each one. `view.full_procs`: class 148 (user, disk, path, package); without it, the
     /// lighter class 5.
-    pub(super) fn read(&mut self, view: View) -> Metric<Vec<Proc>> {
+    fn read(&mut self, view: View) -> Metric<Vec<Proc>> {
         self.follow_net(view.net);
         let net_secs = match &mut self.net {
             Some(Ok(t)) => Some(t.read(&mut self.net_bytes)),
@@ -1081,6 +1158,61 @@ mod tests {
         assert!(own.connections.is_some_and(|n| n >= 1), "{own:?}");
         assert_eq!(c.conns_error(), None);
         drop(listener);
+    }
+
+    /// A cycle warms up once when the tab opens, keeps a minimum window between readings, reports
+    /// only the sources that are on screen, and gives the RAM of the game with the tab open or
+    /// closed.
+    #[test]
+    fn one_cycle_waits_and_reports_what_is_on_screen() {
+        use std::cell::RefCell;
+        let me = std::process::id();
+        let waits = RefCell::new(Vec::new());
+        let sleep = |d: std::time::Duration| {
+            waits.borrow_mut().push(d);
+            std::thread::sleep(d);
+            false
+        };
+        let mut c = ProcCollector::new();
+
+        // Nothing on screen: no list and no wait.
+        let hidden = c.collect(View::default(), me, false, sleep).expect("cycle");
+        assert!(hidden.list.is_none() && hidden.conns.is_none() && hidden.net.is_none());
+        assert!(hidden.game_ram.is_some_and(|(pid, b)| pid == me && b > 0));
+        assert!(waits.borrow().is_empty());
+        let none = c.collect(View::default(), 0, false, sleep).expect("cycle");
+        assert_eq!(none.game_ram, None);
+
+        // Tab opened: one wait of the whole window, then a list with rates.
+        let spin = std::thread::spawn(|| {
+            let t = Instant::now();
+            while t.elapsed() < WARMUP * 2 {
+                std::hint::spin_loop();
+            }
+        });
+        let open = c.collect(CLASS_5, me, false, sleep).expect("cycle");
+        spin.join().expect("spin");
+        let list = open.list.expect("on screen").expect("read");
+        let own = list.iter().find(|p| p.pid == me).expect("own process");
+        assert!(own.cpu > 0.0, "{own:?}");
+        assert_eq!(open.game_ram, Some((me, own.mem)));
+        assert!(open.conns.is_none() && open.net.is_none(), "columns hidden");
+        assert_eq!(waits.take()[0], WARMUP);
+
+        // Again right away: only the rest of the window. The column's source is reported.
+        let view = View {
+            conns: true,
+            ..CLASS_5
+        };
+        let next = c.collect(view, 0, false, sleep).expect("cycle");
+        assert_eq!((next.conns, next.net), (Some(Ok(())), None));
+        assert!(next.game_ram.is_none());
+        assert!(matches!(waits.take()[..], [d] if d <= WARMUP));
+
+        // Stopping during the wait publishes nothing; closing the tab starts over.
+        assert!(c.collect(CLASS_5, 0, true, |_| true).is_none());
+        let _ = c.collect(View::default(), 0, false, sleep);
+        assert!(!c.primed(CLASS_5));
     }
 
     /// The warm-up read fills only the rate counters; a class 5 read (`full = false`) has no
