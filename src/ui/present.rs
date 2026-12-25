@@ -101,9 +101,9 @@ impl<K: Copy + PartialEq> Presenter<K> {
         }
         self.erase_runs.clear();
         let mut items = Vec::new();
-        sixel::begin_frame(cell.is_some());
         let height = terminal
             .draw(|f| {
+                sixel::begin_frame(cell.is_some());
                 view(f);
                 items = sixel::take_items();
                 if !self.shown.is_empty() {
