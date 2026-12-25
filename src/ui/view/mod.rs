@@ -61,7 +61,7 @@ pub use proc_detail::{DetailCmd, DetailConns, DetailPath, ProcDetailUi};
 pub use procs_tab::ProcSort;
 use state::MinMax;
 pub use state::{
-    AffinityUi, ApplyScope, ListHit, Modal, ModalHit, Prefs, PriorityUi, RuntimeJob, RuntimeStatus,
+    AffinityUi, ApplyScope, ListHit, Modal, ModalHit, PriorityUi, RuntimeJob, RuntimeStatus,
     SensorsView, State, Tab, UpdateUi, Zoom,
 };
 #[cfg(test)]
@@ -368,7 +368,7 @@ fn boxed(title: &str, right: &str) -> Block<'static> {
 /// Appends the active fixed graph time window (`1 min`, `5 min`, `15 min`) to a panel's right
 /// border label; returns `right` unchanged when `graph_window == GraphWindow::Auto`.
 fn with_window_label(st: &State, right: &str) -> String {
-    match st.graph_window {
+    match st.prefs.graph_window {
         crate::config::GraphWindow::Auto => right.to_string(),
         w if right.is_empty() => w.label().to_string(),
         w => format!("{right} · {}", w.label()),
@@ -472,7 +472,7 @@ pub fn min_size(tab: Tab) -> (u16, u16) {
 }
 
 pub fn draw(frame: &mut Frame<'_>, st: &mut State) {
-    COLOR_USAGE_PCT.with(|c| c.set(st.color_usage_pct));
+    COLOR_USAGE_PCT.with(|c| c.set(st.prefs.color_usage_pct));
     st.hits.clear();
     let a = frame.area();
     let (min_w, min_h) = min_size(st.tab);
@@ -1010,7 +1010,7 @@ fn draw_tabs(frame: &mut Frame<'_>, area: Rect, st: &mut State) {
     // Intervalo com as teclas que o mudam ao lado (como o btop).
     right.extend([
         key("- "),
-        label_raw(format!("{} ms", st.interval_ms)),
+        label_raw(format!("{} ms", st.prefs.interval_ms)),
         key(" +"),
     ]);
     // Reserve space for `[F2 Options]` at the right edge of the tab bar so it stays visible and
@@ -1263,7 +1263,7 @@ fn draw_footer(frame: &mut Frame<'_>, area: Rect, st: &State) {
                 Err(e) => right.extend([label_static(app_label), missing(e)]),
             }
             if !narrow {
-                let hist_s = state::HISTORY as u64 * st.interval_ms / 1000;
+                let hist_s = state::HISTORY as u64 * st.prefs.interval_ms / 1000;
                 let hist_txt = if hist_s >= 3600 {
                     format!("{}h{}m", hist_s / 3600, (hist_s % 3600) / 60)
                 } else if hist_s >= 60 {
@@ -1430,8 +1430,8 @@ pub(super) fn failing_sources(st: &State) -> usize {
         && let Some(s) = &st.slow
     {
         let failed_source = |m: &Option<Metric<()>>| matches!(m, Some(Err(Missing::Fail(_))));
-        add(st.proc_conns_col && failed_source(&s.proc_conns));
-        add(st.proc_net_cols && failed_source(&s.proc_net));
+        add(st.prefs.proc_conns_col && failed_source(&s.proc_conns));
+        add(st.prefs.proc_net_cols && failed_source(&s.proc_net));
     }
     if st.tab == Tab::Gpu {
         match st.gpu_procs.as_deref() {

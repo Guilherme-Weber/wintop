@@ -19,6 +19,8 @@ All notable changes to this project. The format is based on
   error while opening left the terminal with that color.
 - **Portable update without the `.portable` marker:** updating a portable copy that had lost the
   marker of its own terminal did not write it again when the terminal version was the same.
+- **Theme lost with `NO_COLOR`:** with the `NO_COLOR` variable set, saving any other option
+  replaced the configured theme with `mono` in `config.toml`.
 - The `active` header of the disks graph was in English in the pt-BR interface.
 
 ## [1.12.2] - 2026-12-24

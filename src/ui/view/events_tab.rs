@@ -827,10 +827,10 @@ pub(super) fn draw_events(frame: &mut Frame<'_>, area: Rect, st: &mut State) {
     };
     let thresh = format!(
         "CPU ≥ {} · GPU ≥ {} · {} ≥ {}",
-        fmt_limit(st.cpu_temp_alert_c, " °C"),
-        fmt_limit(st.gpu_temp_alert_c, " °C"),
+        fmt_limit(st.prefs.cpu_temp_alert_c, " °C"),
+        fmt_limit(st.prefs.gpu_temp_alert_c, " °C"),
         tr("FPS drop"),
-        fmt_limit(st.fps_drop_alert_pct, "%")
+        fmt_limit(st.prefs.fps_drop_alert_pct, "%")
     );
     let head_w: usize = header_spans.iter().map(Span::width).sum();
     if head_w + 3 + thresh.chars().count() <= usize::from(inner.width) {

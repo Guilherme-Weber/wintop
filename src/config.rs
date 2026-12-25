@@ -49,7 +49,7 @@ pub enum FoldPool {
 }
 
 impl FoldPool {
-    fn name(self) -> &'static str {
+    pub fn name(self) -> &'static str {
         match self {
             Self::Auto => "auto",
             Self::Fold => "fold",
@@ -62,14 +62,6 @@ impl FoldPool {
             Self::Auto => None,
             Self::Fold => Some(true),
             Self::Expand => Some(false),
-        }
-    }
-
-    pub fn from_option(v: Option<bool>) -> Self {
-        match v {
-            None => Self::Auto,
-            Some(true) => Self::Fold,
-            Some(false) => Self::Expand,
         }
     }
 }
@@ -142,18 +134,17 @@ impl GraphWindow {
     }
 }
 
+/// Preferences: what the interface can change (keys and `F2` Options) and saves to `config.toml`.
+/// `Config` and `ui::view::State` hold this same value, so loading and saving are one assignment;
+/// `controller::pref_effects` lists the ones the engine or the terminal must hear about.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Config {
+pub struct Prefs {
     pub interval_ms: u64,
     pub theme: String,
     /// Recolhimento dos membros do Storage Space.
     pub fold_pool: FoldPool,
     /// Mostrar a caixa de jogo (FPS e frametime) na aba Geral (tecla `f`).
     pub show_game: bool,
-    /// Executáveis (minúsculos) que nunca viram "o jogo".
-    pub rtss_ignored: Vec<String>,
-    /// Cores trocadas sobre o tema: (nome da cor, "#rrggbb").
-    pub colors: Vec<(String, String)>,
     /// Frametime (ms) a partir do qual o gráfico e o valor ficam em destaque.
     pub frametime_alert_ms: f64,
     /// Unidade da rede: bits por segundo (como o Task Manager) ou bytes.
@@ -190,6 +181,16 @@ pub struct Config {
     pub gpu_temp_alert_c: u32,
     /// FPS drop percentage threshold below rolling average for the Events tab (`0` = disabled, else `10..=90`).
     pub fps_drop_alert_pct: u32,
+}
+
+/// The whole `config.toml`: the preferences plus what only the file (or the window) sets.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Config {
+    pub prefs: Prefs,
+    /// Executáveis (minúsculos) que nunca viram "o jogo".
+    pub rtss_ignored: Vec<String>,
+    /// Cores trocadas sobre o tema: (nome da cor, "#rrggbb").
+    pub colors: Vec<(String, String)>,
     /// Reopen on the monitor and at the position of the last session (portable Windows Terminal).
     pub remember_window: bool,
     /// Last restored-window rectangle (left, top, right, bottom; workspace coordinates), saved by
@@ -206,18 +207,13 @@ pub const DEFAULT_GPU_TEMP_ALERT_C: u32 = 85;
 pub const FPS_DROP_ALERT_RANGE: std::ops::RangeInclusive<u32> = 10..=90;
 pub const DEFAULT_FPS_DROP_ALERT_PCT: u32 = 30;
 
-impl Default for Config {
+impl Default for Prefs {
     fn default() -> Self {
         Self {
             interval_ms: DEFAULT_INTERVAL_MS,
             theme: "default".into(),
             fold_pool: FoldPool::Auto,
             show_game: true,
-            rtss_ignored: DEFAULT_RTSS_IGNORED
-                .iter()
-                .map(ToString::to_string)
-                .collect(),
-            colors: Vec::new(),
             frametime_alert_ms: DEFAULT_FRAMETIME_ALERT_MS,
             net_bytes: false,
             mouse: true,
@@ -236,6 +232,19 @@ impl Default for Config {
             cpu_temp_alert_c: DEFAULT_CPU_TEMP_ALERT_C,
             gpu_temp_alert_c: DEFAULT_GPU_TEMP_ALERT_C,
             fps_drop_alert_pct: DEFAULT_FPS_DROP_ALERT_PCT,
+        }
+    }
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            prefs: Prefs::default(),
+            rtss_ignored: DEFAULT_RTSS_IGNORED
+                .iter()
+                .map(ToString::to_string)
+                .collect(),
+            colors: Vec::new(),
             remember_window: true,
             window_rect: None,
         }
@@ -333,29 +342,29 @@ fn template(c: &Config) -> String {
          #   fps_low, encode, decode, ram_in_use, ram_compressed, ram_modified, ram_standby, game,\n\
          #   disk_low (free disk space under 10%),\n\
          #   vram_app, vram_compositor, vram_browser, vram_system, vram_kernel, low, mid, high.\n",
-        c.interval_ms,
-        c.theme,
-        c.fold_pool.name(),
-        c.show_game,
-        c.frametime_alert_ms,
-        if c.net_bytes { "bytes" } else { "bits" },
-        c.mouse,
-        c.start_maximized,
+        c.prefs.interval_ms,
+        c.prefs.theme,
+        c.prefs.fold_pool.name(),
+        c.prefs.show_game,
+        c.prefs.frametime_alert_ms,
+        if c.prefs.net_bytes { "bytes" } else { "bits" },
+        c.prefs.mouse,
+        c.prefs.start_maximized,
         c.remember_window,
-        c.graph_symbols.name(),
-        c.color_usage_pct,
-        c.language.code(),
-        c.check_updates,
-        c.debug,
-        c.proc_user_col,
-        c.proc_disk_col,
-        c.proc_conns_col,
-        c.proc_net_cols,
-        c.proc_path_col,
-        c.graph_window.name(),
-        c.cpu_temp_alert_c,
-        c.gpu_temp_alert_c,
-        c.fps_drop_alert_pct,
+        c.prefs.graph_symbols.name(),
+        c.prefs.color_usage_pct,
+        c.prefs.language.code(),
+        c.prefs.check_updates,
+        c.prefs.debug,
+        c.prefs.proc_user_col,
+        c.prefs.proc_disk_col,
+        c.prefs.proc_conns_col,
+        c.prefs.proc_net_cols,
+        c.prefs.proc_path_col,
+        c.prefs.graph_window.name(),
+        c.prefs.cpu_temp_alert_c,
+        c.prefs.gpu_temp_alert_c,
+        c.prefs.fps_drop_alert_pct,
         ignored.concat()
     )
 }
@@ -590,13 +599,13 @@ fn from_doc(doc: &DocumentMut, warn: &mut Vec<String>) -> Config {
     let mut c = Config::default();
     if let Some(v) = doc.get("interval_ms") {
         match v.as_integer() {
-            Some(n) if n > 0 => c.interval_ms = clamp_interval(n as u64),
+            Some(n) if n > 0 => c.prefs.interval_ms = clamp_interval(n as u64),
             _ => warn.push("config: interval_ms must be a positive number".into()),
         }
     }
     if let Some(v) = doc.get("theme") {
         match v.as_str() {
-            Some(t) if crate::ui::theme::exists(t) => c.theme = t.to_string(),
+            Some(t) if crate::ui::theme::exists(t) => c.prefs.theme = t.to_string(),
             Some(t) => warn.push(format!(
                 "config: unknown theme \"{}\"",
                 crate::win::printable(t)
@@ -605,7 +614,7 @@ fn from_doc(doc: &DocumentMut, warn: &mut Vec<String>) -> Config {
         }
     }
     if let Some(v) = doc.get("fold_pool") {
-        c.fold_pool = match v.as_str() {
+        c.prefs.fold_pool = match v.as_str() {
             Some("auto") => FoldPool::Auto,
             Some("fold") => FoldPool::Fold,
             Some("expand") => FoldPool::Expand,
@@ -617,45 +626,45 @@ fn from_doc(doc: &DocumentMut, warn: &mut Vec<String>) -> Config {
     }
     if let Some(v) = doc.get("show_game") {
         match v.as_bool() {
-            Some(b) => c.show_game = b,
+            Some(b) => c.prefs.show_game = b,
             None => warn.push("config: show_game must be true or false".into()),
         }
     }
     if let Some(v) = doc.get("frametime_alert_ms") {
         let n = v.as_float().or_else(|| v.as_integer().map(|i| i as f64));
         match n {
-            Some(ms) if FRAMETIME_ALERT_RANGE.contains(&ms) => c.frametime_alert_ms = ms,
+            Some(ms) if FRAMETIME_ALERT_RANGE.contains(&ms) => c.prefs.frametime_alert_ms = ms,
             _ => warn.push("config: frametime_alert_ms must be a number from 4 to 1000".into()),
         }
     }
     if let Some(v) = doc.get("net_unit") {
         match v.as_str() {
-            Some("bits") => c.net_bytes = false,
-            Some("bytes") => c.net_bytes = true,
+            Some("bits") => c.prefs.net_bytes = false,
+            Some("bytes") => c.prefs.net_bytes = true,
             _ => warn.push("config: net_unit must be bits or bytes".into()),
         }
     }
     if let Some(v) = doc.get("graph_symbols") {
         match v.as_str().and_then(crate::ui::glyphs::Symbols::from_name) {
-            Some(s) => c.graph_symbols = s,
+            Some(s) => c.prefs.graph_symbols = s,
             None => warn.push("config: graph_symbols must be auto, sixel, braille or block".into()),
         }
     }
     if let Some(v) = doc.get("color_usage_pct") {
         match v.as_bool() {
-            Some(b) => c.color_usage_pct = b,
+            Some(b) => c.prefs.color_usage_pct = b,
             None => warn.push("config: color_usage_pct must be true or false".into()),
         }
     }
     if let Some(v) = doc.get("language") {
         match v.as_str().and_then(crate::i18n::Lang::from_code) {
-            Some(l) => c.language = l,
+            Some(l) => c.prefs.language = l,
             None => warn.push("config: language must be en-US or pt-BR".into()),
         }
     }
     if let Some(v) = doc.get("start_maximized") {
         match v.as_bool() {
-            Some(b) => c.start_maximized = b,
+            Some(b) => c.prefs.start_maximized = b,
             None => warn.push("config: start_maximized must be true or false".into()),
         }
     }
@@ -673,76 +682,76 @@ fn from_doc(doc: &DocumentMut, warn: &mut Vec<String>) -> Config {
     }
     if let Some(v) = doc.get("check_updates") {
         match v.as_bool() {
-            Some(b) => c.check_updates = b,
+            Some(b) => c.prefs.check_updates = b,
             None => warn.push("config: check_updates must be true or false".into()),
         }
     }
     if let Some(v) = doc.get("debug") {
         match v.as_bool() {
-            Some(b) => c.debug = b,
+            Some(b) => c.prefs.debug = b,
             None => warn.push("config: debug must be true or false".into()),
         }
     }
     if let Some(v) = doc.get("proc_user_col") {
         match v.as_bool() {
-            Some(b) => c.proc_user_col = b,
+            Some(b) => c.prefs.proc_user_col = b,
             None => warn.push("config: proc_user_col must be true or false".into()),
         }
     }
     if let Some(v) = doc.get("proc_disk_col") {
         match v.as_bool() {
-            Some(b) => c.proc_disk_col = b,
+            Some(b) => c.prefs.proc_disk_col = b,
             None => warn.push("config: proc_disk_col must be true or false".into()),
         }
     }
     if let Some(v) = doc.get("proc_conns_col") {
         match v.as_bool() {
-            Some(b) => c.proc_conns_col = b,
+            Some(b) => c.prefs.proc_conns_col = b,
             None => warn.push("config: proc_conns_col must be true or false".into()),
         }
     }
     if let Some(v) = doc.get("proc_net_cols") {
         match v.as_bool() {
-            Some(b) => c.proc_net_cols = b,
+            Some(b) => c.prefs.proc_net_cols = b,
             None => warn.push("config: proc_net_cols must be true or false".into()),
         }
     }
     if let Some(v) = doc.get("proc_path_col") {
         match v.as_bool() {
-            Some(b) => c.proc_path_col = b,
+            Some(b) => c.prefs.proc_path_col = b,
             None => warn.push("config: proc_path_col must be true or false".into()),
         }
     }
     if let Some(v) = doc.get("graph_window") {
         match v.as_str().and_then(GraphWindow::parse) {
-            Some(w) => c.graph_window = w,
+            Some(w) => c.prefs.graph_window = w,
             None => warn.push("config: graph_window must be auto, 1m, 5m or 15m".into()),
         }
     }
     if let Some(v) = doc.get("cpu_temp_alert_c") {
         match v.as_integer().and_then(|n| u32::try_from(n).ok()) {
-            Some(0) => c.cpu_temp_alert_c = 0,
-            Some(t) if TEMP_ALERT_RANGE.contains(&t) => c.cpu_temp_alert_c = t,
+            Some(0) => c.prefs.cpu_temp_alert_c = 0,
+            Some(t) if TEMP_ALERT_RANGE.contains(&t) => c.prefs.cpu_temp_alert_c = t,
             _ => warn.push("config: cpu_temp_alert_c must be 0 or 50..=115".into()),
         }
     }
     if let Some(v) = doc.get("gpu_temp_alert_c") {
         match v.as_integer().and_then(|n| u32::try_from(n).ok()) {
-            Some(0) => c.gpu_temp_alert_c = 0,
-            Some(t) if TEMP_ALERT_RANGE.contains(&t) => c.gpu_temp_alert_c = t,
+            Some(0) => c.prefs.gpu_temp_alert_c = 0,
+            Some(t) if TEMP_ALERT_RANGE.contains(&t) => c.prefs.gpu_temp_alert_c = t,
             _ => warn.push("config: gpu_temp_alert_c must be 0 or 50..=115".into()),
         }
     }
     if let Some(v) = doc.get("fps_drop_alert_pct") {
         match v.as_integer().and_then(|n| u32::try_from(n).ok()) {
-            Some(0) => c.fps_drop_alert_pct = 0,
-            Some(p) if FPS_DROP_ALERT_RANGE.contains(&p) => c.fps_drop_alert_pct = p,
+            Some(0) => c.prefs.fps_drop_alert_pct = 0,
+            Some(p) if FPS_DROP_ALERT_RANGE.contains(&p) => c.prefs.fps_drop_alert_pct = p,
             _ => warn.push("config: fps_drop_alert_pct must be 0 or 10..=90".into()),
         }
     }
     if let Some(v) = doc.get("mouse") {
         match v.as_bool() {
-            Some(b) => c.mouse = b,
+            Some(b) => c.prefs.mouse = b,
             None => warn.push("config: mouse must be true or false".into()),
         }
     }
@@ -808,28 +817,28 @@ fn parse_window_rect(v: &Item) -> Option<[i32; 4]> {
 }
 
 fn update_doc(doc: &mut DocumentMut, c: &Config) {
-    doc["interval_ms"] = value(c.interval_ms as i64);
-    doc["theme"] = value(c.theme.as_str());
-    doc["fold_pool"] = value(c.fold_pool.name());
-    doc["show_game"] = value(c.show_game);
-    doc["frametime_alert_ms"] = value(c.frametime_alert_ms);
-    doc["net_unit"] = value(if c.net_bytes { "bytes" } else { "bits" });
-    doc["mouse"] = value(c.mouse);
-    doc["start_maximized"] = value(c.start_maximized);
-    doc["graph_symbols"] = value(c.graph_symbols.name());
-    doc["color_usage_pct"] = value(c.color_usage_pct);
-    doc["language"] = value(c.language.code());
-    doc["check_updates"] = value(c.check_updates);
-    doc["debug"] = value(c.debug);
-    doc["proc_user_col"] = value(c.proc_user_col);
-    doc["proc_disk_col"] = value(c.proc_disk_col);
-    doc["proc_conns_col"] = value(c.proc_conns_col);
-    doc["proc_net_cols"] = value(c.proc_net_cols);
-    doc["proc_path_col"] = value(c.proc_path_col);
-    doc["graph_window"] = value(c.graph_window.name());
-    doc["cpu_temp_alert_c"] = value(i64::from(c.cpu_temp_alert_c));
-    doc["gpu_temp_alert_c"] = value(i64::from(c.gpu_temp_alert_c));
-    doc["fps_drop_alert_pct"] = value(i64::from(c.fps_drop_alert_pct));
+    doc["interval_ms"] = value(c.prefs.interval_ms as i64);
+    doc["theme"] = value(c.prefs.theme.as_str());
+    doc["fold_pool"] = value(c.prefs.fold_pool.name());
+    doc["show_game"] = value(c.prefs.show_game);
+    doc["frametime_alert_ms"] = value(c.prefs.frametime_alert_ms);
+    doc["net_unit"] = value(if c.prefs.net_bytes { "bytes" } else { "bits" });
+    doc["mouse"] = value(c.prefs.mouse);
+    doc["start_maximized"] = value(c.prefs.start_maximized);
+    doc["graph_symbols"] = value(c.prefs.graph_symbols.name());
+    doc["color_usage_pct"] = value(c.prefs.color_usage_pct);
+    doc["language"] = value(c.prefs.language.code());
+    doc["check_updates"] = value(c.prefs.check_updates);
+    doc["debug"] = value(c.prefs.debug);
+    doc["proc_user_col"] = value(c.prefs.proc_user_col);
+    doc["proc_disk_col"] = value(c.prefs.proc_disk_col);
+    doc["proc_conns_col"] = value(c.prefs.proc_conns_col);
+    doc["proc_net_cols"] = value(c.prefs.proc_net_cols);
+    doc["proc_path_col"] = value(c.prefs.proc_path_col);
+    doc["graph_window"] = value(c.prefs.graph_window.name());
+    doc["cpu_temp_alert_c"] = value(i64::from(c.prefs.cpu_temp_alert_c));
+    doc["gpu_temp_alert_c"] = value(i64::from(c.prefs.gpu_temp_alert_c));
+    doc["fps_drop_alert_pct"] = value(i64::from(c.prefs.fps_drop_alert_pct));
     doc["remember_window"] = value(c.remember_window);
     if let Some(r) = c.window_rect {
         doc["window_rect"] = value(r.iter().map(|&n| i64::from(n)).collect::<Array>());
@@ -1219,9 +1228,9 @@ mod tests {
             let mut warn = Vec::new();
             let c = from_doc(&doc, &mut warn);
             use crate::engine::{MAX_INTERVAL_MS, MIN_INTERVAL_MS, STEP_MS};
-            assert!((MIN_INTERVAL_MS..=MAX_INTERVAL_MS).contains(&c.interval_ms));
-            assert_eq!(c.interval_ms % STEP_MS, 0);
-            assert!(crate::ui::theme::exists(&c.theme));
+            assert!((MIN_INTERVAL_MS..=MAX_INTERVAL_MS).contains(&c.prefs.interval_ms));
+            assert_eq!(c.prefs.interval_ms % STEP_MS, 0);
+            assert!(crate::ui::theme::exists(&c.prefs.theme));
             assert!(c.rtss_ignored.len() <= 256);
             assert!(c.rtss_ignored.iter().all(|n| {
                 !n.is_empty() && n.len() <= 260 && *n == n.trim().to_ascii_lowercase()
@@ -1273,16 +1282,16 @@ mod tests {
         )
         .expect("escrita");
         let mut l = load_in(Some(t.base.clone()), &t.dir, true);
-        assert_eq!(l.config.interval_ms, 500);
-        assert_eq!(l.config.theme, "nord");
+        assert_eq!(l.config.prefs.interval_ms, 500);
+        assert_eq!(l.config.prefs.theme, "nord");
         assert_eq!(l.config.rtss_ignored, vec!["obs64.exe"]);
         assert_eq!(
             l.config.colors,
             vec![("border".to_string(), "#112233".to_string())]
         );
         let mut c = l.config.clone();
-        c.interval_ms = 1500;
-        c.fold_pool = FoldPool::Fold;
+        c.prefs.interval_ms = 1500;
+        c.prefs.fold_pool = FoldPool::Fold;
         l.save(&c).expect("gravação");
         let text = std::fs::read_to_string(&t.file).expect("leitura");
         assert!(text.contains("# meu comentário"), "{text}");
@@ -1334,7 +1343,7 @@ mod tests {
             l.warnings
         );
         let mut c = l.config.clone();
-        c.interval_ms = 700;
+        c.prefs.interval_ms = 700;
         l.save(&c).expect("gravação sem pânico");
         let text = std::fs::read_to_string(&t.file).expect("leitura");
         assert!(
@@ -1357,16 +1366,16 @@ mod tests {
                 .expect("toml");
         let mut w = Vec::new();
         let c = from_doc(&doc, &mut w);
-        assert_eq!(c.interval_ms, DEFAULT_INTERVAL_MS);
-        assert_eq!(c.theme, "default");
-        assert_eq!(c.fold_pool, FoldPool::Auto);
+        assert_eq!(c.prefs.interval_ms, DEFAULT_INTERVAL_MS);
+        assert_eq!(c.prefs.theme, "default");
+        assert_eq!(c.prefs.fold_pool, FoldPool::Auto);
         assert!(c.colors.is_empty());
         assert_eq!(w.len(), 5, "{w:?}");
         // Nada de controle chega à tela pelo aviso.
         assert!(w.iter().all(|x| !x.chars().any(char::is_control)), "{w:?}");
         // Intervalo fora dos limites é ajustado (não recusado).
         let doc: DocumentMut = "interval_ms = 99999".parse().expect("toml");
-        assert_eq!(from_doc(&doc, &mut Vec::new()).interval_ms, 10_000);
+        assert_eq!(from_doc(&doc, &mut Vec::new()).prefs.interval_ms, 10_000);
     }
 
     #[test]
@@ -1377,15 +1386,15 @@ mod tests {
         let loc = ConfigDir::roaming(t.base.clone(), t.dir.clone());
         let mut store = Store::from_loaded(loc.load(true));
         assert!(store.writable());
-        assert_eq!(store.config().interval_ms, 500);
+        assert_eq!(store.config().prefs.interval_ms, 500);
 
         // Coalesce rajada de saves em segundo plano e preserva comentário no drop/flush.
         let mut c1 = store.config().clone();
-        c1.interval_ms = 700;
+        c1.prefs.interval_ms = 700;
         assert_eq!(store.save(&c1), None);
         let mut c2 = c1.clone();
-        c2.interval_ms = 900;
-        c2.theme = "nord".into();
+        c2.prefs.interval_ms = 900;
+        c2.prefs.theme = "nord".into();
         assert_eq!(store.save(&c2), None);
         drop(store);
         let text = std::fs::read_to_string(&t.file).expect("leitura");
@@ -1400,7 +1409,7 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(25));
         std::fs::write(&t.file, "interval_ms = 1200\n").expect("edicao externa");
         assert_eq!(store.check_reload(), Some(StoreEvent::Reloaded));
-        assert_eq!(store.config().interval_ms, 1200);
+        assert_eq!(store.config().prefs.interval_ms, 1200);
 
         // Erro de gravação reverte `config()` para o estado persistido.
         let mut store_ro = Store::from_loaded(Loaded {
@@ -1410,18 +1419,21 @@ mod tests {
             writable: true,
         });
         let bad = Config {
-            interval_ms: 1500,
+            prefs: Prefs {
+                interval_ms: 1500,
+                ..Default::default()
+            },
             ..Default::default()
         };
         let err = store_ro.save(&bad);
         assert!(matches!(err, Some(StoreEvent::SaveFailed(_))), "{err:?}");
-        assert_eq!(store_ro.config().interval_ms, DEFAULT_INTERVAL_MS);
+        assert_eq!(store_ro.config().prefs.interval_ms, DEFAULT_INTERVAL_MS);
 
         // Arquivo com erro (não gravável) ignora `save` silenciosamente.
         let mut nw = Store::in_memory(Config::default());
         assert!(!nw.writable());
         assert_eq!(nw.save(&bad), None);
-        assert_eq!(nw.config().interval_ms, DEFAULT_INTERVAL_MS);
+        assert_eq!(nw.config().prefs.interval_ms, DEFAULT_INTERVAL_MS);
     }
 
     /// Waits for the background save result.
@@ -1455,7 +1467,7 @@ mod tests {
         let mut store = Store::from_loaded(loc.load(true));
         store.idle = Duration::from_millis(50);
         let mut c = store.config().clone();
-        c.interval_ms = 700;
+        c.prefs.interval_ms = 700;
         assert_eq!(store.save(&c), None);
         assert_eq!(wait_saved(&mut store), vec![StoreEvent::Saved]);
         for _ in 0..200 {
@@ -1476,7 +1488,7 @@ mod tests {
             "worker did not exit"
         );
         assert!(!worker_running(&store));
-        c.interval_ms = 900;
+        c.prefs.interval_ms = 900;
         assert_eq!(store.save(&c), None);
         assert!(worker_running(&store));
         assert_eq!(wait_saved(&mut store), vec![StoreEvent::Saved]);
@@ -1501,27 +1513,27 @@ mod tests {
         let broken = "interval_ms = = 3\n";
         std::fs::write(&t.file, broken).expect("write");
         let mut c = store.config().clone();
-        c.interval_ms = 700;
+        c.prefs.interval_ms = 700;
         assert_eq!(store.save(&c), None);
         let ev = wait_saved(&mut store);
         assert!(
             matches!(&ev[..], [StoreEvent::SaveFailed(e)] if e.contains("syntax error")),
             "{ev:?}"
         );
-        assert_eq!(store.config().interval_ms, 500, "rolled back");
+        assert_eq!(store.config().prefs.interval_ms, 500, "rolled back");
         assert_eq!(std::fs::read_to_string(&t.file).expect("read"), broken);
         // Deepest nesting `toml_edit` accepts (saved), then far beyond it (refused): neither
         // overflows the worker's stack.
         for (depth, saved) in [(79, true), (5000, false)] {
             let deep = format!("x = {}{}\n", "[".repeat(depth), "]".repeat(depth));
             std::fs::write(&t.file, &deep).expect("write");
-            c.interval_ms += 100;
+            c.prefs.interval_ms += 100;
             assert_eq!(store.save(&c), None);
             let ev = wait_saved(&mut store);
             assert_eq!(ev == [StoreEvent::Saved], saved, "depth {depth}: {ev:?}");
         }
         std::fs::remove_file(&t.file).expect("remove");
-        c.interval_ms = 1100;
+        c.prefs.interval_ms = 1100;
         assert_eq!(store.save(&c), None);
         assert_eq!(wait_saved(&mut store), vec![StoreEvent::Saved]);
         let text = std::fs::read_to_string(&t.file).expect("read");
@@ -1542,7 +1554,7 @@ mod tests_1_1 {
         let read = |s: &str| {
             let doc: DocumentMut = s.parse().expect("toml");
             let mut warn = Vec::new();
-            (from_doc(&doc, &mut warn).language, warn.len())
+            (from_doc(&doc, &mut warn).prefs.language, warn.len())
         };
         assert_eq!(read("language = \"pt-BR\"\n"), (Lang::PtBr, 0));
         assert_eq!(read("language = \"en-US\"\n"), (Lang::EnUs, 0));
@@ -1551,8 +1563,11 @@ mod tests_1_1 {
         assert_eq!(read("language = 1\n"), (Lang::EnUs, 1));
         // O arquivo da 1ª execução traz a opção e é lido de volta igual.
         let c = Config {
-            language: Lang::PtBr,
-            ..Config::default()
+            prefs: Prefs {
+                language: Lang::PtBr,
+                ..Default::default()
+            },
+            ..Default::default()
         };
         assert_eq!(read(&template(&c)), (Lang::PtBr, 0));
     }
@@ -1565,7 +1580,7 @@ mod tests_1_1 {
         let mut warn = Vec::new();
         let c = from_doc(&doc, &mut warn);
         assert!(warn.is_empty(), "{warn:?}");
-        assert!((c.frametime_alert_ms - 16.7).abs() < 1e-9 && c.net_bytes);
+        assert!((c.prefs.frametime_alert_ms - 16.7).abs() < 1e-9 && c.prefs.net_bytes);
         // Inteiro também vale; fora da faixa ou unidade desconhecida: padrão e aviso.
         let doc: DocumentMut = "frametime_alert_ms = 2\nnet_unit = \"kbps\"\n"
             .parse()
@@ -1573,8 +1588,8 @@ mod tests_1_1 {
         let mut warn = Vec::new();
         let c = from_doc(&doc, &mut warn);
         assert_eq!(warn.len(), 2, "{warn:?}");
-        assert_eq!(c.frametime_alert_ms, DEFAULT_FRAMETIME_ALERT_MS);
-        assert!(!c.net_bytes);
+        assert_eq!(c.prefs.frametime_alert_ms, DEFAULT_FRAMETIME_ALERT_MS);
+        assert!(!c.prefs.net_bytes);
         // O arquivo criado na 1ª execução traz as duas opções e é lido de volta igual.
         let t = template(&Config::default());
         let back = from_doc(&t.parse().expect("modelo"), &mut Vec::new());
@@ -1586,15 +1601,18 @@ mod tests_1_1 {
         let read = |s: &str| {
             let doc: DocumentMut = s.parse().expect("toml");
             let mut warn = Vec::new();
-            (from_doc(&doc, &mut warn).debug, warn.len())
+            (from_doc(&doc, &mut warn).prefs.debug, warn.len())
         };
         assert_eq!(read(""), (false, 0));
         assert_eq!(read("debug = true\n"), (true, 0));
         assert_eq!(read("debug = false\n"), (false, 0));
         assert_eq!(read("debug = 1\n"), (false, 1));
         let c = Config {
-            debug: true,
-            ..Config::default()
+            prefs: Prefs {
+                debug: true,
+                ..Default::default()
+            },
+            ..Default::default()
         };
         assert_eq!(read(&template(&c)), (true, 0));
     }
@@ -1604,15 +1622,18 @@ mod tests_1_1 {
         let read = |s: &str| {
             let doc: DocumentMut = s.parse().expect("toml");
             let mut warn = Vec::new();
-            (from_doc(&doc, &mut warn).show_game, warn.len())
+            (from_doc(&doc, &mut warn).prefs.show_game, warn.len())
         };
         assert_eq!(read(""), (true, 0));
         assert_eq!(read("show_game = false\n"), (false, 0));
         assert_eq!(read("show_game = true\n"), (true, 0));
         assert_eq!(read("show_game = \"no\"\n"), (true, 1));
         let c = Config {
-            show_game: false,
-            ..Config::default()
+            prefs: Prefs {
+                show_game: false,
+                ..Default::default()
+            },
+            ..Default::default()
         };
         assert_eq!(read(&template(&c)), (false, 0));
     }
@@ -1622,7 +1643,7 @@ mod tests_1_1 {
         let read = |s: &str| {
             let doc: DocumentMut = s.parse().expect("toml");
             let mut warn = Vec::new();
-            (from_doc(&doc, &mut warn).graph_window, warn.len())
+            (from_doc(&doc, &mut warn).prefs.graph_window, warn.len())
         };
         assert_eq!(read(""), (GraphWindow::Auto, 0));
         assert_eq!(read("graph_window = \"auto\"\n"), (GraphWindow::Auto, 0));
@@ -1632,8 +1653,11 @@ mod tests_1_1 {
         assert_eq!(read("graph_window = \"30m\"\n"), (GraphWindow::Auto, 1));
         assert_eq!(read("graph_window = 5\n"), (GraphWindow::Auto, 1));
         let c = Config {
-            graph_window: GraphWindow::Min5,
-            ..Config::default()
+            prefs: Prefs {
+                graph_window: GraphWindow::Min5,
+                ..Default::default()
+            },
+            ..Default::default()
         };
         assert_eq!(read(&template(&c)), (GraphWindow::Min5, 0));
     }
@@ -1648,7 +1672,11 @@ mod tests_1_1 {
         let c = from_doc(&doc, &mut warn);
         assert!(warn.is_empty(), "{warn:?}");
         assert_eq!(
-            (c.cpu_temp_alert_c, c.gpu_temp_alert_c, c.fps_drop_alert_pct),
+            (
+                c.prefs.cpu_temp_alert_c,
+                c.prefs.gpu_temp_alert_c,
+                c.prefs.fps_drop_alert_pct
+            ),
             (85, 0, 40)
         );
         // Out of range or wrong type: defaults + 3 warnings.
@@ -1661,9 +1689,9 @@ mod tests_1_1 {
         assert_eq!(warn.len(), 3, "{warn:?}");
         assert_eq!(
             (
-                c2.cpu_temp_alert_c,
-                c2.gpu_temp_alert_c,
-                c2.fps_drop_alert_pct
+                c2.prefs.cpu_temp_alert_c,
+                c2.prefs.gpu_temp_alert_c,
+                c2.prefs.fps_drop_alert_pct
             ),
             (
                 DEFAULT_CPU_TEMP_ALERT_C,
@@ -1675,9 +1703,9 @@ mod tests_1_1 {
         let back = from_doc(&template(&c).parse().expect("tpl"), &mut Vec::new());
         assert_eq!(
             (
-                back.cpu_temp_alert_c,
-                back.gpu_temp_alert_c,
-                back.fps_drop_alert_pct
+                back.prefs.cpu_temp_alert_c,
+                back.prefs.gpu_temp_alert_c,
+                back.prefs.fps_drop_alert_pct
             ),
             (85, 0, 40)
         );
@@ -1688,14 +1716,17 @@ mod tests_1_1 {
         let read = |s: &str| {
             let doc: DocumentMut = s.parse().expect("toml");
             let mut warn = Vec::new();
-            (from_doc(&doc, &mut warn).proc_net_cols, warn.len())
+            (from_doc(&doc, &mut warn).prefs.proc_net_cols, warn.len())
         };
         assert_eq!(read(""), (true, 0));
         assert_eq!(read("proc_net_cols = false\n"), (false, 0));
         assert_eq!(read("proc_net_cols = 1\n"), (true, 1));
         let c = Config {
-            proc_net_cols: false,
-            ..Config::default()
+            prefs: Prefs {
+                proc_net_cols: false,
+                ..Default::default()
+            },
+            ..Default::default()
         };
         assert_eq!(read(&template(&c)), (false, 0));
     }
@@ -1705,15 +1736,111 @@ mod tests_1_1 {
         let read = |s: &str| {
             let doc: DocumentMut = s.parse().expect("toml");
             let mut warn = Vec::new();
-            (from_doc(&doc, &mut warn).proc_conns_col, warn.len())
+            (from_doc(&doc, &mut warn).prefs.proc_conns_col, warn.len())
         };
         assert_eq!(read(""), (false, 0));
         assert_eq!(read("proc_conns_col = true\n"), (true, 0));
         assert_eq!(read("proc_conns_col = \"yes\"\n"), (false, 1));
         let c = Config {
-            proc_conns_col: true,
-            ..Config::default()
+            prefs: Prefs {
+                proc_conns_col: true,
+                ..Default::default()
+            },
+            ..Default::default()
         };
         assert_eq!(read(&template(&c)), (true, 0));
+    }
+}
+
+#[cfg(test)]
+mod properties {
+    use super::*;
+    use crate::i18n::Lang;
+    use crate::ui::glyphs::Symbols;
+    use proptest::prelude::*;
+    use proptest::sample::select;
+
+    fn temp_alert() -> impl Strategy<Value = u32> {
+        prop_oneof![Just(0), TEMP_ALERT_RANGE]
+    }
+
+    /// Any valid configuration. The struct literals name every field, so a new option does not
+    /// compile until it is generated here (and then has to survive the round trip).
+    fn config() -> impl Strategy<Value = Config> {
+        let flags = proptest::array::uniform14(any::<bool>());
+        let choices = (
+            1..=100u64,
+            select(vec!["default", "nord", "mono", crate::ui::theme::AUTO]),
+            select(vec![FoldPool::Auto, FoldPool::Fold, FoldPool::Expand]),
+            select(vec![
+                Symbols::Auto,
+                Symbols::Sixel,
+                Symbols::Braille,
+                Symbols::Block,
+            ]),
+            select(vec![Lang::EnUs, Lang::PtBr]),
+            select(vec![
+                GraphWindow::Auto,
+                GraphWindow::Min1,
+                GraphWindow::Min5,
+                GraphWindow::Min15,
+            ]),
+        );
+        let limits = (
+            FRAMETIME_ALERT_RANGE,
+            temp_alert(),
+            temp_alert(),
+            prop_oneof![Just(0), FPS_DROP_ALERT_RANGE],
+            proptest::option::of([-4000..4000i32, -4000..4000i32, 1..4000i32, 1..4000i32]),
+        );
+        (flags, choices, limits).prop_map(|(f, c, l)| Config {
+            prefs: Prefs {
+                interval_ms: clamp_interval(c.0 * crate::engine::STEP_MS),
+                theme: c.1.into(),
+                fold_pool: c.2,
+                show_game: f[0],
+                frametime_alert_ms: l.0,
+                net_bytes: f[1],
+                mouse: f[2],
+                start_maximized: f[3],
+                graph_symbols: c.3,
+                color_usage_pct: f[4],
+                language: c.4,
+                check_updates: f[5],
+                debug: f[6],
+                proc_user_col: f[7],
+                proc_disk_col: f[8],
+                proc_conns_col: f[9],
+                proc_net_cols: f[10],
+                proc_path_col: f[11],
+                graph_window: c.5,
+                cpu_temp_alert_c: l.1,
+                gpu_temp_alert_c: l.2,
+                fps_drop_alert_pct: l.3,
+            },
+            rtss_ignored: Config::default().rtss_ignored,
+            colors: Vec::new(),
+            remember_window: f[12],
+            window_rect: l.4.map(|[x, y, w, h]| [x, y, x + w, y + h]),
+        })
+    }
+
+    proptest! {
+        /// Whatever the interface saves is read back: over an existing file, and in the file
+        /// written on the first run.
+        #[test]
+        fn any_configuration_survives_save_and_load(c in config()) {
+            let mut doc: DocumentMut = template(&Config::default()).parse().expect("template");
+            update_doc(&mut doc, &c);
+            let saved: DocumentMut = doc.to_string().parse().expect("saved file");
+            let mut warn = Vec::new();
+            prop_assert_eq!(from_doc(&saved, &mut warn), c.clone());
+            prop_assert!(warn.is_empty(), "{:?}", warn);
+
+            let first: DocumentMut = template(&c).parse().expect("first file");
+            // The window position is not part of the first file.
+            let c = Config { window_rect: None, ..c };
+            prop_assert_eq!(from_doc(&first, &mut warn), c);
+        }
     }
 }

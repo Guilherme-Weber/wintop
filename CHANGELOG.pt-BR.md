@@ -20,6 +20,8 @@ Todas as mudanças relevantes do projeto. Formato baseado em
 - **Atualização portátil sem o marcador `.portable`:** atualizar uma cópia portátil que tinha
   perdido o marcador do próprio terminal não o gravava de novo quando a versão do terminal era a
   mesma.
+- **Tema perdido com `NO_COLOR`:** com a variável `NO_COLOR` definida, salvar qualquer outra opção
+  trocava o tema configurado por `mono` no `config.toml`.
 - O título `active` do gráfico de discos aparecia em inglês na interface em português.
 
 ## [1.12.2] - 2026-12-24

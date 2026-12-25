@@ -9,11 +9,10 @@ use super::gpu_detail::GpuDetailUi;
 use super::options_modal::{OptionsFocus, OptionsSection, OptionsUi, apply_item};
 use super::proc_detail::ProcDetailUi;
 use super::table::{TableInput, TableOps};
-use super::{ApplyScope, Modal, ModalHit, Prefs, RuntimeJob, SensorsView, State, Tab, UpdateUi};
+use super::{ApplyScope, Modal, ModalHit, RuntimeJob, SensorsView, State, Tab, UpdateUi};
 use crate::collect::proc_ctl::{Priority, ProcTarget};
-use crate::config::Config;
+use crate::config::{Config, Prefs};
 use crate::engine::{Engine, STEP_MS, Seen, clamp_interval};
-use crate::ui::theme;
 
 /// What decides which lines the game box shows and the VRAM legend's game category: when it
 /// changes on an FPS tick, the Sixel graphs move.
@@ -182,44 +181,10 @@ impl State {
 
     /// Sincroniza os campos do estado vindos do config (abertura e recarregamento).
     pub(in crate::ui) fn sync_config(&mut self, c: &Config, warnings: &[String], no_color: bool) {
-        self.set_prefs(Prefs {
-            interval_ms: clamp_interval(c.interval_ms),
-            theme: theme::build_with_no_color(&c.theme, &c.colors, no_color)
-                .name
-                .to_string(),
-            fold_pool: c.fold_pool.as_option(),
-            show_game: c.show_game,
-            frametime_alert_ms: c.frametime_alert_ms,
-            net_bytes: c.net_bytes,
-            mouse: c.mouse,
-            start_maximized: c.start_maximized,
-            graph_symbols: c.graph_symbols,
-            color_usage_pct: c.color_usage_pct,
-            language: c.language,
-            check_updates: c.check_updates,
-            debug: c.debug,
-            proc_user_col: c.proc_user_col,
-            proc_disk_col: c.proc_disk_col,
-            proc_conns_col: c.proc_conns_col,
-            proc_net_cols: c.proc_net_cols,
-            proc_path_col: c.proc_path_col,
-            graph_window: c.graph_window,
-            cpu_temp_alert_c: c.cpu_temp_alert_c,
-            gpu_temp_alert_c: c.gpu_temp_alert_c,
-            fps_drop_alert_pct: c.fps_drop_alert_pct,
-        });
-        self.leave_hidden_sort();
+        self.prefs.clone_from(&c.prefs);
+        self.forced_mono = no_color;
+        self.settle_prefs();
         self.notice = warnings.first().cloned();
-    }
-
-    /// Goes back to the default order (CPU) when the Processes table is sorted by a column that
-    /// was just hidden: no header would show the order, and the network and socket columns are
-    /// not even collected while hidden.
-    fn leave_hidden_sort(&mut self) {
-        if !self.proc_table.sort.shown(self) {
-            self.proc_table.sort = super::procs_tab::ProcSort::default();
-            self.proc_table.reverse = false;
-        }
     }
 
     /// Valores do config editado com o wintop aberto: atualiza o estado e devolve os efeitos.
@@ -230,24 +195,52 @@ impl State {
         no_color: bool,
     ) -> Vec<Effect> {
         self.sync_config(c, warnings, no_color);
-        let mut effects = vec![Effect::SetDebug(c.debug)];
+        let mut effects = self.pref_effects(None, &c.colors);
         if !warnings.is_empty() {
-            effects.push(Effect::LogConfigWarnings(warnings.to_vec()));
+            // After `SetDebug`, so the log is already on (or off).
+            effects.insert(1, Effect::LogConfigWarnings(warnings.to_vec()));
         }
-        effects.extend([
-            Effect::SetTheme {
-                name: c.theme.clone(),
-                colors: c.colors.clone(),
-                honor_no_color: true,
-            },
-            Effect::SetInterval(self.interval_ms),
-            Effect::SetLanguage(c.language),
-            Effect::SetGraphSymbols(c.graph_symbols),
-            Effect::SetRtssIgnored(c.rtss_ignored.clone()),
-            Effect::SetMouse(c.mouse),
-            // `proc_conns_col` edited in the file changes what the slow thread collects.
-            Effect::SetView(self.view()),
-        ]);
+        effects.push(Effect::SetRtssIgnored(c.rtss_ignored.clone()));
+        // A column edited in the file changes what the slow thread collects.
+        effects.push(Effect::SetView(self.view()));
+        effects
+    }
+
+    /// What the engine, the terminal and the globals must be told about the preferences: all of
+    /// it (`before = None`: the file was reloaded, `NO_COLOR` still rules) or what a key or click
+    /// changed. The single list of preferences with an effect outside `State`.
+    fn pref_effects(
+        &self,
+        before: Option<(&Prefs, bool)>,
+        colors: &[(String, String)],
+    ) -> Vec<Effect> {
+        let p = &self.prefs;
+        let changed = |same: fn(&Prefs, &Prefs) -> bool| before.is_none_or(|(b, _)| !same(b, p));
+        let mut effects = Vec::new();
+        if changed(|a, b| a.debug == b.debug) {
+            effects.push(Effect::SetDebug(p.debug));
+        }
+        if changed(|a, b| a.theme == b.theme)
+            || before.is_some_and(|(_, mono)| mono != self.forced_mono)
+        {
+            effects.push(Effect::SetTheme {
+                name: p.theme.clone(),
+                colors: colors.to_vec(),
+                honor_no_color: before.is_none(),
+            });
+        }
+        if changed(|a, b| a.interval_ms == b.interval_ms) {
+            effects.push(Effect::SetInterval(p.interval_ms));
+        }
+        if changed(|a, b| a.language == b.language) {
+            effects.push(Effect::SetLanguage(p.language));
+        }
+        if changed(|a, b| a.graph_symbols == b.graph_symbols) {
+            effects.push(Effect::SetGraphSymbols(p.graph_symbols));
+        }
+        if changed(|a, b| a.mouse == b.mouse) {
+            effects.push(Effect::SetMouse(p.mouse));
+        }
         effects
     }
 
@@ -292,36 +285,14 @@ impl State {
         colors: &[(String, String)],
         action: impl FnOnce(&mut Self) -> (bool, Vec<Effect>),
     ) -> (bool, Vec<Effect>) {
-        let (before, view) = (self.prefs(), self.view());
+        let (before, mono, view) = (self.prefs.clone(), self.forced_mono, self.view());
         let (dirty, mut effects) = action(self);
-        self.leave_hidden_sort();
-        let after = self.prefs();
-        if after.interval_ms != before.interval_ms {
-            effects.push(Effect::SetInterval(after.interval_ms));
-        }
-        if after.theme != before.theme {
-            effects.push(Effect::SetTheme {
-                name: after.theme.clone(),
-                colors: colors.to_vec(),
-                honor_no_color: false,
-            });
-        }
-        if after.mouse != before.mouse {
-            effects.push(Effect::SetMouse(after.mouse));
-        }
-        if after.debug != before.debug {
-            effects.push(Effect::SetDebug(after.debug));
-        }
-        if after.language != before.language {
-            effects.push(Effect::SetLanguage(after.language));
-        }
-        if after.graph_symbols != before.graph_symbols {
-            effects.push(Effect::SetGraphSymbols(after.graph_symbols));
-        }
+        self.settle_prefs();
+        effects.extend(self.pref_effects(Some((&before, mono)), colors));
         if self.view() != view {
             effects.push(Effect::SetView(self.view()));
         }
-        if after != before {
+        if self.prefs != before {
             effects.push(Effect::SaveConfig);
         }
         (dirty, effects)
@@ -583,10 +554,12 @@ impl State {
                 KeyCode::Char('?') => self.modal = Modal::Help { offset: 0, max: 0 },
                 KeyCode::Char('p' | ' ') => self.paused = !self.paused,
                 KeyCode::Char('+' | '=') => {
-                    self.interval_ms = clamp_interval(self.interval_ms.saturating_add(STEP_MS));
+                    self.prefs.interval_ms =
+                        clamp_interval(self.prefs.interval_ms.saturating_add(STEP_MS));
                 }
                 KeyCode::Char('-' | '_') => {
-                    self.interval_ms = clamp_interval(self.interval_ms.saturating_sub(STEP_MS));
+                    self.prefs.interval_ms =
+                        clamp_interval(self.prefs.interval_ms.saturating_sub(STEP_MS));
                 }
                 KeyCode::Char('o') => effects.push(Effect::OpenLocation(target)),
                 KeyCode::Char('c') => {
@@ -657,10 +630,12 @@ impl State {
                 KeyCode::Char('?') => self.modal = Modal::Help { offset: 0, max: 0 },
                 KeyCode::Char('p' | ' ') => self.paused = !self.paused,
                 KeyCode::Char('+' | '=') => {
-                    self.interval_ms = clamp_interval(self.interval_ms.saturating_add(STEP_MS));
+                    self.prefs.interval_ms =
+                        clamp_interval(self.prefs.interval_ms.saturating_add(STEP_MS));
                 }
                 KeyCode::Char('-' | '_') => {
-                    self.interval_ms = clamp_interval(self.interval_ms.saturating_sub(STEP_MS));
+                    self.prefs.interval_ms =
+                        clamp_interval(self.prefs.interval_ms.saturating_sub(STEP_MS));
                 }
                 KeyCode::Char('o') => effects.push(Effect::OpenLocation(target)),
                 KeyCode::Char('y') => {
@@ -733,10 +708,12 @@ impl State {
                 effects.push(Effect::Quit);
             }
             KeyCode::Char('+' | '=') => {
-                self.interval_ms = clamp_interval(self.interval_ms.saturating_add(STEP_MS));
+                self.prefs.interval_ms =
+                    clamp_interval(self.prefs.interval_ms.saturating_add(STEP_MS));
             }
             KeyCode::Char('-' | '_') => {
-                self.interval_ms = clamp_interval(self.interval_ms.saturating_sub(STEP_MS));
+                self.prefs.interval_ms =
+                    clamp_interval(self.prefs.interval_ms.saturating_sub(STEP_MS));
             }
             KeyCode::Char('r') => {
                 self.reset_session();

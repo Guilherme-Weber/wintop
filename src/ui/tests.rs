@@ -2209,7 +2209,7 @@ fn pt_br_sem_texto_esquecido() {
         // All 5 sections of the Options menu in pt-BR (wide and narrow).
         for sec in view::OptionsSection::ALL {
             let mut st = filled();
-            st.theme_name = "default".into();
+            st.prefs.theme = "default".into();
             st.modal = view::Modal::Options(view::OptionsUi {
                 section: sec,
                 focus: view::OptionsFocus::Items,
@@ -2962,7 +2962,7 @@ fn membros_do_pool_ficam_logo_abaixo_do_disco_virtual_antes_dos_pendrives() {
         disk(11, "SanDisk USB", &[], Bus::Usb, false, false),
     ]);
     st.push_fast(f);
-    st.fold_pool = Some(false);
+    st.prefs.fold_pool = crate::config::FoldPool::Expand;
     let out = render(&mut st, 160, 60);
     let pos = |needle: &str| {
         out.find(needle)
@@ -3018,7 +3018,7 @@ fn each_storage_space_lists_its_own_members() {
     f.disks = Ok(disks);
     st.push_fast(f);
     st.push_slow(s);
-    st.fold_pool = Some(false);
+    st.prefs.fold_pool = crate::config::FoldPool::Expand;
     let out = render(&mut st, 160, 60);
     let mut rest = out.as_str();
     for row in [
@@ -3037,7 +3037,7 @@ fn each_storage_space_lists_its_own_members() {
     }
     assert!(!out.contains("─ d3 Member 3"), "{out}");
 
-    st.fold_pool = Some(true);
+    st.prefs.fold_pool = crate::config::FoldPool::Fold;
     let out = render(&mut st, 160, 60);
     assert!(out.contains("F: Space (2 members)"), "{out}");
     assert!(out.contains("G: Space (1 members)"), "{out}");
@@ -3048,7 +3048,7 @@ fn each_storage_space_lists_its_own_members() {
 #[test]
 fn options_menu_renders_and_records_hitboxes() {
     let mut st = filled();
-    st.theme_name = "default".into();
+    st.prefs.theme = "default".into();
     st.modal = view::Modal::Options(view::OptionsUi::default());
     let en = render(&mut st, 120, 30);
     assert!(st.hits.options_btn.is_some(), "tab bar button missing");
@@ -3059,13 +3059,13 @@ fn options_menu_renders_and_records_hitboxes() {
     insta::assert_snapshot!("options_menu", en);
 
     let mut st_pt = filled();
-    st_pt.theme_name = "default".into();
-    st_pt.language = crate::i18n::Lang::PtBr;
+    st_pt.prefs.theme = "default".into();
+    st_pt.prefs.language = crate::i18n::Lang::PtBr;
     st_pt.modal = view::Modal::Options(view::OptionsUi::default());
     insta::assert_snapshot!("options_menu_pt_br", pt_br(st_pt, 120, 30));
 
     let mut st_narrow = filled();
-    st_narrow.theme_name = "default".into();
+    st_narrow.prefs.theme = "default".into();
     st_narrow.modal = view::Modal::Options(view::OptionsUi {
         section: view::OptionsSection::UpdatesDebug,
         focus: view::OptionsFocus::Items,
@@ -3161,7 +3161,7 @@ fn proc_detail_modal_renders_and_records_hitboxes() {
 
     // Enabling proc_conns_col displays the sortable Conns column on Processes tab.
     let mut st_conns = tab_state(view::Tab::Processes);
-    st_conns.proc_conns_col = true;
+    st_conns.prefs.proc_conns_col = true;
     let out = render(&mut st_conns, 160, 16);
     assert!(out.contains("Conns"), "missing Conns header:\n{out}");
 }
@@ -3226,7 +3226,7 @@ fn gpu_detail_drawer_renders_and_records_hitboxes() {
 #[test]
 fn path_column_shows_executable_path_and_name_stays_short() {
     let mut st = tab_state(view::Tab::Processes);
-    assert!(st.proc_path_col, "on by default");
+    assert!(st.prefs.proc_path_col, "on by default");
     let wide = render(&mut st, 230, 16);
     insta::assert_snapshot!("processes_path_column", wide);
     assert!(wide.contains("Path"), "{wide}");
@@ -3246,12 +3246,12 @@ fn path_column_shows_executable_path_and_name_stays_short() {
         "dropped first:\n{narrow}"
     );
 
-    st.proc_path_col = false;
+    st.prefs.proc_path_col = false;
     let off = render(&mut st, 230, 16);
     assert!(!off.contains("Mozilla Firefox"), "{off}");
 
     let mut st_pt = tab_state(view::Tab::Processes);
-    st_pt.language = crate::i18n::Lang::PtBr;
+    st_pt.prefs.language = crate::i18n::Lang::PtBr;
     let pt = pt_br(st_pt, 230, 16);
     assert!(pt.contains("Caminho"), "{pt}");
 }
@@ -3262,7 +3262,7 @@ fn path_column_shows_executable_path_and_name_stays_short() {
 fn full_process_info_only_when_shown() {
     let mut st = tab_state(view::Tab::Processes);
     assert!(st.view().full_procs);
-    st.proc_path_col = false;
+    st.prefs.proc_path_col = false;
     assert!(
         st.view().full_procs,
         "Processes tab always (user, disk, detail)"
@@ -3272,7 +3272,7 @@ fn full_process_info_only_when_shown() {
         !st.view().full_procs,
         "GPU tab without Path column: class 5"
     );
-    st.proc_path_col = true;
+    st.prefs.proc_path_col = true;
     assert!(st.view().full_procs);
     st.set_tab(view::Tab::Overview);
     assert!(!st.view().full_procs);
@@ -3307,7 +3307,7 @@ fn unseen_lists_are_not_collected() {
 fn conns_column_drives_collection_and_shows_table_failure() {
     let mut st = tab_state(view::Tab::Processes);
     assert!(!st.view().conns, "column off by default: no socket tables");
-    st.proc_conns_col = true;
+    st.prefs.proc_conns_col = true;
     assert!(st.view().conns);
     st.set_tab(view::Tab::Gpu);
     assert!(!st.view().conns, "GPU tab never shows the column");
@@ -3315,7 +3315,10 @@ fn conns_column_drives_collection_and_shows_table_failure() {
 
     // `proc_conns_col` edited in config.toml reaches the engine through `SetView`.
     let cfg = crate::config::Config {
-        proc_conns_col: true,
+        prefs: crate::config::Prefs {
+            proc_conns_col: true,
+            ..Default::default()
+        },
         ..Default::default()
     };
     let eff = st.apply_config(&cfg, &[], false);
@@ -3336,9 +3339,9 @@ fn conns_column_drives_collection_and_shows_table_failure() {
     let before = view::failing_sources(&st);
     st.push_slow(s);
     assert_eq!(view::failing_sources(&st), before + 1, "footer count");
-    st.proc_conns_col = false;
+    st.prefs.proc_conns_col = false;
     assert_eq!(view::failing_sources(&st), before, "hidden column");
-    st.proc_conns_col = true;
+    st.prefs.proc_conns_col = true;
     let out = render(&mut st, 160, 16);
     assert!(
         out.contains("connections: GetExtendedTcpTable(2): error 87"),
@@ -3372,14 +3375,14 @@ fn network_columns_drive_collection_and_show_failure() {
             .expect("game row")
             .to_string()
     };
-    st.net_bytes = false;
+    st.prefs.net_bytes = false;
     let out = render(&mut st, 160, 16);
     assert!(out.contains("Net in") && out.contains("Net out"), "{out}");
     assert!(
         row(&out).contains("2.9 Mbps") && row(&out).contains("112.0 Kbps"),
         "{out}"
     );
-    st.net_bytes = true;
+    st.prefs.net_bytes = true;
     let out = render(&mut st, 160, 16);
     assert!(
         row(&out).contains("355.5 KB/s") && row(&out).contains("13.7 KB/s"),
@@ -3413,7 +3416,7 @@ fn network_columns_drive_collection_and_show_failure() {
     assert!(out.contains("network: StartTrace: denied"), "{out}");
     assert!(row(&out).contains("fail"), "{out}");
 
-    st.proc_net_cols = false;
+    st.prefs.proc_net_cols = false;
     assert!(!st.view().net, "hidden columns: no session");
     let out = render(&mut st, 160, 16);
     assert!(
@@ -3437,7 +3440,7 @@ fn hiding_the_sorted_column_goes_back_to_the_default_order() {
     // Options > Processes > the last column.
     let _ = st.on_key(key(KeyCode::F(2)), &[], false);
     let _ = st.on_key(key(KeyCode::Char('3')), &[], false);
-    while st.proc_path_col {
+    while st.prefs.proc_path_col {
         let _ = st.on_key(key(KeyCode::Enter), &[], false);
         let _ = st.on_key(key(KeyCode::Down), &[], false);
     }
@@ -3446,7 +3449,10 @@ fn hiding_the_sorted_column_goes_back_to_the_default_order() {
 
     st.proc_table.sort = view::ProcSort::NetIn;
     let cfg = crate::config::Config {
-        proc_net_cols: false,
+        prefs: crate::config::Prefs {
+            proc_net_cols: false,
+            ..Default::default()
+        },
         ..Default::default()
     };
     let _ = st.apply_config(&cfg, &[], false);
@@ -3457,16 +3463,16 @@ fn hiding_the_sorted_column_goes_back_to_the_default_order() {
 fn graph_window_cycle_and_thermal_margin_render() {
     use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     let mut st = tab_state(view::Tab::Overview);
-    assert_eq!(st.graph_window, crate::config::GraphWindow::Auto);
+    assert_eq!(st.prefs.graph_window, crate::config::GraphWindow::Auto);
     let key_w = KeyEvent::new(KeyCode::Char('w'), KeyModifiers::NONE);
 
     // Cycle Auto -> 1m -> 5m -> 15m -> Auto, each emitting SaveConfig.
     let (_, eff) = st.on_key(key_w, &[], false);
-    assert_eq!(st.graph_window, crate::config::GraphWindow::Min1);
+    assert_eq!(st.prefs.graph_window, crate::config::GraphWindow::Min1);
     assert!(eff.contains(&view::Effect::SaveConfig));
 
     let (_, eff) = st.on_key(key_w, &[], false);
-    assert_eq!(st.graph_window, crate::config::GraphWindow::Min5);
+    assert_eq!(st.prefs.graph_window, crate::config::GraphWindow::Min5);
     assert!(eff.contains(&view::Effect::SaveConfig));
 
     let out = render(&mut st, 140, 36);
@@ -3769,7 +3775,7 @@ fn capturas_da_documentacao() {
     events.clock = "20:15:42".into();
     shots.push(("events", events, 120, 22));
     let mut options = filled();
-    options.theme_name = "default".into();
+    options.prefs.theme = "default".into();
     options.clock = "20:15:42".into();
     options.modal = view::Modal::Options(view::OptionsUi::default());
     shots.push(("options", options, 120, 30));
@@ -4224,7 +4230,7 @@ fn usage_pct_color_toggle_applies_consistently_across_panels() {
     // Enabled: CPU total, per-core C15 (90%), GPU main (73%), GPU encode (73%), and Disk act (21%)
     // all receive gradient colors instead of plain `th.text`.
     let mut st_on = filled();
-    st_on.color_usage_pct = true;
+    st_on.prefs.color_usage_pct = true;
     let mut t_on = Terminal::new(TestBackend::new(210, 52)).expect("term");
     t_on.draw(|f| view::draw(f, &mut st_on)).expect("draw");
     let b_on = t_on.backend().buffer();
@@ -4238,7 +4244,7 @@ fn usage_pct_color_toggle_applies_consistently_across_panels() {
 
     // Disabled: every one of those usage percentages uses plain `th.text`.
     let mut st_off = filled();
-    st_off.color_usage_pct = false;
+    st_off.prefs.color_usage_pct = false;
     let mut t_off = Terminal::new(TestBackend::new(210, 52)).expect("term");
     t_off.draw(|f| view::draw(f, &mut st_off)).expect("draw");
     let b_off = t_off.backend().buffer();

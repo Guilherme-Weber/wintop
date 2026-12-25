@@ -403,7 +403,7 @@ pub(super) fn draw_gpu_tab(frame: &mut Frame<'_>, area: Rect, st: &mut State) {
         let table_h = inner.height.saturating_sub(head_h + 1 + detail_h);
         (detail, detail_h, table_h)
     };
-    let cols = gpu_cols(unified_video, st.proc_path_col);
+    let cols = gpu_cols(unified_video, st.prefs.proc_path_col);
     let widths = super::table::fit(&cols, inner.width);
     // CPU%, RAM and Path come from the process list: the PID map only when one of them shows.
     let procs: HashMap<u32, &Proc> = match st.procs.as_deref() {

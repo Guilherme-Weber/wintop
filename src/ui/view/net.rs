@@ -98,13 +98,13 @@ pub(super) fn draw_net(frame: &mut Frame<'_>, area: Rect, st: &State) {
         spans.push(Span::styled(prefix, Style::new().fg(color)));
         spans.push(faded(
             metric_styled(m, color, |v| {
-                let s = net_rate(st.net_bytes, *v);
+                let s = net_rate(st.prefs.net_bytes, *v);
                 if padded { format!("{s:>RATE_W$}") } else { s }
             }),
             m.as_ref().is_ok_and(|v| *v < 1.0),
         ));
         if let Some((_, hi)) = mm.copied().and_then(MinMax::get) {
-            let s = net_rate(st.net_bytes, hi);
+            let s = net_rate(st.prefs.net_bytes, hi);
             if padded {
                 spans.push(label(&format!("  max {s:>RATE_W$}")));
             } else {
@@ -247,13 +247,13 @@ pub(super) fn draw_net(frame: &mut Frame<'_>, area: Rect, st: &State) {
             let n_samples = usize::from(inner.width) * 2;
             let peak = |m: &HashMap<String, Series>| {
                 m.get(&n.alias).map_or(0.0, |s| {
-                    s.window_max(st.graph_window, st.interval_ms, n_samples)
+                    s.window_max(st.prefs.graph_window, st.prefs.interval_ms, n_samples)
                 })
             };
             let scale = peak(&st.send).max(peak(&st.recv)).max(NET_FLOOR);
             (
                 scale,
-                label(&format!("scale {}", net_rate(st.net_bytes, scale))),
+                label(&format!("scale {}", net_rate(st.prefs.net_bytes, scale))),
             )
         });
         let scale_inline = scale.as_ref().is_some_and(|(_, s)| {
@@ -310,8 +310,8 @@ pub(super) fn draw_net(frame: &mut Frame<'_>, area: Rect, st: &State) {
                 if let Some(s) = series {
                     let rect = Rect::new(inner.x, top, inner.width, h).intersection(inner);
                     let pts = s.window_samples(
-                        st.graph_window,
-                        st.interval_ms,
+                        st.prefs.graph_window,
+                        st.prefs.interval_ms,
                         usize::from(rect.width) * 2,
                     );
                     // Linha de base apagada no meio: placa parada continua com o eixo visível.

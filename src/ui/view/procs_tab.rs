@@ -71,11 +71,11 @@ impl ProcSort {
     /// Whether the column is on screen (the optional ones follow the preferences).
     pub(super) fn shown(self, st: &State) -> bool {
         match self {
-            Self::User => st.proc_user_col,
-            Self::Disk => st.proc_disk_col,
-            Self::NetIn | Self::NetOut => st.proc_net_cols,
-            Self::Conns => st.proc_conns_col,
-            Self::Path => st.proc_path_col,
+            Self::User => st.prefs.proc_user_col,
+            Self::Disk => st.prefs.proc_disk_col,
+            Self::NetIn | Self::NetOut => st.prefs.proc_net_cols,
+            Self::Conns => st.prefs.proc_conns_col,
+            Self::Path => st.prefs.proc_path_col,
             _ => true,
         }
     }
@@ -87,7 +87,7 @@ fn proc_cols(st: &State) -> [Col; 15] {
     [
         col("PID", 7, true, 0),
         flex("Name", 16),
-        if st.proc_user_col {
+        if st.prefs.proc_user_col {
             col("User", 16, false, 5)
         } else {
             hidden()
@@ -97,29 +97,29 @@ fn proc_cols(st: &State) -> [Col; 15] {
         col_center("Commit", 10, 4),
         col("Threads", 8, true, 3),
         col("Handles", 8, true, 6),
-        if st.proc_disk_col {
+        if st.prefs.proc_disk_col {
             col_center("Disk", 11, 1)
         } else {
             hidden()
         },
         col_center("Read", 11, 2),
         col_center("Write", 11, 3),
-        if st.proc_net_cols {
+        if st.prefs.proc_net_cols {
             col_center("Net in", 11, 1)
         } else {
             hidden()
         },
-        if st.proc_net_cols {
+        if st.prefs.proc_net_cols {
             col_center("Net out", 11, 1)
         } else {
             hidden()
         },
-        if st.proc_conns_col {
+        if st.prefs.proc_conns_col {
             col_center("Conns", 7, 5)
         } else {
             hidden()
         },
-        if st.proc_path_col {
+        if st.prefs.proc_path_col {
             fill("Path", 20, 7)
         } else {
             hidden()
@@ -346,6 +346,7 @@ pub(super) fn draw_processes(frame: &mut Frame<'_>, area: Rect, st: &mut State) 
             // Socket tables that could not be read: the `Conns` cells turn red and the cause goes to
             // the header (a cell has no room for it).
             let conns_err = st
+                .prefs
                 .proc_conns_col
                 .then(|| {
                     st.slow
@@ -359,6 +360,7 @@ pub(super) fn draw_processes(frame: &mut Frame<'_>, area: Rect, st: &mut State) 
                 .flatten();
             // The ETW network session: same treatment.
             let net_err = st
+                .prefs
                 .proc_net_cols
                 .then(|| st.slow.as_ref()?.proc_net.as_ref()?.as_ref().err().cloned())
                 .flatten();
@@ -383,7 +385,7 @@ pub(super) fn draw_processes(frame: &mut Frame<'_>, area: Rect, st: &mut State) 
             frame.render_widget(block, table_area);
             let cols = proc_cols(st);
             let game = game_pid(st);
-            let net_bytes = st.net_bytes;
+            let net_bytes = st.prefs.net_bytes;
             render_table(
                 frame,
                 inner,

@@ -14,41 +14,9 @@ use super::proc_detail::{DetailCmd, DetailConns, DetailPath, ProcDetailUi};
 use super::procs_tab::{self, ProcSort};
 use super::table::{TableOps, TableState};
 use crate::collect::proc_ctl::{AffinityInfo, Priority, ProcTarget, subtree_targets};
-use crate::config::GraphWindow;
-use crate::i18n::Lang;
+use crate::config::{GraphWindow, Prefs};
 use crate::model::{Disk, DiskTemp, Fast, Fps, Gpu, GpuProc, GpuSlow, Metric, Proc, Slow, View};
-use crate::ui::glyphs::Symbols;
 use crate::ui::widgets::Samples;
-
-/// Preferences editable from the UI (Options menu and +/-) and persisted to `config.toml`.
-/// The controller compares before and after each key or click (`derive_effects`) to emit runtime
-/// effects and save.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Prefs {
-    pub interval_ms: u64,
-    pub theme: String,
-    /// Storage Space member folding (`None` = auto).
-    pub fold_pool: Option<bool>,
-    pub show_game: bool,
-    pub frametime_alert_ms: f64,
-    pub net_bytes: bool,
-    pub mouse: bool,
-    pub start_maximized: bool,
-    pub graph_symbols: Symbols,
-    pub color_usage_pct: bool,
-    pub language: Lang,
-    pub check_updates: bool,
-    pub debug: bool,
-    pub proc_user_col: bool,
-    pub proc_disk_col: bool,
-    pub proc_conns_col: bool,
-    pub proc_net_cols: bool,
-    pub proc_path_col: bool,
-    pub graph_window: GraphWindow,
-    pub cpu_temp_alert_c: u32,
-    pub gpu_temp_alert_c: u32,
-    pub fps_drop_alert_pct: u32,
-}
 
 /// Leitura de temperatura/SMART da thread lenta, ligada ao disco da coleta rápida.
 #[derive(Clone, Copy)]
@@ -776,10 +744,12 @@ pub struct State {
     pub fast: Option<Arc<Fast>>,
     pub slow: Option<Arc<Slow>>,
     pub fps: Option<Arc<Fps>>,
-    pub interval_ms: u64,
+    /// What the interface changes and saves to `config.toml` (the same value `Config` holds).
+    pub prefs: Prefs,
+    /// `NO_COLOR` keeps the interface monochrome until the user picks a theme; `prefs.theme` stays
+    /// as configured, so saving another option does not write "mono" over it.
+    pub forced_mono: bool,
     pub tab: Tab,
-    /// Membros do Storage Space recolhidos: `None` = automático (recolhe se não couberem).
-    pub fold_pool: Option<bool>,
     /// Relógio da barra de abas (vem de fora: o desenho é puro).
     pub clock: String,
     pub(super) cpu: Series,
@@ -822,8 +792,6 @@ pub struct State {
     pub hits: Hits,
     /// Caixa da aba Geral ampliada para a aba inteira (tecla `z`).
     zoom: Option<Zoom>,
-    /// Esconder a caixa de jogo (FPS e frametime) na aba Geral (tecla `f`).
-    hide_game: bool,
     /// Aba Sensores: deslocamento e estado de rolagem do último desenho.
     pub sensors: SensorScroll,
     /// Aba Sensores: divisão tabela+gráficos, só gráficos ou só tabela (tecla `z`).
@@ -850,29 +818,8 @@ pub struct State {
     pub modal: Modal,
     /// Mensagem curta de uma ação (fim de processo).
     pub toast: Option<Toast>,
-    /// Do config (valem na hora quando o arquivo muda ou pelo menu de opções).
-    pub frametime_alert_ms: f64,
-    pub net_bytes: bool,
-    pub mouse: bool,
-    pub start_maximized: bool,
-    pub graph_symbols: Symbols,
-    pub color_usage_pct: bool,
-    pub language: Lang,
-    pub check_updates: bool,
-    pub debug: bool,
-    pub proc_user_col: bool,
-    pub proc_disk_col: bool,
-    pub proc_conns_col: bool,
-    pub proc_net_cols: bool,
-    pub proc_path_col: bool,
-    pub graph_window: GraphWindow,
-    pub cpu_temp_alert_c: u32,
-    pub gpu_temp_alert_c: u32,
-    pub fps_drop_alert_pct: u32,
     /// Taxa de atualização do monitor principal (teto do gráfico de FPS); vem de fora.
     pub refresh_hz: Option<u32>,
-    /// Tema atual (menu de opções, gravado no config).
-    pub theme_name: String,
     /// Aviso da configuração (arquivo com erro, gravação recusada), no rodapé.
     pub notice: Option<String>,
     /// Por PID, com o nome do processo lido (PID reaproveitado por outro não herda o resultado).
@@ -890,20 +837,20 @@ pub(super) type OverviewTopKey = (u16, u16, bool, u16, usize, bool);
 impl State {
     pub fn new(interval_ms: u64) -> Self {
         Self {
-            interval_ms,
-            frametime_alert_ms: crate::config::DEFAULT_FRAMETIME_ALERT_MS,
-            mouse: true,
-            start_maximized: true,
-            color_usage_pct: true,
-            check_updates: true,
-            proc_user_col: true,
-            proc_disk_col: true,
-            proc_net_cols: true,
-            proc_path_col: true,
-            cpu_temp_alert_c: crate::config::DEFAULT_CPU_TEMP_ALERT_C,
-            gpu_temp_alert_c: crate::config::DEFAULT_GPU_TEMP_ALERT_C,
-            fps_drop_alert_pct: crate::config::DEFAULT_FPS_DROP_ALERT_PCT,
+            prefs: Prefs {
+                interval_ms,
+                ..Prefs::default()
+            },
             ..Default::default()
+        }
+    }
+
+    /// The theme in use, as shown in the Options menu.
+    pub fn theme_name(&self) -> &str {
+        if self.forced_mono {
+            "mono"
+        } else {
+            &self.prefs.theme
         }
     }
 
@@ -962,7 +909,7 @@ impl State {
     }
 
     pub fn set_zoom(&mut self, z: Option<Zoom>) {
-        self.zoom = if self.hide_game && z == Some(Zoom::Game) {
+        self.zoom = if self.hide_game() && z == Some(Zoom::Game) {
             None
         } else {
             z
@@ -970,11 +917,11 @@ impl State {
     }
 
     pub fn cycle_zoom(&mut self) {
-        self.zoom = Zoom::next(self.zoom, self.hide_game);
+        self.zoom = Zoom::next(self.zoom, self.hide_game());
     }
 
     pub fn hide_game(&self) -> bool {
-        self.hide_game
+        !self.prefs.show_game
     }
 
     pub(super) fn active_table_mut(&mut self) -> Option<&mut dyn TableOps> {
@@ -987,69 +934,23 @@ impl State {
 
     /// Tecla `f`: esconde ou mostra a caixa de jogo (FPS e frametime) na aba Geral.
     pub fn toggle_game(&mut self) {
-        self.set_hide_game(!self.hide_game);
+        self.prefs.show_game = !self.prefs.show_game;
+        self.settle_prefs();
     }
 
-    /// Sem a caixa de jogo, o zoom não fica nela (a única regra das preferências).
-    fn set_hide_game(&mut self, hide: bool) {
-        self.hide_game = hide;
-        if hide && self.zoom == Some(Zoom::Game) {
+    /// What the rest of the state owes to the preferences; runs after every change to them.
+    pub(super) fn settle_prefs(&mut self) {
+        // Sem a caixa de jogo, o zoom não fica nela.
+        if self.hide_game() && self.zoom == Some(Zoom::Game) {
             self.zoom = None;
         }
-    }
-
-    /// Current preferences editable in the UI and saved to `config.toml`.
-    pub fn prefs(&self) -> Prefs {
-        Prefs {
-            interval_ms: self.interval_ms,
-            theme: self.theme_name.clone(),
-            fold_pool: self.fold_pool,
-            show_game: !self.hide_game,
-            frametime_alert_ms: self.frametime_alert_ms,
-            net_bytes: self.net_bytes,
-            mouse: self.mouse,
-            start_maximized: self.start_maximized,
-            graph_symbols: self.graph_symbols,
-            color_usage_pct: self.color_usage_pct,
-            language: self.language,
-            check_updates: self.check_updates,
-            debug: self.debug,
-            proc_user_col: self.proc_user_col,
-            proc_disk_col: self.proc_disk_col,
-            proc_conns_col: self.proc_conns_col,
-            proc_net_cols: self.proc_net_cols,
-            proc_path_col: self.proc_path_col,
-            graph_window: self.graph_window,
-            cpu_temp_alert_c: self.cpu_temp_alert_c,
-            gpu_temp_alert_c: self.gpu_temp_alert_c,
-            fps_drop_alert_pct: self.fps_drop_alert_pct,
+        // Back to the default order (CPU) when the Processes table is sorted by a column that was
+        // just hidden: no header would show the order, and the network and socket columns are not
+        // even collected while hidden.
+        if !self.proc_table.sort.shown(self) {
+            self.proc_table.sort = ProcSort::default();
+            self.proc_table.reverse = false;
         }
-    }
-
-    /// Applies preferences (startup and live `config.toml` reload).
-    pub fn set_prefs(&mut self, p: Prefs) {
-        self.interval_ms = p.interval_ms;
-        self.theme_name = p.theme;
-        self.fold_pool = p.fold_pool;
-        self.set_hide_game(!p.show_game);
-        self.frametime_alert_ms = p.frametime_alert_ms;
-        self.net_bytes = p.net_bytes;
-        self.mouse = p.mouse;
-        self.start_maximized = p.start_maximized;
-        self.graph_symbols = p.graph_symbols;
-        self.color_usage_pct = p.color_usage_pct;
-        self.language = p.language;
-        self.check_updates = p.check_updates;
-        self.debug = p.debug;
-        self.proc_user_col = p.proc_user_col;
-        self.proc_disk_col = p.proc_disk_col;
-        self.proc_conns_col = p.proc_conns_col;
-        self.proc_net_cols = p.proc_net_cols;
-        self.proc_path_col = p.proc_path_col;
-        self.graph_window = p.graph_window;
-        self.cpu_temp_alert_c = p.cpu_temp_alert_c;
-        self.gpu_temp_alert_c = p.gpu_temp_alert_c;
-        self.fps_drop_alert_pct = p.fps_drop_alert_pct;
     }
 
     /// Clears recorded session events on the Events tab (`c`).
@@ -1060,7 +961,7 @@ impl State {
 
     /// Cycles the Overview graph time window (`auto` → `1 min` → `5 min` → `15 min`).
     pub fn cycle_graph_window(&mut self) {
-        self.graph_window = self.graph_window.next();
+        self.prefs.graph_window = self.prefs.graph_window.next();
     }
 
     /// Posição da GPU exibida numa lista de `n` GPUs (a 1ª se a escolhida sumiu).
@@ -1186,10 +1087,11 @@ impl State {
         View {
             procs: self.tab == Tab::Processes,
             gpu: self.tab == Tab::Gpu,
-            conns: self.tab == Tab::Processes && self.proc_conns_col,
-            net: self.tab == Tab::Processes && self.proc_net_cols,
+            conns: self.tab == Tab::Processes && self.prefs.proc_conns_col,
+            net: self.tab == Tab::Processes && self.prefs.proc_net_cols,
             full_procs: self.tab == Tab::Processes
-                || (self.tab == Tab::Gpu && (self.proc_path_col || self.gpu_detail.is_some())),
+                || (self.tab == Tab::Gpu
+                    && (self.prefs.proc_path_col || self.gpu_detail.is_some())),
         }
     }
 
@@ -1604,7 +1506,7 @@ impl State {
     /// mesmo ritmo) e os extremos da sessão.
     pub fn push_fast(&mut self, f: impl Into<Arc<Fast>>) {
         let f = f.into();
-        let step = self.interval_ms.max(100);
+        let step = self.prefs.interval_ms.max(100);
         let new_bucket = if self.coarse_started {
             self.coarse_bucket_ms = self.coarse_bucket_ms.saturating_add(step);
             if self.coarse_bucket_ms >= COARSE_STEP_MS {
@@ -1775,15 +1677,15 @@ impl State {
             }
         }
         let thresholds = AlertThresholds {
-            cpu_temp_c: self.cpu_temp_alert_c,
-            gpu_temp_c: self.gpu_temp_alert_c,
+            cpu_temp_c: self.prefs.cpu_temp_alert_c,
+            gpu_temp_c: self.prefs.gpu_temp_alert_c,
         };
         self.events.update_fast(&self.clock, step, &f, thresholds);
         self.events.update_game(
             &self.clock,
             step,
             self.fps.as_deref(),
-            self.fps_drop_alert_pct,
+            self.prefs.fps_drop_alert_pct,
         );
         self.fast = Some(f);
         self.update_sensors(step);
