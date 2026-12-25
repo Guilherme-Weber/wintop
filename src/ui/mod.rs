@@ -193,7 +193,13 @@ pub fn run(
             theme::no_color(),
         ));
     }
-    // From here on, every way out of this function undoes what was changed on the terminal.
+    // Guarda o hook original para restaurá-lo na saída normal (sem empilhar wrappers).
+    let orig_hook: PanicHook = Arc::from(std::panic::take_hook());
+    let orig_for_ratatui = Arc::clone(&orig_hook);
+    std::panic::set_hook(Box::new(move |info| orig_for_ratatui(info)));
+    let _hook_guard = PanicHookGuard(Some(orig_hook));
+    // From here on, every way out of this function undoes what was changed on the terminal (before
+    // the original panic hook comes back: locals drop in reverse order).
     let _session = TerminalSession { is_tty };
     crate::terminal::vt::set_terminal_bg(theme::th().bg_rgb());
     if is_tty {
@@ -203,11 +209,6 @@ pub fn run(
         let _ = out.write_all(b"\x1b[22;0t");
         let _ = ratatui::crossterm::execute!(out, ratatui::crossterm::terminal::SetTitle("wintop"));
     }
-    // Guarda o hook original para restaurá-lo na saída normal (sem empilhar wrappers).
-    let orig_hook: PanicHook = Arc::from(std::panic::take_hook());
-    let orig_for_ratatui = Arc::clone(&orig_hook);
-    std::panic::set_hook(Box::new(move |info| orig_for_ratatui(info)));
-    let _hook_guard = PanicHookGuard(Some(orig_hook));
 
     let frame: FrameBuf = Rc::new(RefCell::new(Vec::with_capacity(FRAME_CAPACITY)));
     let mut terminal = try_init(&frame)?;

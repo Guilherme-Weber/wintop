@@ -898,8 +898,10 @@ impl Slow {
             v.device(&format!("gpu.{}", g.index), &format!("GPU {}", g.index));
             g.visit(v);
         });
-        if let Some(p) = &self.procs {
+        if self.procs.is_some() || self.proc_conns.is_some() || self.proc_net.is_some() {
             v.section("slow.procs", "Processes");
+        }
+        if let Some(p) = &self.procs {
             metric(v, "", "Process list", p, |l| {
                 let cpu: f64 = l.iter().map(|p| p.cpu).sum();
                 format!("{} processes, CPU sum {cpu:.1}%", l.len())
@@ -911,7 +913,6 @@ impl Slow {
             ("network", "Network session", &self.proc_net),
         ] {
             if let Some(m) = m {
-                v.section("slow.procs", "Processes");
                 metric(v, key, label, m, |()| "OK".into());
             }
         }

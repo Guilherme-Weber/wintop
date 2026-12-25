@@ -271,9 +271,11 @@ impl SlowCollectors {
             return None;
         }
         let procs = want_procs.then(|| guarded("process", || self.procs.read(view)));
+        // Known only when the list was read: a read that failed never got to these sources.
+        let listed = matches!(procs, Some(Ok(_)));
         let proc_conns =
-            (want_procs && view.conns).then(|| self.procs.conns_error().map_or(Ok(()), Err));
-        let proc_net = (want_procs && view.net).then(|| self.procs.net_error().map_or(Ok(()), Err));
+            (listed && view.conns).then(|| self.procs.conns_error().map_or(Ok(()), Err));
+        let proc_net = (listed && view.net).then(|| self.procs.net_error().map_or(Ok(()), Err));
         let game_ram = if game_pid == 0 {
             None
         } else if let Some(Ok(list)) = &procs {
