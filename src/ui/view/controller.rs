@@ -4,7 +4,9 @@
 use ratatui::crossterm::event::{
     KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
+use ratatui::layout::{Position, Rect};
 
+use super::drawer::DetailPath;
 use super::gpu_detail::GpuDetailUi;
 use super::options_modal::{OptionsFocus, OptionsSection, OptionsUi, apply_item};
 use super::proc_detail::ProcDetailUi;
@@ -512,21 +514,22 @@ impl State {
             Modal::None => {}
         }
 
+        // The same everywhere outside a modal, docked drawer open or not.
+        if self.global_key(k, &mut effects) {
+            return (true, effects);
+        }
+
         // Docked Process Detail drawer: keeps focus pinned on the opened process until closed
         // (`Enter`, `Esc`, `[× close]`, or switching tabs).
         if self.tab == Tab::Processes
             && let Some(ui) = &self.proc_detail
         {
-            if ctrl_c {
-                effects.push(Effect::Quit);
-                return (true, effects);
-            }
             let target = ui.target.clone();
             let copy_choice = || match (&ui.command, &ui.path) {
                 (super::proc_detail::DetailCmd::Ready(Ok(cmd)), _) if !cmd.trim().is_empty() => {
                     (cmd.clone(), "command line")
                 }
-                (_, super::proc_detail::DetailPath::Ready(Ok(path))) if !path.trim().is_empty() => {
+                (_, DetailPath::Ready(Ok(path))) if !path.trim().is_empty() => {
                     (path.clone(), "path")
                 }
                 _ => (ui.target.name.clone(), "name"),
@@ -534,33 +537,6 @@ impl State {
             let mut dirty = true;
             match lower(k.code) {
                 KeyCode::Enter | KeyCode::Esc => self.proc_detail = None,
-                KeyCode::Char('q') => effects.push(Effect::Quit),
-                KeyCode::Char(c @ '1'..='5') => {
-                    self.set_tab(match c {
-                        '1' => Tab::Overview,
-                        '2' => Tab::Processes,
-                        '3' => Tab::Gpu,
-                        '4' => Tab::Sensors,
-                        _ => Tab::Events,
-                    });
-                }
-                KeyCode::Tab => {
-                    self.set_tab(Tab::Gpu);
-                }
-                KeyCode::BackTab => {
-                    self.set_tab(Tab::Overview);
-                }
-                KeyCode::F(2) => self.modal = Modal::Options(OptionsUi::default()),
-                KeyCode::Char('?') => self.modal = Modal::Help { offset: 0, max: 0 },
-                KeyCode::Char('p' | ' ') => self.paused = !self.paused,
-                KeyCode::Char('+' | '=') => {
-                    self.prefs.interval_ms =
-                        clamp_interval(self.prefs.interval_ms.saturating_add(STEP_MS));
-                }
-                KeyCode::Char('-' | '_') => {
-                    self.prefs.interval_ms =
-                        clamp_interval(self.prefs.interval_ms.saturating_sub(STEP_MS));
-                }
                 KeyCode::Char('o') => effects.push(Effect::OpenLocation(target)),
                 KeyCode::Char('c') => {
                     if let Some((t, hooked)) = self.request_proc_command() {
@@ -596,47 +572,14 @@ impl State {
         if self.tab == Tab::Gpu
             && let Some(ui) = &self.gpu_detail
         {
-            if ctrl_c {
-                effects.push(Effect::Quit);
-                return (true, effects);
-            }
             let target = ui.target.clone();
             let copy_choice = || match &ui.path {
-                super::proc_detail::DetailPath::Ready(Ok(path)) if !path.trim().is_empty() => {
-                    (path.clone(), "path")
-                }
+                DetailPath::Ready(Ok(path)) if !path.trim().is_empty() => (path.clone(), "path"),
                 _ => (ui.target.name.clone(), "name"),
             };
             let mut dirty = true;
             match lower(k.code) {
                 KeyCode::Enter | KeyCode::Esc => self.gpu_detail = None,
-                KeyCode::Char('q') => effects.push(Effect::Quit),
-                KeyCode::Char(c @ '1'..='5') => {
-                    self.set_tab(match c {
-                        '1' => Tab::Overview,
-                        '2' => Tab::Processes,
-                        '3' => Tab::Gpu,
-                        '4' => Tab::Sensors,
-                        _ => Tab::Events,
-                    });
-                }
-                KeyCode::Tab => {
-                    self.set_tab(Tab::Sensors);
-                }
-                KeyCode::BackTab => {
-                    self.set_tab(Tab::Processes);
-                }
-                KeyCode::F(2) => self.modal = Modal::Options(OptionsUi::default()),
-                KeyCode::Char('?') => self.modal = Modal::Help { offset: 0, max: 0 },
-                KeyCode::Char('p' | ' ') => self.paused = !self.paused,
-                KeyCode::Char('+' | '=') => {
-                    self.prefs.interval_ms =
-                        clamp_interval(self.prefs.interval_ms.saturating_add(STEP_MS));
-                }
-                KeyCode::Char('-' | '_') => {
-                    self.prefs.interval_ms =
-                        clamp_interval(self.prefs.interval_ms.saturating_sub(STEP_MS));
-                }
                 KeyCode::Char('o') => effects.push(Effect::OpenLocation(target)),
                 KeyCode::Char('y') => {
                     let (text, label) = copy_choice();
@@ -687,12 +630,6 @@ impl State {
             KeyCode::Char('w') if self.tab == Tab::Overview => {
                 self.cycle_graph_window();
             }
-            KeyCode::Char('?') => {
-                self.modal = Modal::Help { offset: 0, max: 0 };
-            }
-            KeyCode::Char('p' | ' ') => {
-                self.paused = !self.paused;
-            }
             // Esc with an active filter clears the filter (Esc at the clean root never quits).
             KeyCode::Esc
                 if matches!(self.tab, Tab::Processes | Tab::Gpu) && !self.filter.is_empty() =>
@@ -700,13 +637,31 @@ impl State {
                 self.filter.clear();
             }
             KeyCode::Esc => dirty = false,
-            KeyCode::F(2) => {
-                self.modal = Modal::Options(OptionsUi::default());
+            KeyCode::Char('r') => {
+                self.reset_session();
             }
+            KeyCode::Char('g') if matches!(self.tab, Tab::Overview | Tab::Gpu) => {
+                self.next_gpu();
+            }
+            code => dirty = self.list_key(code, &mut effects),
+        }
+        (dirty, effects)
+    }
+
+    /// Shortcuts that do the same on every tab, with or without a docked drawer (the drawers and
+    /// the tabs only handle their own keys). Returns whether `k` is one of them.
+    fn global_key(&mut self, k: KeyEvent, effects: &mut Vec<Effect>) -> bool {
+        match lower(k.code) {
             KeyCode::Char('q') => effects.push(Effect::Quit),
             KeyCode::Char('c') if k.modifiers.contains(KeyModifiers::CONTROL) => {
                 effects.push(Effect::Quit);
             }
+            KeyCode::Char(c @ '1'..='5') => self.set_tab(Tab::ALL[usize::from(c as u8 - b'1')]),
+            KeyCode::Tab => self.set_tab(self.tab.next()),
+            KeyCode::BackTab => self.set_tab(self.tab.prev()),
+            KeyCode::F(2) => self.modal = Modal::Options(OptionsUi::default()),
+            KeyCode::Char('?') => self.modal = Modal::Help { offset: 0, max: 0 },
+            KeyCode::Char('p' | ' ') => self.paused = !self.paused,
             KeyCode::Char('+' | '=') => {
                 self.prefs.interval_ms =
                     clamp_interval(self.prefs.interval_ms.saturating_add(STEP_MS));
@@ -715,42 +670,26 @@ impl State {
                 self.prefs.interval_ms =
                     clamp_interval(self.prefs.interval_ms.saturating_sub(STEP_MS));
             }
-            KeyCode::Char('r') => {
-                self.reset_session();
-            }
-            KeyCode::Char('g') if matches!(self.tab, Tab::Overview | Tab::Gpu) => {
-                self.next_gpu();
-            }
-            KeyCode::Char(c @ '1'..='5') => {
-                self.set_tab(match c {
-                    '1' => Tab::Overview,
-                    '2' => Tab::Processes,
-                    '3' => Tab::Gpu,
-                    '4' => Tab::Sensors,
-                    _ => Tab::Events,
-                });
-            }
-            KeyCode::Tab => {
-                self.set_tab(match self.tab {
-                    Tab::Overview => Tab::Processes,
-                    Tab::Processes => Tab::Gpu,
-                    Tab::Gpu => Tab::Sensors,
-                    Tab::Sensors => Tab::Events,
-                    Tab::Events => Tab::Overview,
-                });
-            }
-            KeyCode::BackTab => {
-                self.set_tab(match self.tab {
-                    Tab::Overview => Tab::Events,
-                    Tab::Processes => Tab::Overview,
-                    Tab::Gpu => Tab::Processes,
-                    Tab::Sensors => Tab::Gpu,
-                    Tab::Events => Tab::Sensors,
-                });
-            }
-            code => dirty = self.list_key(code, &mut effects),
+            _ => return false,
         }
-        (dirty, effects)
+        true
+    }
+
+    /// `[F2 Options]` and the tab strip, on the first row. Returns whether `m` clicked one.
+    fn top_bar_click(&mut self, m: MouseEvent) -> bool {
+        if m.row != 0 {
+            return false;
+        }
+        let on = |a: u16, b: u16| (a..b).contains(&m.column);
+        if self.hits.options_btn.is_some_and(|(a, b)| on(a, b)) {
+            self.modal = Modal::Options(OptionsUi::default());
+            return true;
+        }
+        let Some(&(_, _, tab)) = self.hits.tabs.iter().find(|(a, b, _)| on(*a, *b)) else {
+            return false;
+        };
+        self.set_tab(tab);
+        true
     }
 
     fn list_key(&mut self, code: KeyCode, effects: &mut Vec<Effect>) -> bool {
@@ -885,6 +824,7 @@ impl State {
     }
 
     fn mouse_action(&mut self, m: MouseEvent) -> (bool, Vec<Effect>) {
+        let in_rect = |r: Rect| r.contains(Position::new(m.column, m.row));
         if let Modal::Help { offset, max } = &mut self.modal {
             let moved = match m.kind {
                 MouseEventKind::ScrollUp => {
@@ -911,10 +851,6 @@ impl State {
                     cells,
                 }) = &self.hits.modal
             {
-                let in_rect = |r: ratatui::layout::Rect| {
-                    (r.x..r.x + r.width).contains(&m.column)
-                        && (r.y..r.y + r.height).contains(&m.row)
-                };
                 if scope_single.is_some_and(in_rect) {
                     ui.scope = ApplyScope::Single;
                     return (true, Vec::new());
@@ -939,10 +875,6 @@ impl State {
                     rows,
                 }) = &self.hits.modal
             {
-                let in_rect = |r: ratatui::layout::Rect| {
-                    (r.x..r.x + r.width).contains(&m.column)
-                        && (r.y..r.y + r.height).contains(&m.row)
-                };
                 if scope_single.is_some_and(in_rect) {
                     ui.scope = ApplyScope::Single;
                     return (true, Vec::new());
@@ -979,10 +911,6 @@ impl State {
                         self.modal = Modal::None;
                         return (true, Vec::new());
                     }
-                    let in_rect = |r: ratatui::layout::Rect| {
-                        (r.x..r.x + r.width).contains(&m.column)
-                            && (r.y..r.y + r.height).contains(&m.row)
-                    };
                     if let Some(ModalHit::Options { sections, items }) = &self.hits.modal {
                         if let Some(&(_, sec)) = sections.iter().find(|(r, _)| in_rect(*r)) {
                             ui.select_section(sec);
@@ -1018,47 +946,28 @@ impl State {
         if !matches!(self.modal, Modal::None) {
             return (false, Vec::new());
         }
+        if matches!(m.kind, MouseEventKind::Down(MouseButton::Left)) && self.top_bar_click(m) {
+            return (true, Vec::new());
+        }
         if self.tab == Tab::Processes
             && let Some(ui) = &self.proc_detail
         {
-            if matches!(m.kind, MouseEventKind::Down(MouseButton::Left)) {
-                if m.row == 0
-                    && self
-                        .hits
-                        .options_btn
-                        .is_some_and(|(a, b)| (a..b).contains(&m.column))
-                {
-                    self.modal = Modal::Options(OptionsUi::default());
+            if matches!(m.kind, MouseEventKind::Down(MouseButton::Left))
+                && let Some(hit) = &self.hits.proc_detail
+            {
+                if hit.close_btn.is_some_and(in_rect) {
+                    self.proc_detail = None;
                     return (true, Vec::new());
                 }
-                if let Some(&(_, _, t)) = self
-                    .hits
-                    .tabs
-                    .iter()
-                    .find(|(a, b, _)| m.row == 0 && (*a..*b).contains(&m.column))
-                {
-                    self.set_tab(t);
-                    return (true, Vec::new());
+                if hit.open_btn.is_some_and(in_rect) {
+                    return (true, vec![Effect::OpenLocation(ui.target.clone())]);
                 }
-                if let Some(hit) = &self.hits.proc_detail {
-                    let in_rect = |r: ratatui::layout::Rect| {
-                        (r.x..r.x + r.width).contains(&m.column)
-                            && (r.y..r.y + r.height).contains(&m.row)
-                    };
-                    if hit.close_btn.is_some_and(in_rect) {
-                        self.proc_detail = None;
-                        return (true, Vec::new());
+                if hit.cmd_btn.is_some_and(in_rect) {
+                    let mut effects = Vec::new();
+                    if let Some((target, hooked)) = self.request_proc_command() {
+                        effects.push(Effect::ReadProcCommand { target, hooked });
                     }
-                    if hit.open_btn.is_some_and(in_rect) {
-                        return (true, vec![Effect::OpenLocation(ui.target.clone())]);
-                    }
-                    if hit.cmd_btn.is_some_and(in_rect) {
-                        let mut effects = Vec::new();
-                        if let Some((target, hooked)) = self.request_proc_command() {
-                            effects.push(Effect::ReadProcCommand { target, hooked });
-                        }
-                        return (true, effects);
-                    }
+                    return (true, effects);
                 }
             }
             return (false, Vec::new());
@@ -1066,48 +975,24 @@ impl State {
         if self.tab == Tab::Gpu
             && let Some(ui) = &self.gpu_detail
         {
-            if matches!(m.kind, MouseEventKind::Down(MouseButton::Left)) {
-                if m.row == 0
-                    && self
-                        .hits
-                        .options_btn
-                        .is_some_and(|(a, b)| (a..b).contains(&m.column))
-                {
-                    self.modal = Modal::Options(OptionsUi::default());
+            if matches!(m.kind, MouseEventKind::Down(MouseButton::Left))
+                && let Some(hit) = &self.hits.gpu_detail
+            {
+                if hit.close_btn.is_some_and(in_rect) {
+                    self.gpu_detail = None;
                     return (true, Vec::new());
                 }
-                if let Some(&(_, _, t)) = self
-                    .hits
-                    .tabs
-                    .iter()
-                    .find(|(a, b, _)| m.row == 0 && (*a..*b).contains(&m.column))
-                {
-                    self.set_tab(t);
-                    return (true, Vec::new());
+                if hit.open_btn.is_some_and(in_rect) {
+                    return (true, vec![Effect::OpenLocation(ui.target.clone())]);
                 }
-                if let Some(hit) = &self.hits.gpu_detail {
-                    let in_rect = |r: ratatui::layout::Rect| {
-                        (r.x..r.x + r.width).contains(&m.column)
-                            && (r.y..r.y + r.height).contains(&m.row)
-                    };
-                    if hit.close_btn.is_some_and(in_rect) {
-                        self.gpu_detail = None;
-                        return (true, Vec::new());
+                if hit.runtimes_btn.is_some_and(in_rect) {
+                    let target = ui.target.clone();
+                    let create = (target.create > 0).then_some(target.create);
+                    let mut effects = Vec::new();
+                    if let Some(job) = self.request_runtimes_for(target.pid, target.name, create) {
+                        effects.push(Effect::RunRuntimes(job));
                     }
-                    if hit.open_btn.is_some_and(in_rect) {
-                        return (true, vec![Effect::OpenLocation(ui.target.clone())]);
-                    }
-                    if hit.runtimes_btn.is_some_and(in_rect) {
-                        let target = ui.target.clone();
-                        let create = (target.create > 0).then_some(target.create);
-                        let mut effects = Vec::new();
-                        if let Some(job) =
-                            self.request_runtimes_for(target.pid, target.name, create)
-                        {
-                            effects.push(Effect::RunRuntimes(job));
-                        }
-                        return (true, effects);
-                    }
+                    return (true, effects);
                 }
             }
             return (false, Vec::new());
@@ -1144,24 +1029,6 @@ impl State {
                 true
             }
             MouseEventKind::Down(MouseButton::Left) => {
-                if m.row == 0
-                    && self
-                        .hits
-                        .options_btn
-                        .is_some_and(|(a, b)| (a..b).contains(&m.column))
-                {
-                    self.modal = Modal::Options(OptionsUi::default());
-                    return true;
-                }
-                if let Some(&(_, _, t)) = self
-                    .hits
-                    .tabs
-                    .iter()
-                    .find(|(a, b, _)| m.row == 0 && (*a..*b).contains(&m.column))
-                {
-                    self.set_tab(t);
-                    return true;
-                }
                 let Some(h) = &self.hits.list else {
                     return false;
                 };
