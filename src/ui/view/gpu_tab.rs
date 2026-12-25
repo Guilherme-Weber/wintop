@@ -12,7 +12,7 @@ use ratatui::widgets::Paragraph;
 
 use super::gpu_detail;
 use super::table::{
-    Col, NameFilter, SortCol, cmp_name_ascii, col, col_center, dim, draw_scrollbar, fill,
+    Col, Column, NameFilter, cmp_name_ascii, col, col_center, dim, draw_scrollbar, fill,
     filter_header, flex, game_pid, note, pct_cell, plain, render_table,
 };
 use super::{
@@ -20,6 +20,7 @@ use super::{
     text, vram_bar,
 };
 use crate::collect::{is_3d, is_decode, is_encode};
+use crate::config::Prefs;
 use crate::fmt::{bytes, num};
 use crate::i18n::tr;
 use crate::model::{GpuProc, Metric, Missing, Proc};
@@ -75,41 +76,10 @@ impl Engines {
     }
 }
 
-fn gpu_cols(unified_video: bool, show_path: bool) -> [Col; 14] {
-    [
-        col("PID", 7, true, 0),
-        flex("Name", 16),
-        col_center("GPU%", 5, 0),
-        col_center("3D", 5, 0),
-        col_center("Copy", 5, 6),
-        if unified_video {
-            col_center("Codec", 6, 4)
-        } else {
-            col_center("Enc", 5, 4)
-        },
-        if unified_video {
-            col_center("", 0, 0)
-        } else {
-            col_center("Dec", 5, 5)
-        },
-        col_center("Comp", 5, 7),
-        col_center("VRAM", 10, 0),
-        col_center("Shared", 10, 3),
-        col_center("Paged", 10, 8),
-        col_center("CPU%", 6, 2),
-        col_center("RAM", 10, 2),
-        if show_path {
-            fill("Path", 20, 9)
-        } else {
-            col("", 0, false, 0)
-        },
-    ]
-}
-
-/// Sort column of the GPU tab (←→ walks the table order; `CPU% · RAM` comes from the process
-/// list and does not sort).
+/// Columns of the GPU tab (←→ walks the table order; the last three come from the process list and
+/// do not sort).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum GpuSort {
+pub enum GpuCol {
     Pid,
     Name,
     #[default]
@@ -122,14 +92,47 @@ pub enum GpuSort {
     Vram,
     Shared,
     Paged,
+    Cpu,
+    Ram,
+    Path,
 }
 
-impl GpuSort {
+impl GpuCol {
+    /// Whether the column is on screen. `unified_video`: the GPU has one engine for encoding and
+    /// decoding, shown as `Codec` in the place of `Enc`.
+    pub(super) fn shown(self, p: &Prefs, unified_video: bool) -> bool {
+        match self {
+            Self::Decode => !unified_video,
+            Self::Path => p.proc_path_col,
+            _ => true,
+        }
+    }
+
+    fn col(self, unified_video: bool) -> Col {
+        match self {
+            Self::Pid => col("PID", 7, true, 0),
+            Self::Name => flex("Name", 16),
+            Self::Gpu => col_center("GPU%", 5, 0),
+            Self::ThreeD => col_center("3D", 5, 0),
+            Self::Copy => col_center("Copy", 5, 6),
+            Self::Encode if unified_video => col_center("Codec", 6, 4),
+            Self::Encode => col_center("Enc", 5, 4),
+            Self::Decode => col_center("Dec", 5, 5),
+            Self::Compute => col_center("Comp", 5, 7),
+            Self::Vram => col_center("VRAM", 10, 0),
+            Self::Shared => col_center("Shared", 10, 3),
+            Self::Paged => col_center("Paged", 10, 8),
+            Self::Cpu => col_center("CPU%", 6, 2),
+            Self::Ram => col_center("RAM", 10, 2),
+            Self::Path => fill("Path", 20, 9),
+        }
+    }
+
     /// Numeric value of the column (an engine without a rate = 0).
     fn key(self, p: &GpuProc, unified_video: bool) -> f64 {
         let e = || Engines::of(p).unwrap_or_default();
         match self {
-            Self::Pid | Self::Name => 0.0,
+            Self::Pid | Self::Name | Self::Cpu | Self::Ram | Self::Path => 0.0,
             Self::Gpu => e().gpu,
             Self::ThreeD => e().three_d,
             Self::Copy => e().copy,
@@ -143,7 +146,7 @@ impl GpuSort {
     }
 }
 
-impl SortCol for GpuSort {
+impl Column for GpuCol {
     const ALL: &'static [Self] = &[
         Self::Pid,
         Self::Name,
@@ -156,7 +159,22 @@ impl SortCol for GpuSort {
         Self::Vram,
         Self::Shared,
         Self::Paged,
+        Self::Cpu,
+        Self::Ram,
+        Self::Path,
     ];
+
+    fn sorts(self) -> bool {
+        !matches!(self, Self::Cpu | Self::Ram | Self::Path)
+    }
+
+    /// `Dec` is part of `Codec` on a GPU with a single video engine.
+    fn when_hidden(self) -> Self {
+        match self {
+            Self::Decode => Self::Encode,
+            _ => Self::default(),
+        }
+    }
 
     fn natural_desc(self) -> bool {
         !matches!(self, Self::Pid | Self::Name)
@@ -168,7 +186,7 @@ impl SortCol for GpuSort {
 #[cfg(test)]
 pub(in crate::ui) fn sorted_gpu<'a>(
     list: &'a [GpuProc],
-    sort: GpuSort,
+    sort: GpuCol,
     reverse: bool,
     filter: &str,
 ) -> Vec<&'a GpuProc> {
@@ -177,7 +195,7 @@ pub(in crate::ui) fn sorted_gpu<'a>(
 
 pub(in crate::ui) fn sorted_gpu_with<'a>(
     list: &'a [GpuProc],
-    sort: GpuSort,
+    sort: GpuCol,
     reverse: bool,
     filter: &str,
     unified_video: bool,
@@ -192,8 +210,8 @@ pub(in crate::ui) fn sorted_gpu_with<'a>(
     let desc = sort.natural_desc() != reverse;
     v.sort_by(|(ka, a), (kb, b)| {
         let o = match sort {
-            GpuSort::Pid => a.pid.cmp(&b.pid),
-            GpuSort::Name => cmp_name_ascii(&a.name, &b.name),
+            GpuCol::Pid => a.pid.cmp(&b.pid),
+            GpuCol::Name => cmp_name_ascii(&a.name, &b.name),
             _ => ka.total_cmp(kb),
         };
         let o = if desc { o.reverse() } else { o };
@@ -215,6 +233,7 @@ pub(super) fn draw_gpu_tab(frame: &mut Frame<'_>, area: Rect, st: &mut State) {
         }
         _ => (area, None),
     };
+    st.sync_columns();
     let n = st.gpu_count();
     let sel = st.gpu_index(n);
     let gpu = st
@@ -242,9 +261,6 @@ pub(super) fn draw_gpu_tab(frame: &mut Frame<'_>, area: Rect, st: &mut State) {
         return;
     };
     let unified_video = gpu.is_some_and(|g| g.unified_video);
-    if unified_video && st.gpu_table.sort == GpuSort::Decode {
-        st.gpu_table.sort = GpuSort::Encode;
-    }
     let rows = sorted_gpu_with(
         list,
         st.gpu_table.sort,
@@ -403,11 +419,10 @@ pub(super) fn draw_gpu_tab(frame: &mut Frame<'_>, area: Rect, st: &mut State) {
         let table_h = inner.height.saturating_sub(head_h + 1 + detail_h);
         (detail, detail_h, table_h)
     };
-    let cols = gpu_cols(unified_video, st.prefs.proc_path_col);
-    let widths = super::table::fit(&cols, inner.width);
+    let layout = st.gpu_table.layout(inner.width, |c| c.col(unified_video));
     // CPU%, RAM and Path come from the process list: the PID map only when one of them shows.
     let procs: HashMap<u32, &Proc> = match st.procs.as_deref() {
-        Some(Ok(l)) if widths[11..].iter().any(Option::is_some) => {
+        Some(Ok(l)) if layout.on_screen().any(|c| !c.sorts()) => {
             let mut m = HashMap::with_capacity(l.len());
             m.extend(l.iter().map(|p| (p.pid, p)));
             m
@@ -429,12 +444,12 @@ pub(super) fn draw_gpu_tab(frame: &mut Frame<'_>, area: Rect, st: &mut State) {
         Rect::new(inner.x, table_y, inner.width, table_h),
         &mut st.gpu_table,
         &mut st.hits.list,
-        &cols,
+        &layout,
         &rows,
         |p| p.pid,
-        // Only the visible columns are formatted (in `gpu_cols` order); the engines of a row are
-        // read once for all its engine columns.
-        |row, p, i| {
+        // Only the visible columns are formatted; the engines of a row are read once for all its
+        // engine columns.
+        |row, p, c| {
             let eng = |f: fn(Engines) -> f64| {
                 let of = match engines_memo.get() {
                     Some((r, of)) if r == row => of,
@@ -447,9 +462,9 @@ pub(super) fn draw_gpu_tab(frame: &mut Frame<'_>, area: Rect, st: &mut State) {
                 e(of.map(f))
             };
             let proc_row = || procs.get(&p.pid).copied();
-            match i {
-                0 => dim(p.pid.to_string()),
-                1 => {
+            match c {
+                GpuCol::Pid => dim(p.pid.to_string()),
+                GpuCol::Name => {
                     let name_style = if Some(p.pid) == game {
                         Style::new().fg(th().game).add_modifier(Modifier::BOLD)
                     } else {
@@ -457,20 +472,19 @@ pub(super) fn draw_gpu_tab(frame: &mut Frame<'_>, area: Rect, st: &mut State) {
                     };
                     (printable(&p.name), name_style)
                 }
-                2 => eng(|x| x.gpu),
-                3 => eng(|x| x.three_d),
-                4 => eng(|x| x.copy),
-                5 if unified_video => eng(|x| x.video(true)),
-                5 => eng(|x| x.encode),
-                6 if unified_video => dim(String::new()),
-                6 => eng(|x| x.decode),
-                7 => eng(|x| x.compute),
-                8 => b(p.local),
-                9 => b(p.non_local),
-                10 => b(p.paged()),
-                11 => proc_row().map_or_else(dash, |r| pct_cell(r.cpu)),
-                12 => proc_row().map_or_else(dash, |r| plain(bytes(r.mem))),
-                _ => proc_row()
+                GpuCol::Gpu => eng(|x| x.gpu),
+                GpuCol::ThreeD => eng(|x| x.three_d),
+                GpuCol::Copy => eng(|x| x.copy),
+                GpuCol::Encode if unified_video => eng(|x| x.video(true)),
+                GpuCol::Encode => eng(|x| x.encode),
+                GpuCol::Decode => eng(|x| x.decode),
+                GpuCol::Compute => eng(|x| x.compute),
+                GpuCol::Vram => b(p.local),
+                GpuCol::Shared => b(p.non_local),
+                GpuCol::Paged => b(p.paged()),
+                GpuCol::Cpu => proc_row().map_or_else(dash, |r| pct_cell(r.cpu)),
+                GpuCol::Ram => proc_row().map_or_else(dash, |r| plain(bytes(r.mem))),
+                GpuCol::Path => proc_row()
                     .and_then(|r| r.path.as_deref())
                     .map_or_else(dash, |s| dim(printable(s))),
             }

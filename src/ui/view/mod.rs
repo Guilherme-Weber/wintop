@@ -58,7 +58,7 @@ pub use options_modal::{OptionsFocus, OptionsSection, OptionsUi};
 #[cfg(test)]
 pub use proc_detail::{DetailCmd, DetailConns, DetailPath, ProcDetailUi};
 #[cfg(test)]
-pub use procs_tab::ProcSort;
+pub use procs_tab::ProcCol;
 use state::MinMax;
 pub use state::{
     AffinityUi, ApplyScope, ListHit, Modal, ModalHit, PriorityUi, RuntimeJob, RuntimeStatus,
@@ -67,7 +67,9 @@ pub use state::{
 #[cfg(test)]
 pub use state::{SensorScroll, TOAST_FOR, Toast};
 #[cfg(test)]
-pub use table::SortCol;
+pub use table::Column;
+#[cfg(test)]
+pub use table::TableState;
 // --- Texto ---
 
 /// Valor, estado neutro (cinza) ou falha (vermelho, com a causa); sem controles.

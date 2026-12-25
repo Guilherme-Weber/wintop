@@ -8,10 +8,10 @@ use ratatui::layout::Rect;
 use super::events_tab::{AlertThresholds, EventFilter, EventLog};
 use super::gpu::busiest_engine;
 use super::gpu_detail::GpuDetailUi;
-use super::gpu_tab::{self, GpuSort};
+use super::gpu_tab::{self, GpuCol};
 use super::options_modal::{OptionsSection, OptionsUi};
 use super::proc_detail::{DetailCmd, DetailConns, DetailPath, ProcDetailUi};
-use super::procs_tab::{self, ProcSort};
+use super::procs_tab::{self, ProcCol};
 use super::table::{TableOps, TableState};
 use crate::collect::proc_ctl::{AffinityInfo, Priority, ProcTarget, subtree_targets};
 use crate::config::{GraphWindow, Prefs};
@@ -780,7 +780,7 @@ pub struct State {
     /// Aba Processos: a última lista (só chega com a aba visível), cursor, ordem e filtro.
     /// Shared with the slow collection (`Arc`): a new list costs no copy.
     pub procs: Option<Arc<Metric<Vec<Proc>>>>,
-    pub proc_table: TableState<ProcSort>,
+    pub proc_table: TableState<ProcCol>,
     /// Rows of the last drawn Processes table (reused while nothing they depend on changed).
     pub(super) proc_rows_cache: procs_tab::RowCache,
     /// Árvore de processos (tecla `e`), sem filtro.
@@ -804,7 +804,7 @@ pub struct State {
     pub filter: String,
     /// Aba GPU: processos da GPU exibida, cursor, ordem e runtimes pedidos (Enter), por PID.
     pub gpu_procs: Option<Arc<Metric<Vec<GpuProc>>>>,
-    pub gpu_table: TableState<GpuSort>,
+    pub gpu_table: TableState<GpuCol>,
     /// Docked bottom GPU Process Detail drawer (`Enter` on GPU tab); focus stays pinned on this
     /// process until closed (`Enter`, `Esc`, `[× close]`, or switching tabs).
     pub gpu_detail: Option<Box<GpuDetailUi>>,
@@ -925,6 +925,7 @@ impl State {
     }
 
     pub(super) fn active_table_mut(&mut self) -> Option<&mut dyn TableOps> {
+        self.sync_columns();
         match self.tab {
             Tab::Processes => Some(&mut self.proc_table),
             Tab::Gpu => Some(&mut self.gpu_table),
@@ -944,13 +945,15 @@ impl State {
         if self.hide_game() && self.zoom == Some(Zoom::Game) {
             self.zoom = None;
         }
-        // Back to the default order (CPU) when the Processes table is sorted by a column that was
-        // just hidden: no header would show the order, and the network and socket columns are not
-        // even collected while hidden.
-        if !self.proc_table.sort.shown(self) {
-            self.proc_table.sort = ProcSort::default();
-            self.proc_table.reverse = false;
-        }
+        self.sync_columns();
+    }
+
+    /// Tells the tables which columns are on screen now (preferences and the GPU shown).
+    pub(super) fn sync_columns(&mut self) {
+        let unified_video = self.active_gpu_unified_video();
+        let prefs = &self.prefs;
+        self.proc_table.show_only(|c| c.shown(prefs));
+        self.gpu_table.show_only(|c| c.shown(prefs, unified_video));
     }
 
     /// Clears recorded session events on the Events tab (`c`).

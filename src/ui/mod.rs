@@ -1854,33 +1854,33 @@ mod controller_tests {
         st.prefs.proc_conns_col = false;
         st.prefs.proc_net_cols = false;
         st.prefs.proc_path_col = false;
-        st.proc_table.sort = view::ProcSort::Name;
+        st.proc_table.sort = view::ProcCol::Name;
         let _ = st.on_key(key(KeyCode::Right), &[], false);
-        assert_eq!(st.proc_table.sort, view::ProcSort::Cpu);
-        st.proc_table.sort = view::ProcSort::Handles;
+        assert_eq!(st.proc_table.sort, view::ProcCol::Cpu);
+        st.proc_table.sort = view::ProcCol::Handles;
         let _ = st.on_key(key(KeyCode::Right), &[], false);
-        assert_eq!(st.proc_table.sort, view::ProcSort::Read);
-        st.proc_table.sort = view::ProcSort::Write;
+        assert_eq!(st.proc_table.sort, view::ProcCol::Read);
+        st.proc_table.sort = view::ProcCol::Write;
         let _ = st.on_key(key(KeyCode::Right), &[], false);
-        assert_eq!(st.proc_table.sort, view::ProcSort::Pid);
+        assert_eq!(st.proc_table.sort, view::ProcCol::Pid);
         st.prefs.proc_net_cols = true;
-        st.proc_table.sort = view::ProcSort::Write;
+        st.proc_table.sort = view::ProcCol::Write;
         for want in [
-            view::ProcSort::NetIn,
-            view::ProcSort::NetOut,
-            view::ProcSort::Pid,
+            view::ProcCol::NetIn,
+            view::ProcCol::NetOut,
+            view::ProcCol::Pid,
         ] {
             let _ = st.on_key(key(KeyCode::Right), &[], false);
             assert_eq!(st.proc_table.sort, want);
         }
         st.prefs.proc_net_cols = false;
         st.prefs.proc_conns_col = true;
-        st.proc_table.sort = view::ProcSort::Write;
+        st.proc_table.sort = view::ProcCol::Write;
         let _ = st.on_key(key(KeyCode::Right), &[], false);
-        assert_eq!(st.proc_table.sort, view::ProcSort::Conns);
+        assert_eq!(st.proc_table.sort, view::ProcCol::Conns);
         st.prefs.proc_path_col = true;
         let _ = st.on_key(key(KeyCode::Right), &[], false);
-        assert_eq!(st.proc_table.sort, view::ProcSort::Path);
+        assert_eq!(st.proc_table.sort, view::ProcCol::Path);
     }
 
     #[test]

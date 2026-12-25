@@ -118,8 +118,11 @@ impl Cursor {
     }
 }
 
-/// Coluna ordenável de uma tabela (Processos ou GPU).
-pub trait SortCol: Copy + Eq + Default + 'static {
+/// A column of an interactive table (Processes or GPU). The enum is the only place that knows the
+/// columns: title and width, visibility, order and cell all match on it, so a column cannot be
+/// drawn, sorted or hidden as if it were another one.
+pub trait Column: Copy + Eq + Default + 'static {
+    /// Every column, in table order.
     const ALL: &'static [Self];
 
     fn index(self) -> usize {
@@ -130,16 +133,18 @@ pub trait SortCol: Copy + Eq + Default + 'static {
         Self::ALL.get(i).copied()
     }
 
-    fn next(self) -> Self {
-        Self::ALL[(self.index() + 1) % Self::ALL.len()]
-    }
-
-    fn prev(self) -> Self {
-        Self::ALL[(self.index() + Self::ALL.len() - 1) % Self::ALL.len()]
+    /// Whether the table can be sorted by it.
+    fn sorts(self) -> bool {
+        true
     }
 
     /// Ordem natural: texto e PID crescentes; números decrescentes (o maior no topo).
     fn natural_desc(self) -> bool;
+
+    /// The order used when the table was sorted by this column and it was hidden.
+    fn when_hidden(self) -> Self {
+        Self::default()
+    }
 }
 
 /// Ação uniforme sobre uma tabela interativa (Processos ou GPU).
@@ -163,26 +168,72 @@ pub(super) trait TableOps {
     fn apply(&mut self, input: TableInput);
 }
 
-/// Cursor, coluna de ordenação e direção de uma tabela interativa.
+/// Cursor, coluna de ordenação e direção de uma tabela interativa. The table is never sorted by a
+/// hidden column (`show_only`).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct TableState<S> {
     pub cursor: Cursor,
     pub sort: S,
     /// Inverte a ordem natural da coluna (tecla `i`).
     pub reverse: bool,
+    /// Hidden columns, one bit per `Column::index`.
+    hidden: u32,
 }
 
-impl<S: SortCol> TableState<S> {
+impl<S: Column> TableState<S> {
     pub fn desc(&self) -> bool {
         self.sort.natural_desc() != self.reverse
     }
 
+    /// Which columns are on screen now. When the one the table is sorted by goes away, the table
+    /// takes another order in its natural direction: no header would show the old one, and some
+    /// optional columns are not even collected while hidden.
+    pub fn show_only(&mut self, shown: impl Fn(S) -> bool) {
+        self.hidden = 0;
+        for (i, c) in S::ALL.iter().enumerate() {
+            self.hidden |= u32::from(!shown(*c)) << i;
+        }
+        if !self.is_shown(self.sort) {
+            self.sort = self.sort.when_hidden();
+            self.reverse = false;
+        }
+    }
+
+    fn is_shown(&self, c: S) -> bool {
+        self.hidden & (1 << c.index()) == 0
+    }
+
+    /// Sorts by the next column on screen that sorts, `step` positions at a time (wrapping).
+    fn move_sort(&mut self, step: usize) {
+        let n = S::ALL.len();
+        let from = self.sort.index();
+        if let Some(c) = (1..n)
+            .map(|k| S::ALL[(from + k * step) % n])
+            .find(|c| c.sorts() && self.is_shown(*c))
+        {
+            self.sort = c;
+        }
+    }
+
     pub fn prev_sort(&mut self) {
-        self.sort = self.sort.prev();
+        self.move_sort(S::ALL.len() - 1);
     }
 
     pub fn next_sort(&mut self) {
-        self.sort = self.sort.next();
+        self.move_sort(1);
+    }
+
+    /// The columns that fit in `avail`, with their widths.
+    pub(super) fn layout(&self, avail: u16, col_of: impl Fn(S) -> Col) -> TableLayout<S> {
+        let shown = S::ALL.len() - self.hidden.count_ones() as usize;
+        let mut ids = Vec::with_capacity(shown);
+        let mut cols = Vec::with_capacity(shown);
+        for &c in S::ALL.iter().filter(|c| self.is_shown(**c)) {
+            ids.push(c);
+            cols.push(col_of(c));
+        }
+        let widths = fit(&cols, avail);
+        TableLayout { ids, cols, widths }
     }
 
     pub fn invert(&mut self) {
@@ -191,7 +242,7 @@ impl<S: SortCol> TableState<S> {
 
     /// Clique na coluna da ordem inverte; em outra, ordena por ela.
     pub fn click_col(&mut self, col: usize) {
-        if let Some(s) = S::from_index(col) {
+        if let Some(s) = S::from_index(col).filter(|s| s.sorts() && self.is_shown(*s)) {
             if s == self.sort {
                 self.reverse = !self.reverse;
             } else {
@@ -202,7 +253,24 @@ impl<S: SortCol> TableState<S> {
     }
 }
 
-impl<S: SortCol> TableOps for TableState<S> {
+/// The shown columns of a table and the width of each one (`None` = left out for lack of room).
+pub(super) struct TableLayout<S> {
+    ids: Vec<S>,
+    cols: Vec<Col>,
+    widths: Vec<Option<u16>>,
+}
+
+impl<S: Column> TableLayout<S> {
+    /// The columns on screen, left to right.
+    pub(super) fn on_screen(&self) -> impl Iterator<Item = S> {
+        self.ids
+            .iter()
+            .zip(&self.widths)
+            .filter_map(|(c, w)| w.map(|_| *c))
+    }
+}
+
+impl<S: Column> TableOps for TableState<S> {
     fn apply(&mut self, input: TableInput) {
         match input {
             TableInput::Up => self.cursor.up(1),
@@ -298,8 +366,7 @@ const FLEX_MAX_WITH_FILL: u16 = 32;
 /// Larguras das colunas que cabem em `avail` (`None` = coluna fora). Uma coluna de folga
 /// entre cada par.
 pub(super) fn fit(cols: &[Col], avail: u16) -> Vec<Option<u16>> {
-    // Colunas com largura 0 ficam ocultas preservando os índices de ordenação das demais.
-    let mut on: Vec<bool> = cols.iter().map(|c| c.w > 0).collect();
+    let mut on = vec![true; cols.len()];
     let need = |on: &[bool]| -> u16 {
         let n = on.iter().filter(|x| **x).count() as u16;
         cols.iter()
@@ -600,28 +667,25 @@ pub(super) fn selected_row_style() -> Style {
     clippy::too_many_arguments,
     reason = "parâmetros distintos de desenho da tabela (área, estado, colunas e callbacks de linha)"
 )]
-pub(super) fn render_table<S: SortCol, T>(
+pub(super) fn render_table<S: Column, T>(
     frame: &mut Frame<'_>,
     area: Rect,
     table: &mut TableState<S>,
     hit: &mut Option<super::ListHit>,
-    cols: &[Col],
+    layout: &TableLayout<S>,
     rows: &[T],
     pid_of: impl Fn(&T) -> u32,
-    cell_of: impl Fn(usize, &T, usize) -> (String, Style),
+    cell_of: impl Fn(usize, &T, S) -> (String, Style),
 ) {
     if area.height < 2 || area.width < 4 {
         return;
     }
-    let widths = fit(cols, area.width);
+    let TableLayout { ids, cols, widths } = layout;
+    let sorted = ids.iter().position(|c| *c == table.sort);
     let head = Rect::new(area.x, area.y, area.width, 1);
     put(
         frame,
-        Paragraph::new(header(
-            cols,
-            &widths,
-            Some((table.sort.index(), table.desc())),
-        )),
+        Paragraph::new(header(cols, widths, sorted.map(|i| (i, table.desc())))),
         head,
         area,
     );
@@ -631,7 +695,10 @@ pub(super) fn render_table<S: SortCol, T>(
         .resolve(rows.len(), |i| pid_of(&rows[i]), body_h);
     *hit = Some(super::ListHit {
         header_y: head.y,
-        cols: col_ranges(area.x, &widths),
+        cols: col_ranges(area.x, widths)
+            .into_iter()
+            .map(|(from, to, i)| (from, to, ids[i].index()))
+            .collect(),
         body: Rect::new(area.x, area.y + 1, area.width, body_h as u16),
         offset,
         len: rows.len(),
@@ -645,7 +712,7 @@ pub(super) fn render_table<S: SortCol, T>(
         return;
     }
     for (i, item) in rows.iter().enumerate().skip(offset).take(body_h) {
-        let mut line = row_with(cols, &widths, |c| Some(cell_of(i, item, c)));
+        let mut line = row_with(cols, widths, |c| Some(cell_of(i, item, ids[c])));
         if Some(i) == sel {
             line = line.style(selected_row_style());
         }
@@ -695,6 +762,53 @@ pub(super) fn game_pid(st: &State) -> Option<u32> {
         .as_ref()
         .and_then(|f| f.game.as_ref().ok())
         .map(|g| g.pid)
+}
+
+#[cfg(test)]
+mod column_properties {
+    use super::*;
+    use crate::ui::view::{ProcCol, gpu_tab::GpuCol};
+    use proptest::prelude::*;
+
+    /// Whatever is hidden, clicked or stepped through, a table is sorted by a column that is on
+    /// screen and sorts; and stepping left undoes stepping right.
+    fn check<S: Column + std::fmt::Debug>(steps: &[(u32, u8, usize)], always: S) {
+        let mut t = TableState::<S>::default();
+        for &(hidden, input, at) in steps {
+            t.show_only(|c| c == always || hidden & (1 << c.index()) == 0 || c == S::default());
+            match input {
+                0 => t.apply(TableInput::PrevSort),
+                1 => t.apply(TableInput::NextSort),
+                // A header drawn before the column was hidden can still be clicked: ignored.
+                2 => {
+                    let c = S::ALL[at % S::ALL.len()];
+                    let before = (t.sort, t.reverse);
+                    t.apply(TableInput::ClickCol(c.index()));
+                    if !(t.is_shown(c) && c.sorts()) {
+                        assert_eq!((t.sort, t.reverse), before);
+                    }
+                }
+                _ => {
+                    let before = t.sort;
+                    t.apply(TableInput::NextSort);
+                    t.apply(TableInput::PrevSort);
+                    assert_eq!(t.sort, before);
+                }
+            }
+            assert!(t.sort.sorts() && t.is_shown(t.sort), "{:?}", t.sort);
+        }
+    }
+
+    proptest! {
+        #[test]
+        fn sorted_by_a_column_on_screen(
+            steps in proptest::collection::vec((any::<u32>(), 0u8..4, any::<usize>()), 1..20),
+        ) {
+            check::<ProcCol>(&steps, ProcCol::Name);
+            // `Dec` gives its place to `Enc`/`Codec`, which is never hidden.
+            check::<GpuCol>(&steps, GpuCol::Encode);
+        }
+    }
 }
 
 #[cfg(test)]
