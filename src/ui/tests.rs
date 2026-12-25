@@ -3342,6 +3342,13 @@ fn conns_column_drives_collection_and_shows_table_failure() {
     st.prefs.proc_conns_col = false;
     assert_eq!(view::failing_sources(&st), before, "hidden column");
     st.prefs.proc_conns_col = true;
+    let list = st.procs.take();
+    assert_eq!(
+        view::failing_sources(&st),
+        before,
+        "table not on screen yet"
+    );
+    st.procs = list;
     let out = render(&mut st, 160, 16);
     assert!(
         out.contains("connections: GetExtendedTcpTable(2): error 87"),

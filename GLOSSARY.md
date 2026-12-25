@@ -36,8 +36,9 @@ identifiers.
 - **Disk reading** (`State::disk_readings`): a slow-thread temperature/SMART reading joined to
   the fast-thread disk (same number; same model when known). `current = false` means another
   disk took the number and the reading must wait.
-- **Preferences** (`Prefs`): what the interface changes and saves to `config.toml` (interval,
-  theme, pool folding, game box, GPU index). `view/controller.rs` derives `Effect`s by comparing
+- **Preferences** (`config::Prefs`): what the interface changes and saves to `config.toml`
+  (interval, theme, pool folding, game box, columns, alerts). `Config` and `State` hold the same
+  value; `NO_COLOR` is not a preference (`State::forced_mono`). `view/controller.rs` derives `Effect`s by comparing
   `Prefs` and `View` before and after each key or click; a reload from `config::Store` applies
   them without saving back.
 - **Controller / Effect** (`view/controller.rs`): pure state handlers (`on_key`, `on_mouse`,
