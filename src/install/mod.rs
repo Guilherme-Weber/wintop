@@ -715,6 +715,14 @@ mod tests {
         assert!(settings.contains(r#""showTabsInTitlebar": false"#));
         assert!(settings.contains(r#""experimental.detectURLs": false"#));
 
+        // Same version, marker gone: written again without touching the binaries.
+        std::fs::remove_file(tdir.join(crate::terminal::PORTABLE_MARKER)).unwrap();
+        let dll = tdir.join("TerminalApp.dll");
+        std::fs::write(&dll, b"kept").unwrap();
+        drop(apply_portable(&dir, b"MZnew2", &[], &term).expect("second portable update"));
+        assert!(tdir.join(crate::terminal::PORTABLE_MARKER).is_file());
+        assert_eq!(std::fs::read(&dll).unwrap(), b"kept");
+
         // Leftover `*.old` inside `terminal/` is cleaned up on the next launch.
         let leftover = tdir.join("TerminalApp.dll.old");
         std::fs::write(&leftover, b"stale").unwrap();

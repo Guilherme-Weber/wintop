@@ -1425,6 +1425,14 @@ pub(super) fn failing_sources(st: &State) -> usize {
     if matches!(st.tab, Tab::Processes | Tab::Gpu) {
         add(matches!(st.procs.as_deref(), Some(Err(Missing::Fail(_)))));
     }
+    // Sources of the optional columns, while they are on screen.
+    if st.tab == Tab::Processes
+        && let Some(s) = &st.slow
+    {
+        let failed_source = |m: &Option<Metric<()>>| matches!(m, Some(Err(Missing::Fail(_))));
+        add(st.proc_conns_col && failed_source(&s.proc_conns));
+        add(st.proc_net_cols && failed_source(&s.proc_net));
+    }
     if st.tab == Tab::Gpu {
         match st.gpu_procs.as_deref() {
             Some(Err(Missing::Fail(_))) if !slow_gpus_failed => add(true),

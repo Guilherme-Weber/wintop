@@ -8,6 +8,20 @@ Todas as mudanças relevantes do projeto. Formato baseado em
 
 ## [Não lançado]
 
+### Corrigido
+
+- **Processos ordenados por uma coluna oculta:** esconder a coluna que ordenava a tabela deixava a
+  lista numa ordem que nenhum cabeçalho mostrava. Agora ela volta à ordem padrão (CPU).
+- **Falhas fora do rodapé:** uma falha das tabelas de sockets (`Conex.`) ou da sessão de rede
+  (`Rede in` / `Rede out`) aparecia em vermelho na aba Processos, mas não na contagem do rodapé
+  nem no `wintop-debug.log`.
+- **Cor de fundo do terminal depois de uma falha ao abrir:** com um tema que define o próprio
+  fundo, um erro na abertura deixava o terminal com essa cor.
+- **Atualização portátil sem o marcador `.portable`:** atualizar uma cópia portátil que tinha
+  perdido o marcador do próprio terminal não o gravava de novo quando a versão do terminal era a
+  mesma.
+- O título `active` do gráfico de discos aparecia em inglês na interface em português.
+
 ## [1.12.2] - 2026-12-24
 
 ### Corrigido

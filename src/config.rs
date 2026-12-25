@@ -1231,61 +1231,8 @@ mod tests {
             assert!(warn.iter().all(|w| !w.chars().any(char::is_control)));
             update_doc(&mut doc, &c);
             let again: DocumentMut = doc.to_string().parse().expect("regravado inválido");
-            let back = from_doc(&again, &mut Vec::new());
-            assert_eq!(
-                (
-                    back.interval_ms,
-                    back.theme,
-                    back.fold_pool.name(),
-                    back.show_game,
-                    back.frametime_alert_ms,
-                    back.net_bytes,
-                    back.mouse,
-                    back.start_maximized,
-                    back.proc_user_col,
-                ),
-                (
-                    c.interval_ms,
-                    c.theme,
-                    c.fold_pool.name(),
-                    c.show_game,
-                    c.frametime_alert_ms,
-                    c.net_bytes,
-                    c.mouse,
-                    c.start_maximized,
-                    c.proc_user_col,
-                )
-            );
-            assert_eq!(
-                (
-                    back.graph_symbols,
-                    back.language,
-                    back.check_updates,
-                    back.debug,
-                    back.proc_disk_col,
-                    back.proc_conns_col,
-                    back.proc_net_cols,
-                    back.proc_path_col,
-                    back.graph_window,
-                    back.cpu_temp_alert_c,
-                    back.gpu_temp_alert_c,
-                    back.fps_drop_alert_pct,
-                ),
-                (
-                    c.graph_symbols,
-                    c.language,
-                    c.check_updates,
-                    c.debug,
-                    c.proc_disk_col,
-                    c.proc_conns_col,
-                    c.proc_net_cols,
-                    c.proc_path_col,
-                    c.graph_window,
-                    c.cpu_temp_alert_c,
-                    c.gpu_temp_alert_c,
-                    c.fps_drop_alert_pct,
-                )
-            );
+            // The whole struct, so a new option cannot be left out of the check.
+            assert_eq!(from_doc(&again, &mut Vec::new()), c);
         });
     }
 

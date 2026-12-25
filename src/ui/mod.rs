@@ -193,6 +193,8 @@ pub fn run(
             theme::no_color(),
         ));
     }
+    // From here on, every way out of this function undoes what was changed on the terminal.
+    let _session = TerminalSession { is_tty };
     crate::terminal::vt::set_terminal_bg(theme::th().bg_rgb());
     if is_tty {
         use std::io::Write;
@@ -208,14 +210,7 @@ pub fn run(
     let _hook_guard = PanicHookGuard(Some(orig_hook));
 
     let frame: FrameBuf = Rc::new(RefCell::new(Vec::with_capacity(FRAME_CAPACITY)));
-    let mut terminal = match try_init(&frame) {
-        Ok(t) => t,
-        Err(e) => {
-            ratatui::restore();
-            restore_title(is_tty);
-            return Err(e);
-        }
-    };
+    let mut terminal = try_init(&frame)?;
     // The ratatui hook restores the terminal on any panic, including the ones the collectors
     // already catch (catch_unwind) and show as failures: the TUI would then keep drawing on an
     // undone terminal. Only a panic on the UI thread restores the terminal; the others go to
@@ -224,10 +219,7 @@ pub fn run(
     let ui_thread = std::thread::current().id();
     std::panic::set_hook(Box::new(move |info| {
         if std::thread::current().id() == ui_thread {
-            crate::terminal::vt::clear_taskbar_progress();
-            crate::terminal::vt::reset_terminal_bg();
-            set_mouse(false);
-            set_paste(false);
+            undo_terminal_modes();
             // The cursor `ratatui` hid: its writer drops pending bytes during a panic.
             let _ =
                 ratatui::crossterm::execute!(std::io::stdout(), ratatui::crossterm::cursor::Show);
@@ -239,17 +231,10 @@ pub fn run(
     }));
     set_paste(true);
     set_mouse(cfg.config().mouse);
-    let engine = match start() {
-        Ok(e) => e,
-        Err(e) => {
-            set_mouse(false);
-            set_paste(false);
-            ratatui::restore();
-            restore_title(is_tty);
-            return Err(std::io::Error::other(e));
-        }
-    };
-    let result = event_loop(
+    // Declared after the session: on the way out the threads stop (handles closed, PawnIO and NVML
+    // released) before the terminal is restored.
+    let engine = start().map_err(std::io::Error::other)?;
+    event_loop(
         (&mut terminal, &frame),
         &engine,
         stop,
@@ -257,20 +242,36 @@ pub fn run(
         updates,
         auto_glyphs,
         (caps, wt_host),
-    );
-    // Threads paradas (handles fechados, PawnIO e NVML liberados) antes de restaurar.
-    drop(engine);
-    crate::terminal::vt::clear_taskbar_progress();
-    crate::terminal::vt::reset_terminal_bg();
-    set_mouse(false);
-    set_paste(false);
-    ratatui::restore();
-    restore_title(is_tty);
-    result
+    )
 }
 
 static MOUSE_ON: AtomicBool = AtomicBool::new(false);
 static PASTE_ON: AtomicBool = AtomicBool::new(false);
+
+/// Turns off everything wintop switches on in the terminal besides the screen itself (each one
+/// writes only if it is on).
+fn undo_terminal_modes() {
+    crate::terminal::vt::clear_taskbar_progress();
+    crate::terminal::vt::reset_terminal_bg();
+    set_mouse(false);
+    set_paste(false);
+}
+
+/// Gives the terminal back as it was when `ui::run` returns, whatever the way out. A panic on the
+/// UI thread is undone by the panic hook instead, before the message is printed.
+struct TerminalSession {
+    is_tty: bool,
+}
+
+impl Drop for TerminalSession {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            undo_terminal_modes();
+            ratatui::restore();
+            restore_title(self.is_tty);
+        }
+    }
+}
 
 fn restore_title(is_tty: bool) {
     if is_tty {
@@ -1225,6 +1226,18 @@ mod controller_tests {
         assert!(eff.contains(&Effect::SetInterval(2500)), "{eff:?}");
         assert_eq!(st.prefs().interval_ms, 2500);
         assert!(st.hide_game() && st.zoom().is_none());
+    }
+
+    /// Every way out of `run` goes through `TerminalSession`, which undoes all of these.
+    #[test]
+    fn terminal_session_undoes_every_mode() {
+        MOUSE_ON.store(true, Ordering::Relaxed);
+        PASTE_ON.store(true, Ordering::Relaxed);
+        crate::terminal::vt::set_terminal_bg(Some((1, 2, 3)));
+        assert!(crate::terminal::vt::terminal_bg_is_set());
+        drop(TerminalSession { is_tty: false });
+        assert!(!MOUSE_ON.load(Ordering::Relaxed) && !PASTE_ON.load(Ordering::Relaxed));
+        assert!(!crate::terminal::vt::terminal_bg_is_set());
     }
 
     #[test]

@@ -2103,6 +2103,17 @@ fn pt_br_sem_texto_esquecido() {
         let mut out = Vec::new();
         out.push(pt_br(filled(), 160, 48));
         out.push(pt_br(filled(), 80, 24));
+        for zoom in [
+            view::Zoom::Cpu,
+            view::Zoom::Gpu,
+            view::Zoom::Net,
+            view::Zoom::Disks,
+            view::Zoom::Game,
+        ] {
+            let mut st = filled();
+            st.set_zoom(Some(zoom));
+            out.push(pt_br(st, 160, 48));
+        }
         for tab in [
             view::Tab::Processes,
             view::Tab::Gpu,
@@ -3321,10 +3332,13 @@ fn conns_column_drives_collection_and_shows_table_failure() {
 
     let mut s = slow();
     s.procs = Some(Arc::new(Ok(proc_list())));
-    s.proc_conns = Some(crate::model::Missing::Fail(
-        "GetExtendedTcpTable(2): error 87".into(),
-    ));
+    s.proc_conns = Some(crate::model::fail("GetExtendedTcpTable(2): error 87"));
+    let before = view::failing_sources(&st);
     st.push_slow(s);
+    assert_eq!(view::failing_sources(&st), before + 1, "footer count");
+    st.proc_conns_col = false;
+    assert_eq!(view::failing_sources(&st), before, "hidden column");
+    st.proc_conns_col = true;
     let out = render(&mut st, 160, 16);
     assert!(
         out.contains("connections: GetExtendedTcpTable(2): error 87"),
@@ -3391,8 +3405,10 @@ fn network_columns_drive_collection_and_show_failure() {
 
     let mut s = slow();
     s.procs = Some(Arc::new(Ok(proc_list())));
-    s.proc_net = Some(crate::model::Missing::Fail("StartTrace: denied".into()));
+    s.proc_net = Some(crate::model::fail("StartTrace: denied"));
+    let before = view::failing_sources(&st);
     st.push_slow(s);
+    assert_eq!(view::failing_sources(&st), before + 1, "footer count");
     let out = render(&mut st, 160, 16);
     assert!(out.contains("network: StartTrace: denied"), "{out}");
     assert!(row(&out).contains("fail"), "{out}");
@@ -3404,6 +3420,37 @@ fn network_columns_drive_collection_and_show_failure() {
         !out.contains("Net in") && !out.contains("StartTrace"),
         "{out}"
     );
+}
+
+/// Hiding the column the Processes table is sorted by (in Options or in `config.toml`) goes back
+/// to the default order: an order without a header looked like no order at all.
+#[test]
+fn hiding_the_sorted_column_goes_back_to_the_default_order() {
+    use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    let key = |c| KeyEvent::new(c, KeyModifiers::NONE);
+    let mut st = tab_state(view::Tab::Processes);
+    st.proc_table.sort = view::ProcSort::Path;
+    st.proc_table.reverse = true;
+    // Any other key keeps the order.
+    let _ = st.on_key(key(KeyCode::Down), &[], false);
+    assert_eq!(st.proc_table.sort, view::ProcSort::Path);
+    // Options > Processes > the last column.
+    let _ = st.on_key(key(KeyCode::F(2)), &[], false);
+    let _ = st.on_key(key(KeyCode::Char('3')), &[], false);
+    while st.proc_path_col {
+        let _ = st.on_key(key(KeyCode::Enter), &[], false);
+        let _ = st.on_key(key(KeyCode::Down), &[], false);
+    }
+    assert_eq!(st.proc_table.sort, view::ProcSort::Cpu);
+    assert!(!st.proc_table.reverse);
+
+    st.proc_table.sort = view::ProcSort::NetIn;
+    let cfg = crate::config::Config {
+        proc_net_cols: false,
+        ..Default::default()
+    };
+    let _ = st.apply_config(&cfg, &[], false);
+    assert_eq!(st.proc_table.sort, view::ProcSort::Cpu);
 }
 
 #[test]

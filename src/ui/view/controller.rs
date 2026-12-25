@@ -208,7 +208,18 @@ impl State {
             gpu_temp_alert_c: c.gpu_temp_alert_c,
             fps_drop_alert_pct: c.fps_drop_alert_pct,
         });
+        self.leave_hidden_sort();
         self.notice = warnings.first().cloned();
+    }
+
+    /// Goes back to the default order (CPU) when the Processes table is sorted by a column that
+    /// was just hidden: no header would show the order, and the network and socket columns are
+    /// not even collected while hidden.
+    fn leave_hidden_sort(&mut self) {
+        if !self.proc_table.sort.shown(self) {
+            self.proc_table.sort = super::procs_tab::ProcSort::default();
+            self.proc_table.reverse = false;
+        }
     }
 
     /// Valores do config editado com o wintop aberto: atualiza o estado e devolve os efeitos.
@@ -283,6 +294,7 @@ impl State {
     ) -> (bool, Vec<Effect>) {
         let (before, view) = (self.prefs(), self.view());
         let (dirty, mut effects) = action(self);
+        self.leave_hidden_sort();
         let after = self.prefs();
         if after.interval_ms != before.interval_ms {
             effects.push(Effect::SetInterval(after.interval_ms));
@@ -854,16 +866,7 @@ impl State {
                 };
                 // Bounded by the number of columns; `Name` is never hidden.
                 for _ in 0..<super::procs_tab::ProcSort as super::table::SortCol>::ALL.len() {
-                    use super::procs_tab::ProcSort as Sort;
-                    let hidden = match self.proc_table.sort {
-                        Sort::User => !self.proc_user_col,
-                        Sort::Disk => !self.proc_disk_col,
-                        Sort::NetIn | Sort::NetOut => !self.proc_net_cols,
-                        Sort::Conns => !self.proc_conns_col,
-                        Sort::Path => !self.proc_path_col,
-                        _ => false,
-                    };
-                    if !hidden {
+                    if self.proc_table.sort.shown(self) {
                         break;
                     }
                     self.proc_table.apply(step);

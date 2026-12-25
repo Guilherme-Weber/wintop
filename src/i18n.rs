@@ -637,6 +637,7 @@ const PT_BR: &[(&str, &str)] = &[
         "tecle enter para detalhes do processo (r lê módulos; nunca em apps com o hook do RTSS)",
     ),
     ("reading modules...", "lendo os módulos..."),
+    ("active", "ativo"),
     (
         "none of the known GPU runtimes",
         "nenhum dos runtimes de GPU conhecidos",
