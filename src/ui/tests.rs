@@ -7,7 +7,7 @@ use std::time::Duration;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 
-use super::view::{self, SortCol, State};
+use super::view::{self, Column, State};
 use crate::model::{
     Battery, Bus, CompressedMemory, Counts, Cpu, CpuSensors, Disk, DiskTemp, Fan, Fast, Fps, Game,
     Gpu, GpuSlow, Memory, MemoryHardware, Missing, Nic, OwnUsage, Slow, Topology, WifiInfo, fail,
@@ -1007,7 +1007,7 @@ fn ordem_e_filtro_dos_processos() {
     assert!(pos("deadlock.exe") < pos("firefox.exe"));
     assert!(pos("firefox.exe") < pos("dwm.exe"));
     // Por nome (←), crescente.
-    st.proc_table.sort = view::ProcSort::Name;
+    st.proc_table.sort = view::ProcCol::Name;
     let out = render(&mut st, 140, 16);
     let pos = |s: &str| out.find(s).unwrap_or_else(|| panic!("{s}\n{out}"));
     assert!(pos("Code.exe") < pos("deadlock.exe"));
@@ -1561,36 +1561,36 @@ fn aviso_do_config_aparece_inteiro_sem_esconder_o_estado() {
 
 #[test]
 fn aba_gpu_ordena_por_coluna_e_filtra() {
-    use super::view::gpu_tab::{GpuSort, sorted_gpu};
+    use super::view::gpu_tab::{GpuCol, sorted_gpu};
     let list = gpu_list();
     let pids = |v: Vec<&crate::model::GpuProc>| v.iter().map(|p| p.pid).collect::<Vec<_>>();
     // Padrão: GPU% decrescente.
     assert_eq!(
-        pids(sorted_gpu(&list, GpuSort::default(), false, "")),
+        pids(sorted_gpu(&list, GpuCol::default(), false, "")),
         [4242, 9120, 1784, 7000]
     );
     // VRAM decrescente; invertida, crescente.
     assert_eq!(
-        pids(sorted_gpu(&list, GpuSort::Vram, false, "")),
+        pids(sorted_gpu(&list, GpuCol::Vram, false, "")),
         [4242, 9120, 1784, 7000]
     );
     assert_eq!(
-        pids(sorted_gpu(&list, GpuSort::Vram, true, "")),
+        pids(sorted_gpu(&list, GpuCol::Vram, true, "")),
         [7000, 1784, 9120, 4242]
     );
     // Nome crescente e filtro por nome ou PID.
     assert_eq!(
-        pids(sorted_gpu(&list, GpuSort::Name, false, "")),
+        pids(sorted_gpu(&list, GpuCol::Name, false, "")),
         [4242, 1784, 9120, 7000]
     );
-    assert_eq!(pids(sorted_gpu(&list, GpuSort::Gpu, false, "FIRE")), [9120]);
-    assert_eq!(pids(sorted_gpu(&list, GpuSort::Gpu, false, "1784")), [1784]);
+    assert_eq!(pids(sorted_gpu(&list, GpuCol::Gpu, false, "FIRE")), [9120]);
+    assert_eq!(pids(sorted_gpu(&list, GpuCol::Gpu, false, "1784")), [1784]);
     // ←→ percorre todas as colunas e volta.
-    let mut s = GpuSort::default();
+    let mut t = view::TableState::<GpuCol>::default();
     for _ in 0..11 {
-        s = s.next();
+        t.next_sort();
     }
-    assert_eq!(s, GpuSort::default());
+    assert_eq!(t.sort, GpuCol::default());
 }
 
 #[test]
@@ -1793,7 +1793,7 @@ fn pergunta_de_atualizacao() {
 
 #[test]
 fn arvore_de_processos() {
-    use super::view::procs_tab::{ProcSort, tree};
+    use super::view::procs_tab::{ProcCol, tree};
     let p = |pid, parent, create, name: &str, cpu| crate::model::Proc {
         pid,
         parent,
@@ -1811,7 +1811,7 @@ fn arvore_de_processos() {
         p(400, 999, 5, "orphan.exe", 0.5),
         p(999, 1, 50, "newer.exe", 0.1),
     ];
-    let rows: Vec<String> = tree(&list, ProcSort::Cpu, false)
+    let rows: Vec<String> = tree(&list, ProcCol::Cpu, false)
         .into_iter()
         .map(|(p, pre)| format!("{pre}{}", p.name))
         .collect();
@@ -1875,7 +1875,7 @@ fn mouse_abas_cabecalho_linhas_e_rodinha() {
     let _ = st.on_mouse(click(name_x, hy), &[]);
     assert_eq!(
         st.proc_table.sort,
-        view::ProcSort::from_index(1).expect("Name")
+        view::ProcCol::from_index(1).expect("Name")
     );
     let _ = st.on_mouse(click(name_x, hy), &[]);
     assert!(st.proc_table.reverse);
@@ -2565,19 +2565,19 @@ fn bateria_aba_gpu_uma_e_throttle_diferenciado() {
     assert!(!gpu_out.contains(" Dec "), "{gpu_out}");
 
     // Navegação por ←/→ na aba GPU pula a coluna oculta `Decode`.
-    st.gpu_table.sort = view::gpu_tab::GpuSort::Encode;
+    st.gpu_table.sort = view::gpu_tab::GpuCol::Encode;
     let _ = st.on_key(
         ratatui::crossterm::event::KeyEvent::from(ratatui::crossterm::event::KeyCode::Right),
         &[],
         false,
     );
-    assert_eq!(st.gpu_table.sort, view::gpu_tab::GpuSort::Compute);
+    assert_eq!(st.gpu_table.sort, view::gpu_tab::GpuCol::Compute);
     let _ = st.on_key(
         ratatui::crossterm::event::KeyEvent::from(ratatui::crossterm::event::KeyCode::Left),
         &[],
         false,
     );
-    assert_eq!(st.gpu_table.sort, view::gpu_tab::GpuSort::Encode);
+    assert_eq!(st.gpu_table.sort, view::gpu_tab::GpuCol::Encode);
 
     // Aba Sensores inclui o grupo Battery quando há bateria.
     st.set_tab(view::Tab::Sensors);
@@ -3390,7 +3390,7 @@ fn network_columns_drive_collection_and_show_failure() {
     );
 
     // Sorting by received bytes puts the busiest process first.
-    st.proc_table.sort = view::ProcSort::NetIn;
+    st.proc_table.sort = view::ProcCol::NetIn;
     let out = render(&mut st, 160, 16);
     let best = proc_list()
         .into_iter()
@@ -3432,11 +3432,11 @@ fn hiding_the_sorted_column_goes_back_to_the_default_order() {
     use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     let key = |c| KeyEvent::new(c, KeyModifiers::NONE);
     let mut st = tab_state(view::Tab::Processes);
-    st.proc_table.sort = view::ProcSort::Path;
+    st.proc_table.sort = view::ProcCol::Path;
     st.proc_table.reverse = true;
     // Any other key keeps the order.
     let _ = st.on_key(key(KeyCode::Down), &[], false);
-    assert_eq!(st.proc_table.sort, view::ProcSort::Path);
+    assert_eq!(st.proc_table.sort, view::ProcCol::Path);
     // Options > Processes > the last column.
     let _ = st.on_key(key(KeyCode::F(2)), &[], false);
     let _ = st.on_key(key(KeyCode::Char('3')), &[], false);
@@ -3444,10 +3444,10 @@ fn hiding_the_sorted_column_goes_back_to_the_default_order() {
         let _ = st.on_key(key(KeyCode::Enter), &[], false);
         let _ = st.on_key(key(KeyCode::Down), &[], false);
     }
-    assert_eq!(st.proc_table.sort, view::ProcSort::Cpu);
+    assert_eq!(st.proc_table.sort, view::ProcCol::Cpu);
     assert!(!st.proc_table.reverse);
 
-    st.proc_table.sort = view::ProcSort::NetIn;
+    st.proc_table.sort = view::ProcCol::NetIn;
     let cfg = crate::config::Config {
         prefs: crate::config::Prefs {
             proc_net_cols: false,
@@ -3456,7 +3456,7 @@ fn hiding_the_sorted_column_goes_back_to_the_default_order() {
         ..Default::default()
     };
     let _ = st.apply_config(&cfg, &[], false);
-    assert_eq!(st.proc_table.sort, view::ProcSort::Cpu);
+    assert_eq!(st.proc_table.sort, view::ProcCol::Cpu);
 }
 
 #[test]

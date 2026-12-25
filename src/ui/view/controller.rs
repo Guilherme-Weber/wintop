@@ -8,7 +8,7 @@ use ratatui::crossterm::event::{
 use super::gpu_detail::GpuDetailUi;
 use super::options_modal::{OptionsFocus, OptionsSection, OptionsUi, apply_item};
 use super::proc_detail::ProcDetailUi;
-use super::table::{TableInput, TableOps};
+use super::table::TableInput;
 use super::{ApplyScope, Modal, ModalHit, RuntimeJob, SensorsView, State, Tab, UpdateUi};
 use crate::collect::proc_ctl::{Priority, ProcTarget};
 use crate::config::{Config, Prefs};
@@ -824,31 +824,6 @@ impl State {
                 return false;
             };
             t.apply(input);
-            // Com vídeo unificado (`Codec`), a coluna `Dec` fica oculta: pula direto na navegação.
-            if self.tab == Tab::Gpu
-                && self.active_gpu_unified_video()
-                && self.gpu_table.sort == super::gpu_tab::GpuSort::Decode
-            {
-                let step = match input {
-                    TableInput::PrevSort => TableInput::PrevSort,
-                    _ => TableInput::NextSort,
-                };
-                self.gpu_table.apply(step);
-            }
-            // Skip hidden optional columns when cycling the sort on the Processes tab.
-            if self.tab == Tab::Processes {
-                let step = match input {
-                    TableInput::PrevSort => TableInput::PrevSort,
-                    _ => TableInput::NextSort,
-                };
-                // Bounded by the number of columns; `Name` is never hidden.
-                for _ in 0..<super::procs_tab::ProcSort as super::table::SortCol>::ALL.len() {
-                    if self.proc_table.sort.shown(self) {
-                        break;
-                    }
-                    self.proc_table.apply(step);
-                }
-            }
             return true;
         }
         match code {

@@ -12,19 +12,20 @@ use ratatui::style::{Modifier, Style};
 use super::net::net_rate;
 use super::proc_detail;
 use super::table::{
-    Col, NameFilter, SortCol, cmp_name_ascii, col, col_center, dim, draw_scrollbar, fill,
+    Col, Column, NameFilter, cmp_name_ascii, col, col_center, dim, draw_scrollbar, fill,
     filter_header, flex, game_pid, pct_cell, plain, rate, render_table,
 };
 use super::{State, boxed_subject, empty_box};
+use crate::config::Prefs;
 use crate::fmt::bytes;
 use crate::i18n::tr;
 use crate::model::{Metric, Proc};
 use crate::ui::theme::th;
 use crate::win::{printable, printable_cow};
 
-/// Sort column of the Processes tab (←→ walks the table order).
+/// Columns of the Processes tab (←→ walks the table order).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum ProcSort {
+pub enum ProcCol {
     Pid,
     Name,
     User,
@@ -43,7 +44,7 @@ pub enum ProcSort {
     Path,
 }
 
-impl SortCol for ProcSort {
+impl Column for ProcCol {
     const ALL: &'static [Self] = &[
         Self::Pid,
         Self::Name,
@@ -67,64 +68,38 @@ impl SortCol for ProcSort {
     }
 }
 
-impl ProcSort {
+impl ProcCol {
     /// Whether the column is on screen (the optional ones follow the preferences).
-    pub(super) fn shown(self, st: &State) -> bool {
+    pub(super) fn shown(self, p: &Prefs) -> bool {
         match self {
-            Self::User => st.prefs.proc_user_col,
-            Self::Disk => st.prefs.proc_disk_col,
-            Self::NetIn | Self::NetOut => st.prefs.proc_net_cols,
-            Self::Conns => st.prefs.proc_conns_col,
-            Self::Path => st.prefs.proc_path_col,
+            Self::User => p.proc_user_col,
+            Self::Disk => p.proc_disk_col,
+            Self::NetIn | Self::NetOut => p.proc_net_cols,
+            Self::Conns => p.proc_conns_col,
+            Self::Path => p.proc_path_col,
             _ => true,
         }
     }
-}
 
-/// The table columns, in `ProcSort` order. A hidden one has width 0.
-fn proc_cols(st: &State) -> [Col; 15] {
-    let hidden = || col("", 0, true, 0);
-    [
-        col("PID", 7, true, 0),
-        flex("Name", 16),
-        if st.prefs.proc_user_col {
-            col("User", 16, false, 5)
-        } else {
-            hidden()
-        },
-        col_center("CPU%", 6, 0),
-        col_center("Memory", 10, 0),
-        col_center("Commit", 10, 4),
-        col("Threads", 8, true, 3),
-        col("Handles", 8, true, 6),
-        if st.prefs.proc_disk_col {
-            col_center("Disk", 11, 1)
-        } else {
-            hidden()
-        },
-        col_center("Read", 11, 2),
-        col_center("Write", 11, 3),
-        if st.prefs.proc_net_cols {
-            col_center("Net in", 11, 1)
-        } else {
-            hidden()
-        },
-        if st.prefs.proc_net_cols {
-            col_center("Net out", 11, 1)
-        } else {
-            hidden()
-        },
-        if st.prefs.proc_conns_col {
-            col_center("Conns", 7, 5)
-        } else {
-            hidden()
-        },
-        if st.prefs.proc_path_col {
-            fill("Path", 20, 7)
-        } else {
-            hidden()
-        },
-    ]
+    fn col(self) -> Col {
+        match self {
+            Self::Pid => col("PID", 7, true, 0),
+            Self::Name => flex("Name", 16),
+            Self::User => col("User", 16, false, 5),
+            Self::Cpu => col_center("CPU%", 6, 0),
+            Self::Mem => col_center("Memory", 10, 0),
+            Self::Commit => col_center("Commit", 10, 4),
+            Self::Threads => col("Threads", 8, true, 3),
+            Self::Handles => col("Handles", 8, true, 6),
+            Self::Disk => col_center("Disk", 11, 1),
+            Self::Read => col_center("Read", 11, 2),
+            Self::Write => col_center("Write", 11, 3),
+            Self::NetIn => col_center("Net in", 11, 1),
+            Self::NetOut => col_center("Net out", 11, 1),
+            Self::Conns => col_center("Conns", 7, 5),
+            Self::Path => fill("Path", 20, 7),
+        }
+    }
 }
 
 /// Network rates for sorting (0 without a reading).
@@ -133,7 +108,7 @@ fn net_of(p: &Proc) -> (f64, f64) {
 }
 
 /// Filtered and sorted list, as indexes into `list`.
-fn sorted_procs(list: &[Proc], sort: ProcSort, reverse: bool, filter: &str) -> Vec<u32> {
+fn sorted_procs(list: &[Proc], sort: ProcCol, reverse: bool, filter: &str) -> Vec<u32> {
     let f = NameFilter::new(filter);
     let mut v: Vec<u32> = (0..list.len() as u32)
         .filter(|&i| {
@@ -145,23 +120,23 @@ fn sorted_procs(list: &[Proc], sort: ProcSort, reverse: bool, filter: &str) -> V
     v.sort_by(|&a, &b| {
         let (a, b) = (&list[a as usize], &list[b as usize]);
         let o = match sort {
-            ProcSort::Pid => a.pid.cmp(&b.pid),
-            ProcSort::Name => cmp_name_ascii(&a.name, &b.name),
-            ProcSort::User => {
+            ProcCol::Pid => a.pid.cmp(&b.pid),
+            ProcCol::Name => cmp_name_ascii(&a.name, &b.name),
+            ProcCol::User => {
                 cmp_name_ascii(a.short_user().unwrap_or(""), b.short_user().unwrap_or(""))
             }
-            ProcSort::Cpu => a.cpu.total_cmp(&b.cpu),
-            ProcSort::Mem => a.mem.cmp(&b.mem),
-            ProcSort::Commit => a.commit.cmp(&b.commit),
-            ProcSort::Threads => a.threads.cmp(&b.threads),
-            ProcSort::Handles => a.handles.cmp(&b.handles),
-            ProcSort::Disk => a.disk_rate().total_cmp(&b.disk_rate()),
-            ProcSort::Read => a.io_read.total_cmp(&b.io_read),
-            ProcSort::Write => a.io_write.total_cmp(&b.io_write),
-            ProcSort::NetIn => net_of(a).0.total_cmp(&net_of(b).0),
-            ProcSort::NetOut => net_of(a).1.total_cmp(&net_of(b).1),
-            ProcSort::Conns => a.connections.unwrap_or(0).cmp(&b.connections.unwrap_or(0)),
-            ProcSort::Path => cmp_name_ascii(
+            ProcCol::Cpu => a.cpu.total_cmp(&b.cpu),
+            ProcCol::Mem => a.mem.cmp(&b.mem),
+            ProcCol::Commit => a.commit.cmp(&b.commit),
+            ProcCol::Threads => a.threads.cmp(&b.threads),
+            ProcCol::Handles => a.handles.cmp(&b.handles),
+            ProcCol::Disk => a.disk_rate().total_cmp(&b.disk_rate()),
+            ProcCol::Read => a.io_read.total_cmp(&b.io_read),
+            ProcCol::Write => a.io_write.total_cmp(&b.io_write),
+            ProcCol::NetIn => net_of(a).0.total_cmp(&net_of(b).0),
+            ProcCol::NetOut => net_of(a).1.total_cmp(&net_of(b).1),
+            ProcCol::Conns => a.connections.unwrap_or(0).cmp(&b.connections.unwrap_or(0)),
+            ProcCol::Path => cmp_name_ascii(
                 a.path.as_deref().unwrap_or(""),
                 b.path.as_deref().unwrap_or(""),
             ),
@@ -216,7 +191,7 @@ pub(in crate::ui) struct RowCache {
 
 struct RowKey {
     list: Weak<Metric<Vec<Proc>>>,
-    order: (ProcSort, bool, bool),
+    order: (ProcCol, bool, bool),
     filter: String,
 }
 
@@ -243,7 +218,7 @@ impl RowCache {
 /// Parent → children tree; siblings in column order. A parent counts only if it was created
 /// before the child (its PID may have been reused by a newer process); without a valid parent,
 /// the process is a root.
-fn tree_rows(list: &[Proc], sort: ProcSort, reverse: bool) -> Vec<ProcRow> {
+fn tree_rows(list: &[Proc], sort: ProcCol, reverse: bool) -> Vec<ProcRow> {
     let ordered = sorted_procs(list, sort, reverse, "");
     let mut by_pid: HashMap<u32, u32> = HashMap::with_capacity(list.len());
     by_pid.extend((0..list.len() as u32).map(|i| (list[i as usize].pid, i)));
@@ -307,7 +282,7 @@ fn push_tree_prefix(rows: &[ProcRow], i: usize, out: &mut String) {
 
 /// The tree with each name's prefix (pure helper for the tests).
 #[cfg(test)]
-pub(in crate::ui) fn tree(list: &[Proc], sort: ProcSort, reverse: bool) -> Vec<(&Proc, String)> {
+pub(in crate::ui) fn tree(list: &[Proc], sort: ProcCol, reverse: bool) -> Vec<(&Proc, String)> {
     let rows = tree_rows(list, sort, reverse);
     (0..rows.len())
         .map(|i| {
@@ -329,6 +304,7 @@ pub(super) fn draw_processes(frame: &mut Frame<'_>, area: Rect, st: &mut State) 
         }
         _ => (area, None),
     };
+    st.sync_columns();
     let procs = st.procs.clone();
     match procs.as_ref().map(|a| (a, a.as_ref())) {
         Some((arc, Ok(list))) => {
@@ -383,7 +359,7 @@ pub(super) fn draw_processes(frame: &mut Frame<'_>, area: Rect, st: &mut State) 
             let block = boxed_subject("processes", None, &right);
             let inner = block.inner(table_area);
             frame.render_widget(block, table_area);
-            let cols = proc_cols(st);
+            let layout = st.proc_table.layout(inner.width, ProcCol::col);
             let game = game_pid(st);
             let net_bytes = st.prefs.net_bytes;
             render_table(
@@ -391,15 +367,15 @@ pub(super) fn draw_processes(frame: &mut Frame<'_>, area: Rect, st: &mut State) 
                 inner,
                 &mut st.proc_table,
                 &mut st.hits.list,
-                &cols,
+                &layout,
                 rows,
                 |r| list[r.idx as usize].pid,
-                // Only the visible columns are formatted (in `proc_cols` order).
-                |row, r, i| {
+                // Only the visible columns are formatted.
+                |row, r, c| {
                     let p = &list[r.idx as usize];
-                    match i {
-                        0 => dim(p.pid.to_string()),
-                        1 => {
+                    match c {
+                        ProcCol::Pid => dim(p.pid.to_string()),
+                        ProcCol::Name => {
                             let name_style = if Some(p.pid) == game {
                                 Style::new().fg(th().game).add_modifier(Modifier::BOLD)
                             } else {
@@ -411,35 +387,35 @@ pub(super) fn draw_processes(frame: &mut Frame<'_>, area: Rect, st: &mut State) 
                             s.push_str(&name);
                             (s, name_style)
                         }
-                        2 => p
+                        ProcCol::User => p
                             .short_user()
                             .map_or_else(|| dim("-".into()), |u| plain(printable(u))),
-                        3 => pct_cell(p.cpu),
-                        4 => plain(bytes(p.mem)),
-                        5 => plain(bytes(p.commit)),
-                        6 => plain(p.threads.to_string()),
-                        7 => plain(p.handles.to_string()),
-                        8 if p.disk_read_total.is_some() => rate(p.disk_rate()),
-                        8 => dim("-".into()),
-                        9 => rate(p.io_read),
-                        10 => rate(p.io_write),
-                        11 | 12 => match (p.net, &net_err) {
+                        ProcCol::Cpu => pct_cell(p.cpu),
+                        ProcCol::Mem => plain(bytes(p.mem)),
+                        ProcCol::Commit => plain(bytes(p.commit)),
+                        ProcCol::Threads => plain(p.threads.to_string()),
+                        ProcCol::Handles => plain(p.handles.to_string()),
+                        ProcCol::Disk if p.disk_read_total.is_some() => rate(p.disk_rate()),
+                        ProcCol::Disk => dim("-".into()),
+                        ProcCol::Read => rate(p.io_read),
+                        ProcCol::Write => rate(p.io_write),
+                        ProcCol::NetIn | ProcCol::NetOut => match (p.net, &net_err) {
                             (_, Some(_)) => (tr("fail").into_owned(), Style::new().fg(th().fail)),
                             (Some((received, sent)), None) => {
-                                match if i == 11 { received } else { sent } {
+                                match if c == ProcCol::NetIn { received } else { sent } {
                                     v if v < 1.0 => dim("0".into()),
                                     v => plain(net_rate(net_bytes, v * 8.0)),
                                 }
                             }
                             (None, None) => dim("-".into()),
                         },
-                        13 => match (p.connections, &conns_err) {
+                        ProcCol::Conns => match (p.connections, &conns_err) {
                             (_, Some(_)) => (tr("fail").into_owned(), Style::new().fg(th().fail)),
                             (Some(0), None) => dim("0".into()),
                             (Some(n), None) => plain(n.to_string()),
                             (None, None) => dim("-".into()),
                         },
-                        _ => p
+                        ProcCol::Path => p
                             .path
                             .as_deref()
                             .map_or_else(|| dim("-".into()), |s| dim(printable(s))),
@@ -484,7 +460,7 @@ mod tests {
         let _ = cache.rows(&st, &procs, list);
         assert_eq!(cache.rows.as_ptr(), first);
 
-        st.proc_table.sort = ProcSort::Name;
+        st.proc_table.sort = ProcCol::Name;
         assert_eq!(cache.rows(&st, &procs, list), proc_rows(&st, list));
         st.proc_tree = true;
         assert_eq!(cache.rows(&st, &procs, list), proc_rows(&st, list));
@@ -503,7 +479,7 @@ mod tests {
     fn tree_prefixes_of_visible_rows_do_not_allocate() {
         let st = crate::ui::tests::tab_state(super::super::Tab::Processes);
         let list = st.procs.as_deref().expect("list").as_ref().expect("ok");
-        let rows = tree_rows(list, ProcSort::Cpu, false);
+        let rows = tree_rows(list, ProcCol::Cpu, false);
         assert!(
             rows.iter().any(|r| r.parent.is_some()),
             "fixture has a tree"
