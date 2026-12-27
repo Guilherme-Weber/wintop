@@ -7,7 +7,7 @@
     versions). Checks:
       1. `cargo audit` (strict, honoring `.cargo/audit.toml`);
       2. `cargo update --dry-run` (eligible crate updates outside the 7-day cooldown);
-      3. Pinned Rust toolchain (`rust-toolchain.toml`) against latest stable;
+      3. Pinned Rust toolchain (`rust-toolchain.toml`) against latest stable, same cooldown;
       4. Pinned third-party binaries and CI tools (`src/terminal.rs`, `installer/wintop.iss`,
          `modules/README.md`, `scripts/ensure-inno.ps1`, `.github/workflows/*.yml`) against
          upstream GitHub releases, flagging releases younger than `-CooldownDays` (default 7)
@@ -101,13 +101,16 @@ try {
 Write-Host "`n=== 3. Pinned toolchain, third-party binaries, and CI tools ==="
 $rustPinned = Read-Pin 'rust-toolchain.toml' 'channel\s*=\s*"([^"]+)"'
 $rustLatest = $null
+$rustDate = $null
 try {
     $resp = Invoke-WebRequest 'https://static.rust-lang.org/dist/channel-rust-stable.toml' -UseBasicParsing
     $manifest = if ($resp.Content -is [byte[]]) { [Text.Encoding]::UTF8.GetString($resp.Content) } else { [string]$resp.Content }
     $rm = [regex]::Match($manifest, '(?ms)^\[pkg\.rustc\]\s+version\s*=\s*"([0-9]+\.[0-9]+\.[0-9]+)')
     if ($rm.Success) { $rustLatest = $rm.Groups[1].Value }
+    $dm = [regex]::Match($manifest, '(?m)^date\s*=\s*"(\d{4}-\d{2}-\d{2})"')
+    if ($dm.Success) { $rustDate = [datetime]::ParseExact($dm.Groups[1].Value, 'yyyy-MM-dd', [cultureinfo]::InvariantCulture) }
 } catch { }
-Add-Check 'Rust toolchain' $rustPinned $rustLatest $null 'bump with rust-version in Cargo.toml'
+Add-Check 'Rust toolchain' $rustPinned $rustLatest $rustDate 'bump with rust-version in Cargo.toml'
 
 $wtPinned = Read-Pin 'src/terminal.rs' 'pub const WT_VERSION:\s*&str\s*=\s*"([^"]+)"'
 $wtRel = Get-LatestStableRelease 'microsoft/terminal' '^v\d+\.\d+'

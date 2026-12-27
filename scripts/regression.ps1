@@ -22,12 +22,11 @@
         its console host, from the process cycle counters (the 15.6 ms ticks of the process
         times are too coarse for ~0.1%). The averages are compared: a rise above -MaxCpuRisePct
         percent of the baseline's CPU, or above -MaxMemRiseMB of wintop's private memory, is a
-        regression. When the rounds of one build differ so much that the comparison could not
-        tell such a rise from noise (two standard errors, themselves above the limit, on both
-        sides of it), more rounds run, up to -MaxRounds; still undecided is INCONCLUSIVE and
-        fails too: it proves neither a regression nor its absence. Leave the machine alone
-        meanwhile, on the same virtual desktop. -SkipTui leaves this case out (for example, with
-        wintop open).
+        regression. When the measured rise is closer to the CPU limit than the noise of the run
+        (two standard errors), the real one can be on either side of it: more rounds run, up to
+        -MaxRounds; still undecided is INCONCLUSIVE and fails too: it proves neither a
+        regression nor its absence. Leave the machine alone meanwhile, on the same virtual
+        desktop. -SkipTui leaves this case out (for example, with wintop open).
 
     Needs an elevated PowerShell 7 (wintop.exe carries the requireAdministrator manifest) and,
     for the TUI case, no wintop open (single instance per session). -RestartInstalled lifts that:
@@ -274,7 +273,7 @@ function Compare-Cpu([double[]]$Old, [double[]]$New) {
         New       = $n.Average
         Rise      = $rise
         Noise     = $noise
-        Undecided = $noise -gt $MaxCpuRisePct -and [math]::Abs($rise - $MaxCpuRisePct) -lt $noise
+        Undecided = [math]::Abs($rise - $MaxCpuRisePct) -lt $noise
     }
 }
 
