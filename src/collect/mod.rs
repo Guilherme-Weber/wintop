@@ -41,10 +41,6 @@ pub mod modules;
     reason = "network adapters and Wi-Fi (GetIfTable2, wlanapi)"
 )]
 mod net;
-#[expect(
-    unsafe_code,
-    reason = "ETW callbacks of the per-process network counters"
-)]
 pub mod net_trace;
 #[expect(
     unsafe_code,

@@ -8,6 +8,15 @@ Todas as mudanças relevantes do projeto. Formato baseado em
 
 ## [Não lançado]
 
+### Corrigido
+
+- **Sessões ETW de outros programas:** quando outro programa encerrava a sessão ETW do FPS ou das
+  colunas `Net in` / `Net out`, o `wintop` podia depois encerrar, ou ligar seus provedores, na
+  sessão que o Windows tinha iniciado em seguida com o mesmo número. Agora as sessões são
+  encerradas pelo nome.
+- **FPS depois que a sessão ETW é encerrada:** o painel do jogo agora mostra a falha e usa as
+  fontes do RTSS, como já fazia quando a sessão não abria.
+
 ## [1.12.3] - 2026-12-25
 
 ### Corrigido

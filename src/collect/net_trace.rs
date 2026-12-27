@@ -14,13 +14,10 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::ERROR_SUCCESS;
-use windows::Win32::System::Diagnostics::Etw::{
-    CONTROLTRACE_HANDLE, EVENT_RECORD, EVENT_TRACE_LOGFILEW, TRACE_LEVEL_INFORMATION,
-};
+use windows::Win32::System::Diagnostics::Etw::TRACE_LEVEL_INFORMATION;
 use windows::core::GUID;
 
 use super::etw;
-use crate::win::wide;
 
 /// Microsoft-Windows-Kernel-Network.
 const KERNEL_NETWORK: GUID = GUID::from_u128(0x7DD42A49_5329_4832_8DFD_43D979153A88);
@@ -90,14 +87,6 @@ thread_local! {
     static RUN: Cell<Run> = const { Cell::new((0, [0, 0])) };
 }
 
-/// End of a buffer: the pending run and the delivery time.
-fn end_buffer(shared: &Shared) {
-    let run = RUN.replace((0, [0, 0]));
-    let mut c = shared.lock();
-    c.add(run);
-    c.until = Some(Instant::now());
-}
-
 /// PID and bytes of a data event, or `None` for other events, short payloads and local traffic.
 ///
 /// Layout (manifest, version 0): `PID u32, size u32, daddr, saddr` with 4-byte addresses over
@@ -132,26 +121,12 @@ fn is_loopback(addr: &[u8]) -> bool {
     }
 }
 
-unsafe extern "system" fn on_event(r: *mut EVENT_RECORD) {
-    if r.is_null() {
-        return;
-    }
-    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        // SAFETY: ETW passes a valid record during the callback.
-        let r = unsafe { &*r };
-        if r.UserContext.is_null()
-            || r.UserData.is_null()
-            || r.EventHeader.ProviderId != KERNEL_NETWORK
-        {
+impl etw::Consumer for Shared {
+    fn event(&self, r: etw::Record<'_>) {
+        if *r.provider() != KERNEL_NETWORK {
             return;
         }
-        // SAFETY: `UserContext` = the `Shared` the consumer thread keeps alive (`etw::consume`).
-        let shared = unsafe { &*r.UserContext.cast::<Shared>() };
-        // SAFETY: event payload with the given size, valid during the callback.
-        let data = unsafe {
-            std::slice::from_raw_parts(r.UserData.cast::<u8>(), usize::from(r.UserDataLength))
-        };
-        let Some((pid, bytes)) = parse(r.EventHeader.EventDescriptor.Id, data) else {
+        let Some((pid, bytes)) = parse(r.id(), r.payload()) else {
             return;
         };
         let (run_pid, run) = RUN.get();
@@ -166,32 +141,24 @@ unsafe extern "system" fn on_event(r: *mut EVENT_RECORD) {
         } else {
             let done = RUN.replace((pid, bytes));
             if done.1 != [0, 0] {
-                shared.lock().add(done);
+                self.lock().add(done);
             }
         }
-    }));
-}
-
-/// After the events of each delivered buffer. Returns TRUE to keep processing.
-unsafe extern "system" fn on_buffer(log: *mut EVENT_TRACE_LOGFILEW) -> u32 {
-    if log.is_null() {
-        return 1;
     }
-    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        // SAFETY: ETW passes the consumer's own `EVENT_TRACE_LOGFILEW`, valid during the call.
-        let ctx = unsafe { (*log).Context };
-        if !ctx.is_null() {
-            // SAFETY: `Context` = the same `Shared` as in `on_event`.
-            end_buffer(unsafe { &*ctx.cast::<Shared>() });
-        }
-    }));
-    1
+
+    /// End of a buffer: the pending run and the delivery time.
+    fn flush(&self) {
+        let run = RUN.replace((0, [0, 0]));
+        let mut c = self.lock();
+        c.add(run);
+        c.until = Some(Instant::now());
+    }
 }
 
 /// Name of the session of this Windows session (one wintop per session).
-fn session_name() -> Result<Vec<u16>, String> {
+fn session_name() -> Result<String, String> {
     let sid = crate::win::session_id().map_err(|e| format!("session id: {}", e.message()))?;
-    Ok(wide(&format!("wintop-net-s{sid}")))
+    Ok(format!("wintop-net-s{sid}"))
 }
 
 /// Stops a session left behind by a wintop that was killed with the columns on screen. Only for
@@ -204,8 +171,7 @@ pub fn stop_leftover() {
 
 /// The running session. Stopped (and its consumer joined) on `Drop`.
 pub(super) struct NetTrace {
-    handle: CONTROLTRACE_HANDLE,
-    name: Vec<u16>,
+    name: String,
     shared: Arc<Shared>,
     consumer: Option<JoinHandle<()>>,
     /// End of the span the last reading covered (first: when the provider was enabled).
@@ -214,24 +180,21 @@ pub(super) struct NetTrace {
 
 impl NetTrace {
     pub(super) fn start() -> Result<Self, String> {
-        Self::start_named(session_name()?)
+        Self::start_named(&session_name()?)
     }
 
-    fn start_named(name: Vec<u16>) -> Result<Self, String> {
+    fn start_named(name: &str) -> Result<Self, String> {
         // Up to 4 MB of kernel buffers for a multi-gigabit transfer; ETW allocates them as
         // they are needed.
-        let handle = etw::start_trace(&name, FLUSH_MS, 32, 128)?;
+        let handle = etw::start_trace(name, FLUSH_MS, 32, 128)?;
         // Built first: if anything below fails, `Drop` stops the session.
         let mut s = Self {
-            handle,
-            name,
+            name: name.into(),
             shared: Arc::default(),
             consumer: None,
             since: Instant::now(),
         };
-        s.consumer = Some(etw::consume(
-            "etw-net", &s.name, &s.shared, on_event, on_buffer, end_buffer,
-        )?);
+        s.consumer = Some(etw::consume("etw-net", &s.name, &s.shared)?);
         let level = TRACE_LEVEL_INFORMATION as u8;
         let mut e = etw::enable_provider(handle, &KERNEL_NETWORK, None, level, &DATA_EVENTS);
         if e != ERROR_SUCCESS {
@@ -273,7 +236,7 @@ impl NetTrace {
 
 impl Drop for NetTrace {
     fn drop(&mut self) {
-        etw::stop_trace(self.handle, &self.name);
+        let _ = etw::stop_by_name(&self.name);
         if let Some(c) = self.consumer.take() {
             let _ = c.join();
         }
@@ -369,10 +332,10 @@ mod tests {
     #[test]
     #[ignore = "needs an elevated terminal"]
     fn stopped_session_is_not_alive() {
-        let name = wide("wintop-net-stop-test");
-        let t = NetTrace::start_named(name.clone()).expect("session (elevated?)");
+        let name = "wintop-net-stop-test";
+        let t = NetTrace::start_named(name).expect("session (elevated?)");
         assert!(t.alive());
-        assert_eq!(etw::stop_by_name(&name), ERROR_SUCCESS);
+        assert_eq!(etw::stop_by_name(name), ERROR_SUCCESS);
         let start = Instant::now();
         while t.alive() && start.elapsed() < Duration::from_secs(5) {
             std::thread::sleep(Duration::from_millis(20));
@@ -389,7 +352,7 @@ mod tests {
         const SIZE: u64 = 1000;
         let s = std::net::UdpSocket::bind("0.0.0.0:0").expect("bind");
         let l = std::net::UdpSocket::bind("127.0.0.1:0").expect("bind loopback");
-        let mut t = NetTrace::start_named(wide("wintop-net-test")).expect("session (elevated?)");
+        let mut t = NetTrace::start_named("wintop-net-test").expect("session (elevated?)");
         let mut m = HashMap::new();
         let data = [0u8; SIZE as usize];
         // Windows logs no event for the datagram that opens a path to a new destination: send
