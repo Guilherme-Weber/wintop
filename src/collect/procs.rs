@@ -832,7 +832,7 @@ impl ProcCollector {
             None => self.net = Some(NetTrace::start().map_err(|e| Missing::Fail(e.into()))),
             // Zeros from a dead session would look like an idle network.
             Some(Ok(t)) if !t.alive() => {
-                self.net = Some(Err(Missing::Fail("the ETW session was stopped".into())));
+                self.net = Some(Err(Missing::Fail(super::etw::STOPPED.into())));
             }
             Some(_) => {}
         }

@@ -8,6 +8,14 @@ All notable changes to this project. The format is based on
 
 ## [Unreleased]
 
+### Fixed
+
+- **ETW sessions of other programs:** when another program stopped the ETW session behind the FPS
+  or the `Net in` / `Net out` columns, `wintop` could later stop, or enable its providers in, the
+  session that Windows had started next with the same number. Sessions are now stopped by name.
+- **FPS after its ETW session is stopped:** the game panel now shows the failure and uses the RTSS
+  sources, as it already did when the session could not start.
+
 ## [1.12.3] - 2026-12-25
 
 ### Fixed

@@ -143,7 +143,7 @@ impl Shared {
 }
 
 /// Events classified on the consumer thread and not handed over yet (`QPC` of the first one).
-/// Only the `etw` consumer thread touches it: `on_event` fills it, `on_buffer` (after every
+/// Only the `etw` consumer thread touches it: `event` fills it, `flush` (after every
 /// delivered buffer, ~10 per second), a full batch, an old batch or the end of `ProcessTrace`
 /// empty it.
 struct Batch {
@@ -162,10 +162,6 @@ thread_local! {
 
 /// Batch size handed over at once even before the buffer callback (bounds the batch memory).
 const MAX_BATCH: usize = 1024;
-
-fn hand_over_batch(shared: &Shared) {
-    BATCH.with_borrow_mut(|b| shared.hand_over(&mut b.events));
-}
 
 // --- Leitura dos eventos (sem TDH) ---
 
@@ -356,57 +352,25 @@ fn classify(provider: &GUID, id: u16, ptr64: bool, data: &[u8], tl: Option<&[u8]
     }
 }
 
-unsafe extern "system" fn on_event(r: *mut EVENT_RECORD) {
-    if r.is_null() {
-        return;
-    }
-    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        // SAFETY: o ETW passa um registro válido e não nulo durante o callback.
-        let r = unsafe { &*r };
-        if r.UserContext.is_null() {
+impl Consumer for Shared {
+    fn event(&self, r: Record<'_>) {
+        let target = self.target.load(Ordering::Relaxed);
+        if target == 0 || r.pid() != target {
             return;
         }
-        // SAFETY: `UserContext` = o `Shared` do `Arc` que a thread do consumidor segura até o
-        // `ProcessTrace` voltar.
-        let shared = unsafe { &*r.UserContext.cast::<Shared>() };
-        let h = &r.EventHeader;
-        let target = shared.target.load(Ordering::Relaxed);
-        if target == 0 || h.ProcessId != target {
-            return;
-        }
-        let data: &[u8] = if r.UserData.is_null() || r.UserDataLength == 0 {
-            &[]
-        } else {
-            // SAFETY: payload do evento com o tamanho informado, válido durante o callback.
-            unsafe {
-                std::slice::from_raw_parts(r.UserData.cast::<u8>(), usize::from(r.UserDataLength))
-            }
-        };
-        let mut tl = None;
-        if !r.ExtendedData.is_null() {
-            for i in 0..usize::from(r.ExtendedDataCount.min(64)) {
-                // SAFETY: `ExtendedDataCount` itens válidos durante o callback.
-                let e = unsafe { &*r.ExtendedData.add(i) };
-                if u32::from(e.ExtType) == EVENT_HEADER_EXT_TYPE_EVENT_SCHEMA_TL
-                    && e.DataPtr != 0
-                    && e.DataSize > 0
-                {
-                    // SAFETY: item de dados estendidos com o tamanho informado.
-                    tl = Some(unsafe {
-                        std::slice::from_raw_parts(e.DataPtr as *const u8, usize::from(e.DataSize))
-                    });
-                    break;
-                }
-            }
-        }
-        let ptr64 = u32::from(h.Flags) & EVENT_HEADER_FLAG_32_BIT_HEADER == 0;
-        let Some(kind) = classify(&h.ProviderId, h.EventDescriptor.Id, ptr64, data, tl) else {
+        let Some(kind) = classify(
+            r.provider(),
+            r.id(),
+            r.ptr64(),
+            r.payload(),
+            r.tl_metadata(),
+        ) else {
             return;
         };
         let ev = Event {
-            pid: h.ProcessId,
-            tid: h.ThreadId,
-            qpc: h.TimeStamp,
+            pid: r.pid(),
+            tid: r.0.EventHeader.ThreadId,
+            qpc: r.0.EventHeader.TimeStamp,
             kind,
         };
         BATCH.with_borrow_mut(|b| {
@@ -414,32 +378,118 @@ unsafe extern "system" fn on_event(r: *mut EVENT_RECORD) {
                 b.first_qpc = ev.qpc;
             }
             b.events.push(ev);
-            // Normally `on_buffer` hands the batch over; these bound its size and age if it
-            // does not come.
-            if b.events.len() >= MAX_BATCH
-                || ev.qpc.saturating_sub(b.first_qpc) >= shared.flush_ticks
+            // Normally `flush` hands the batch over; these bound its size and age if it does
+            // not come.
+            if b.events.len() >= MAX_BATCH || ev.qpc.saturating_sub(b.first_qpc) >= self.flush_ticks
             {
-                shared.hand_over(&mut b.events);
+                self.hand_over(&mut b.events);
             }
         });
+    }
+
+    /// One lock per delivered buffer instead of one per event.
+    fn flush(&self) {
+        BATCH.with_borrow_mut(|b| self.hand_over(&mut b.events));
+    }
+}
+
+// --- Callbacks ---
+
+/// What reads the events of a session (`consume`), on the consumer thread.
+pub(super) trait Consumer: Send + Sync + 'static {
+    fn event(&self, r: Record<'_>);
+    /// After the events of each delivered buffer, and once more when the session ended.
+    fn flush(&self);
+}
+
+/// An event during its callback. Only `on_event` builds one, from the record ETW passes: that is
+/// what makes the pointers inside it valid for `'a`.
+#[derive(Clone, Copy)]
+pub(super) struct Record<'a>(&'a EVENT_RECORD);
+
+impl<'a> Record<'a> {
+    pub(super) fn provider(self) -> &'a GUID {
+        &self.0.EventHeader.ProviderId
+    }
+
+    pub(super) fn id(self) -> u16 {
+        self.0.EventHeader.EventDescriptor.Id
+    }
+
+    /// Process that emitted the event.
+    fn pid(self) -> u32 {
+        self.0.EventHeader.ProcessId
+    }
+
+    /// Pointers in the payload have 64 bits.
+    fn ptr64(self) -> bool {
+        u32::from(self.0.EventHeader.Flags) & EVENT_HEADER_FLAG_32_BIT_HEADER == 0
+    }
+
+    pub(super) fn payload(self) -> &'a [u8] {
+        let r = self.0;
+        if r.UserData.is_null() || r.UserDataLength == 0 {
+            return &[];
+        }
+        // SAFETY: payload of the event with the given size, valid during the callback (`'a`).
+        unsafe {
+            std::slice::from_raw_parts(r.UserData.cast::<u8>(), usize::from(r.UserDataLength))
+        }
+    }
+
+    /// TraceLogging metadata, when the event carries it.
+    fn tl_metadata(self) -> Option<&'a [u8]> {
+        let r = self.0;
+        if r.ExtendedData.is_null() {
+            return None;
+        }
+        for i in 0..usize::from(r.ExtendedDataCount.min(64)) {
+            // SAFETY: `ExtendedDataCount` valid items during the callback.
+            let e = unsafe { &*r.ExtendedData.add(i) };
+            if u32::from(e.ExtType) == EVENT_HEADER_EXT_TYPE_EVENT_SCHEMA_TL
+                && e.DataPtr != 0
+                && e.DataSize > 0
+            {
+                // SAFETY: extended data item with the given size, valid during the callback.
+                return Some(unsafe {
+                    std::slice::from_raw_parts(e.DataPtr as *const u8, usize::from(e.DataSize))
+                });
+            }
+        }
+        None
+    }
+}
+
+/// # Safety
+/// Only for `EventRecordCallback` of a log whose `Context` is null or points to a live `T`.
+unsafe extern "system" fn on_event<T: Consumer>(r: *mut EVENT_RECORD) {
+    if r.is_null() {
+        return;
+    }
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        // SAFETY: ETW passes a valid record during the callback.
+        let r = unsafe { &*r };
+        // SAFETY: `UserContext` = the `Context` of the log (see `# Safety`).
+        if let Some(ctx) = unsafe { r.UserContext.cast::<T>().as_ref() } {
+            ctx.event(Record(r));
+        }
     }));
 }
 
-/// After ETW delivered all events of a buffer: hand the batch to the collector (one lock per
-/// buffer instead of one per event). Returns TRUE to keep processing.
-unsafe extern "system" fn on_buffer(log: *mut EVENT_TRACE_LOGFILEW) -> u32 {
+/// Returns TRUE to keep processing.
+///
+/// # Safety
+/// Only for `BufferCallback` of a log whose `Context` is null or points to a live `T`.
+unsafe extern "system" fn on_buffer<T: Consumer>(log: *mut EVENT_TRACE_LOGFILEW) -> u32 {
     if log.is_null() {
         return 1;
     }
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        // SAFETY: ETW passes the consumer's own `EVENT_TRACE_LOGFILEW`, valid during the call.
-        let ctx = unsafe { (*log).Context };
-        if ctx.is_null() {
-            return;
+        // SAFETY: ETW passes the consumer's own `EVENT_TRACE_LOGFILEW`, valid during the call;
+        // its `Context` as in `# Safety`.
+        if let Some(ctx) = unsafe { (*log).Context.cast::<T>().as_ref() } {
+            ctx.flush();
         }
-        // SAFETY: `Context` = the `Shared` of the `Arc` the consumer thread holds until
-        // `ProcessTrace` returns (same pointer as the events' `UserContext`).
-        hand_over_batch(unsafe { &*ctx.cast::<Shared>() });
     }));
     1
 }
@@ -461,8 +511,11 @@ fn event_id_filter(ids: &[u16]) -> ([u16; 2 + MAX_FILTER_IDS], u32) {
     (f, (4 + 2 * n) as u32)
 }
 
+/// A session that another program stopped.
+pub(super) const STOPPED: &str = "the ETW session was stopped";
+
 /// Buffer de `EVENT_TRACE_PROPERTIES` com espaço para o nome da sessão.
-pub(super) fn props_buf(name: &[u16]) -> Vec<u64> {
+fn props_buf(name: &[u16]) -> Vec<u64> {
     let size = size_of::<EVENT_TRACE_PROPERTIES>() + name.len() * 2 + 64;
     let mut buf = vec![0u64; size.div_ceil(8)];
     let p = buf.as_mut_ptr().cast::<EVENT_TRACE_PROPERTIES>();
@@ -474,8 +527,12 @@ pub(super) fn props_buf(name: &[u16]) -> Vec<u64> {
     buf
 }
 
-pub(super) fn stop_by_name(name: &[u16]) -> WIN32_ERROR {
-    let mut buf = props_buf(name);
+/// Stops the session `name`. Always by name, never by handle: when another program stops one of
+/// our sessions, Windows gives its number to the next session started, and the old handle would
+/// stop that one.
+pub(super) fn stop_by_name(name: &str) -> WIN32_ERROR {
+    let name = wide(name);
+    let mut buf = props_buf(&name);
     // SAFETY: propriedades num buffer próprio; nome terminado em zero.
     unsafe {
         ControlTraceW(
@@ -487,30 +544,17 @@ pub(super) fn stop_by_name(name: &[u16]) -> WIN32_ERROR {
     }
 }
 
-/// Stops a session started by this process.
-pub(super) fn stop_trace(handle: CONTROLTRACE_HANDLE, name: &[u16]) {
-    let mut buf = props_buf(name);
-    // SAFETY: session started by this process; properties in an own buffer.
-    let _ = unsafe {
-        ControlTraceW(
-            handle,
-            PCWSTR::null(),
-            buf.as_mut_ptr().cast(),
-            EVENT_TRACE_CONTROL_STOP,
-        )
-    };
-}
-
 /// Starts the real-time session `name` (QPC timestamps, a non-empty buffer delivered at most
 /// `flush_ms` later), after stopping one left behind by an interrupted run.
 pub(super) fn start_trace(
-    name: &[u16],
+    name: &str,
     flush_ms: u32,
     buffer_kb: u32,
     max_buffers: u32,
 ) -> Result<CONTROLTRACE_HANDLE, String> {
     let _ = stop_by_name(name);
-    let mut buf = props_buf(name);
+    let name = wide(name);
+    let mut buf = props_buf(&name);
     let p = buf.as_mut_ptr().cast::<EVENT_TRACE_PROPERTIES>();
     // SAFETY: estrutura dentro do buffer próprio.
     unsafe {
@@ -534,19 +578,15 @@ pub(super) fn start_trace(
     Ok(handle)
 }
 
-/// Starts the thread that consumes the session `name`. The callbacks get a pointer to `ctx`
-/// (`UserContext` of the events, `Context` of the buffers), kept alive by the thread until
-/// `ProcessTrace` returns (the session stopped); `done` then runs on the same thread.
-pub(super) fn consume<T: Send + Sync + 'static>(
+/// Starts the thread that hands the events of the session `name` to `ctx`, kept alive by the
+/// thread until `ProcessTrace` returns (the session stopped).
+pub(super) fn consume<T: Consumer>(
     thread: &str,
-    name: &[u16],
+    name: &str,
     ctx: &Arc<T>,
-    on_event: unsafe extern "system" fn(*mut EVENT_RECORD),
-    on_buffer: unsafe extern "system" fn(*mut EVENT_TRACE_LOGFILEW) -> u32,
-    done: fn(&T),
 ) -> Result<JoinHandle<()>, String> {
     let ctx = Arc::clone(ctx);
-    let mut name = name.to_vec();
+    let mut name = wide(name);
     let (tx, rx) = std::sync::mpsc::channel();
     let consumer = std::thread::Builder::new()
         .name(thread.into())
@@ -560,9 +600,10 @@ pub(super) fn consume<T: Send + Sync + 'static>(
                 | PROCESS_TRACE_MODE_EVENT_RECORD
                 // Carimbos em QPC cru (sem isso o ETW converte para FILETIME).
                 | PROCESS_TRACE_MODE_RAW_TIMESTAMP;
-            log.Anonymous2.EventRecordCallback = Some(on_event);
-            log.BufferCallback = Some(on_buffer);
-            // SAFETY: estrutura local preenchida; nome e contexto vivos até o fim da thread.
+            log.Anonymous2.EventRecordCallback = Some(on_event::<T>);
+            log.BufferCallback = Some(on_buffer::<T>);
+            // SAFETY: estrutura local preenchida; nome e contexto (um `T`, o tipo dos callbacks)
+            // vivos até o fim da thread.
             let h = unsafe { OpenTraceW(&raw mut log) };
             let ok = h.Value != u64::MAX;
             let _ = tx.send(ok);
@@ -574,7 +615,7 @@ pub(super) fn consume<T: Send + Sync + 'static>(
                 let _ = unsafe { CloseTrace(h) };
             }
             // Whatever the last buffer left behind (the session stopped).
-            done(&ctx);
+            ctx.flush();
         })
         .map_err(|e| format!("ETW consumer thread: {e}"))?;
     if rx.recv().unwrap_or(false) {
@@ -661,8 +702,9 @@ pub fn qpc_now() -> i64 {
 
 /// Sessão ETW em tempo real do wintop. Parada (e consumidor encerrado) no `Drop`.
 pub struct Session {
+    /// Only for the providers, and only while `alive` (see `stop_by_name`).
     handle: CONTROLTRACE_HANDLE,
-    name: Vec<u16>,
+    name: String,
     shared: Arc<Shared>,
     consumer: Option<JoinHandle<()>>,
     /// PID com os providers ligados agora.
@@ -678,10 +720,9 @@ impl Session {
         Self::start_named(&format!("wintop-fps-s{sid}"))
     }
 
-    fn start_named(session: &str) -> Result<Self, String> {
-        let name = wide(session);
+    fn start_named(name: &str) -> Result<Self, String> {
         // Poucos eventos (um ou dois por frame do jogo): buffers pequenos.
-        let handle = start_trace(&name, FLUSH_MS, 16, 32)?;
+        let handle = start_trace(name, FLUSH_MS, 16, 32)?;
         let mut freq = 0i64;
         // SAFETY: saída local.
         let _ = unsafe { QueryPerformanceFrequency(&raw mut freq) };
@@ -693,21 +734,19 @@ impl Session {
         // Built first: if the consumer cannot start, `Drop` stops the session.
         let mut s = Self {
             handle,
-            name,
+            name: name.into(),
             shared,
             consumer: None,
             target: None,
             freq: freq.max(1),
         };
-        s.consumer = Some(consume(
-            "etw",
-            &s.name,
-            &s.shared,
-            on_event,
-            on_buffer,
-            hand_over_batch,
-        )?);
+        s.consumer = Some(consume("etw", &s.name, &s.shared)?);
         Ok(s)
+    }
+
+    /// The session is still delivering (`false`: another program stopped it).
+    fn alive(&self) -> bool {
+        self.consumer.as_ref().is_some_and(|c| !c.is_finished())
     }
 
     /// Enables `guid` for `pid` (PID filter), and with a non-empty `ids` also an event-ID filter
@@ -740,7 +779,12 @@ impl Session {
 
     /// Liga os providers só para `pid` (ou desliga tudo com `None`). Troca de jogo = desliga e
     /// liga de novo com o filtro novo. Eventos já recebidos de outro PID são descartados.
+    /// An error once the session was stopped from outside: the FPS moves to the RTSS sources.
     pub fn target(&mut self, pid: Option<u32>) -> Result<(), String> {
+        if !self.alive() {
+            self.target = None;
+            return Err(STOPPED.into());
+        }
         if self.target == pid {
             return Ok(());
         }
@@ -822,10 +866,8 @@ pub fn ticks_us(ticks: i64, freq: i64) -> u64 {
 
 impl Drop for Session {
     fn drop(&mut self) {
-        self.disable(&DXGI);
-        self.disable(&PCL);
-        self.disable(&INTEL_PRESENTMON);
-        stop_trace(self.handle, &self.name);
+        // Stopping the session also disables its providers.
+        let _ = stop_by_name(&self.name);
         if let Some(c) = self.consumer.take() {
             let _ = c.join();
         }
@@ -1262,5 +1304,37 @@ pub(crate) mod tests {
         eprintln!("presents em 3 s: {presents}; idade mediana na entrega: {med} µs");
         assert!((240..=330).contains(&presents), "{presents}");
         assert!(med < 400_000, "entrega lenta: {med} µs");
+    }
+
+    /// Windows gives the number of a stopped session to the next one started: after another
+    /// program stops ours, nothing here may reach that other session.
+    #[test]
+    #[ignore = "needs an elevated terminal"]
+    fn a_stopped_session_leaves_the_next_one_alone() {
+        let (ours, other) = ("wintop-fps-stale-test", "wintop-fps-stale-other");
+        let mut checked = false;
+        // Another program may take the number in between: try again.
+        for _ in 0..10 {
+            let mut s = Session::start_named(ours).expect("session (elevated?)");
+            assert_eq!(stop_by_name(ours), ERROR_SUCCESS);
+            let start = std::time::Instant::now();
+            while s.alive() {
+                assert!(start.elapsed().as_secs() < 5, "the consumer did not end");
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            let h = start_trace(other, FLUSH_MS, 16, 32).expect("second session");
+            let same = h.Value == s.handle.Value;
+            let target = s.target(Some(std::process::id()));
+            drop(s);
+            let stopped = stop_by_name(other);
+            println!("same number: {same}, target: {target:?}, the other session: {stopped:?}");
+            assert_eq!(stopped, ERROR_SUCCESS, "the other session was stopped");
+            assert!(target.is_err(), "providers enabled on a dead session");
+            if same {
+                checked = true;
+                break;
+            }
+        }
+        assert!(checked, "the number was never reused: nothing was checked");
     }
 }

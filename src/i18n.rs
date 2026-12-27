@@ -837,6 +837,10 @@ const PT_BR: &[(&str, &str)] = &[
     ("no valid CCD sensor", "nenhum sensor de CCD válido"),
     ("RTSS not running", "RTSS fechado"),
     (
+        "the ETW session was stopped",
+        "a sessão do ETW foi encerrada",
+    ),
+    (
         "RTSS not running (started, but no shared memory yet)",
         "RTSS fechado (iniciado, ainda sem memória compartilhada)",
     ),
