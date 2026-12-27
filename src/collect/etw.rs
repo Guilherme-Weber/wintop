@@ -1295,14 +1295,22 @@ pub(crate) mod tests {
         }
         let _ = child.kill();
         let _ = child.wait();
-        let presents = ev
+        let qpc: Vec<i64> = ev
             .iter()
             .filter(|e| matches!(e.kind, Kind::Present { .. }))
-            .count();
+            .map(|e| e.qpc)
+            .collect();
+        // Rate from the timestamps: the events arrive in blocks, so the wall-clock window holds
+        // part of a block at each end.
+        let span = qpc.last().zip(qpc.first()).map_or(0, |(b, a)| b - a);
+        let secs = ticks_us(span, s.freq()) as f64 / 1e6;
+        let rate = (qpc.len().saturating_sub(1)) as f64 / secs;
         ages.sort_unstable();
         let med = ages.get(ages.len() / 2).copied().unwrap_or(u64::MAX);
-        eprintln!("presents em 3 s: {presents}; idade mediana na entrega: {med} µs");
-        assert!((240..=330).contains(&presents), "{presents}");
+        eprintln!("{rate:.1} presents/s over {secs:.2} s; median age at delivery: {med} µs");
+        assert!(secs > 1.5, "events over {secs} s only");
+        // 100 FPS with a 50 ms stutter every 100 frames = 96.15 FPS.
+        assert!((90.0..=100.0).contains(&rate), "{rate}");
         assert!(med < 400_000, "entrega lenta: {med} µs");
     }
 
