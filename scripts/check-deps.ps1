@@ -10,8 +10,11 @@
       3. Pinned Rust toolchain (`rust-toolchain.toml`) against latest stable, same cooldown;
       4. Pinned third-party binaries and CI tools (`src/terminal.rs`, `installer/wintop.iss`,
          `modules/README.md`, `scripts/ensure-inno.ps1`, `.github/workflows/*.yml`) against
-         upstream GitHub releases, flagging releases younger than `-CooldownDays` (default 7)
-         separately from eligible updates.
+         upstream GitHub releases.
+
+    For 3 and 4 the update offered is the newest release older than `-CooldownDays` (default 7),
+    even when a newer one is still in the cooldown; releases known to be bad (`$rejected`) are
+    never offered.
 
     Exits 1 if `cargo audit` fails, or if `-Strict` is passed and any eligible update is pending.
 
@@ -38,16 +41,6 @@ function Read-Pin([string]$RelPath, [string]$Pattern) {
     $m.Groups[1].Value.Trim()
 }
 
-function Get-LatestStableRelease([string]$Repo, [string]$TagFilter = '') {
-    $json = gh release list --repo $Repo --exclude-drafts --exclude-pre-releases --limit 15 --json tagName,publishedAt 2>$null
-    if ($LASTEXITCODE -ne 0 -or -not $json) { return $null }
-    $items = $json | ConvertFrom-Json
-    if ($TagFilter) {
-        $items = $items | Where-Object { $_.tagName -match $TagFilter }
-    }
-    $items | Select-Object -First 1
-}
-
 function Normalize-Version([string]$Tag) {
     $t = $Tag.Trim()
     if ($t -match '^is-(\d+)_(\d+)_(\d+)(?:_(\d+))?$') {
@@ -57,27 +50,55 @@ function Normalize-Version([string]$Tag) {
     $t -replace '^v', ''
 }
 
-$rows = [System.Collections.Generic.List[object]]::new()
+# Comparable version: a missing component counts as 0 ([version] sorts 2.2.0 below 2.2.0.0).
+function ConvertTo-Version([string]$Text) {
+    $parts = @($Text -split '\.') + '0', '0', '0'
+    [version]($parts[0..3] -join '.')
+}
 
-function Add-Check([string]$Name, [string]$Pinned, [string]$Latest, [object]$Published, [string]$Note = '') {
-    if (-not $Latest) {
-        $rows.Add([pscustomobject]@{ Component = $Name; Pinned = $Pinned; Latest = 'lookup failed'; Status = 'WARN'; Note = $Note })
-        return
-    }
-    if ($Pinned -eq $Latest) {
-        $rows.Add([pscustomobject]@{ Component = $Name; Pinned = $Pinned; Latest = $Latest; Status = 'OK'; Note = $Note })
-        return
-    }
-    if ($Published -is [datetime]) {
-        $pubUtc = $Published.ToUniversalTime()
-        if ($pubUtc -gt $cutoff) {
-            $ageDays = [math]::Floor(((Get-Date).ToUniversalTime() - $pubUtc).TotalDays)
-            $rows.Add([pscustomobject]@{ Component = $Name; Pinned = $Pinned; Latest = $Latest; Status = "COOLDOWN (${ageDays}d)"; Note = $Note })
-            return
+# Releases that must not be offered as an update, with the reason.
+$rejected = @{
+    'Windows Terminal 1.25.3521.0' = 'AVX miscompilation, microsoft/terminal issue 21082'
+}
+
+# Stable releases of a repository as { Version; Published }; tags that are not plain version
+# numbers (`v3.2.2-node20`) are left out.
+function Get-StableReleases([string]$Repo, [string]$TagFilter = '') {
+    $json = gh release list --repo $Repo --exclude-drafts --exclude-pre-releases --limit 50 --json tagName,publishedAt 2>$null
+    if ($LASTEXITCODE -ne 0 -or -not $json) { return }
+    $json | ConvertFrom-Json | Where-Object { $_.tagName -match $TagFilter } | ForEach-Object {
+        $version = Normalize-Version $_.tagName
+        if ($version -match '^\d+(\.\d+){1,3}$') {
+            [pscustomobject]@{ Version = $version; Published = [datetime]$_.publishedAt }
         }
     }
-    $eligibleUpdates.Add("$Name ($Pinned -> $Latest)")
-    $rows.Add([pscustomobject]@{ Component = $Name; Pinned = $Pinned; Latest = $Latest; Status = 'UPDATE'; Note = $Note })
+}
+
+$rows = [System.Collections.Generic.List[object]]::new()
+
+function Add-Check([string]$Name, [string]$Pinned, [object[]]$Releases, [string]$Note = '') {
+    $row = [pscustomobject]@{ Component = $Name; Pinned = $Pinned; Eligible = ''; Latest = ''; Status = 'OK'; Note = $Note }
+    $rows.Add($row)
+    if (-not $Releases) {
+        $row.Latest = 'lookup failed'
+        $row.Status = 'WARN'
+        return
+    }
+    $sorted = @($Releases | Sort-Object { ConvertTo-Version $_.Version } -Descending)
+    $row.Latest = $sorted[0].Version
+    $newer = @($sorted | Where-Object {
+        (ConvertTo-Version $_.Version) -gt (ConvertTo-Version $Pinned) -and -not $rejected.ContainsKey("$Name $($_.Version)")
+    })
+    if (-not $newer) { return }
+    $eligible = $newer | Where-Object { $_.Published.ToUniversalTime() -le $cutoff } | Select-Object -First 1
+    if ($eligible) {
+        $row.Eligible = $eligible.Version
+        $row.Status = 'UPDATE'
+        $eligibleUpdates.Add("$Name ($Pinned -> $($eligible.Version))")
+    } else {
+        $ageDays = [math]::Floor(((Get-Date).ToUniversalTime() - $newer[0].Published.ToUniversalTime()).TotalDays)
+        $row.Status = "COOLDOWN (${ageDays}d)"
+    }
 }
 
 Write-Host '=== 1. Cargo audit ==='
@@ -100,52 +121,34 @@ try {
 
 Write-Host "`n=== 3. Pinned toolchain, third-party binaries, and CI tools ==="
 $rustPinned = Read-Pin 'rust-toolchain.toml' 'channel\s*=\s*"([^"]+)"'
-$rustLatest = $null
-$rustDate = $null
-try {
-    $resp = Invoke-WebRequest 'https://static.rust-lang.org/dist/channel-rust-stable.toml' -UseBasicParsing
-    $manifest = if ($resp.Content -is [byte[]]) { [Text.Encoding]::UTF8.GetString($resp.Content) } else { [string]$resp.Content }
-    $rm = [regex]::Match($manifest, '(?ms)^\[pkg\.rustc\]\s+version\s*=\s*"([0-9]+\.[0-9]+\.[0-9]+)')
-    if ($rm.Success) { $rustLatest = $rm.Groups[1].Value }
-    $dm = [regex]::Match($manifest, '(?m)^date\s*=\s*"(\d{4}-\d{2}-\d{2})"')
-    if ($dm.Success) { $rustDate = [datetime]::ParseExact($dm.Groups[1].Value, 'yyyy-MM-dd', [cultureinfo]::InvariantCulture) }
-} catch { }
-Add-Check 'Rust toolchain' $rustPinned $rustLatest $rustDate 'bump with rust-version in Cargo.toml'
+Add-Check 'Rust toolchain' $rustPinned (Get-StableReleases 'rust-lang/rust') 'bump with rust-version in Cargo.toml'
 
 $wtPinned = Read-Pin 'src/terminal.rs' 'pub const WT_VERSION:\s*&str\s*=\s*"([^"]+)"'
-$wtRel = Get-LatestStableRelease 'microsoft/terminal' '^v\d+\.\d+'
-Add-Check 'Windows Terminal' $wtPinned ($wtRel ? (Normalize-Version $wtRel.tagName) : $null) ($wtRel ? [datetime]$wtRel.publishedAt : $null) 'ADR 0009 audit required before bump'
+Add-Check 'Windows Terminal' $wtPinned (Get-StableReleases 'microsoft/terminal' '^v\d+\.\d+') 'ADR 0009 audit required before bump'
 
 $pawnSetupPinned = Read-Pin 'installer/wintop.iss' '#define\s+PawnIOVersion\s+"([^"]+)"'
-$pawnSetupRel = Get-LatestStableRelease 'namazso/PawnIO.Setup'
-Add-Check 'PawnIO.Setup' $pawnSetupPinned ($pawnSetupRel ? (Normalize-Version $pawnSetupRel.tagName) : $null) ($pawnSetupRel ? [datetime]$pawnSetupRel.publishedAt : $null) 'verify SHA-256 in installer/wintop.iss'
+Add-Check 'PawnIO.Setup' $pawnSetupPinned (Get-StableReleases 'namazso/PawnIO.Setup') 'verify SHA-256 in installer/wintop.iss'
 
 $pawnModPinned = Read-Pin 'modules/README.md' 'release\s+([0-9]+\.[0-9]+\.[0-9]+)'
-$pawnModRel = Get-LatestStableRelease 'namazso/PawnIO.Modules'
-Add-Check 'PawnIO.Modules' $pawnModPinned ($pawnModRel ? (Normalize-Version $pawnModRel.tagName) : $null) ($pawnModRel ? [datetime]$pawnModRel.publishedAt : $null) 'keep LGPL source/ in sync'
+Add-Check 'PawnIO.Modules' $pawnModPinned (Get-StableReleases 'namazso/PawnIO.Modules') 'keep LGPL source/ in sync'
 
 $innoPinned = Read-Pin 'scripts/ensure-inno.ps1' '\$version\s*=\s*''([^'']+)'''
-$innoRel = Get-LatestStableRelease 'jrsoftware/issrc' '^is-7_'
-Add-Check 'Inno Setup 7' $innoPinned ($innoRel ? (Normalize-Version $innoRel.tagName) : $null) ($innoRel ? [datetime]$innoRel.publishedAt : $null) 'verify SHA-256 + CN=Pyrsys B.V.'
+Add-Check 'Inno Setup 7' $innoPinned (Get-StableReleases 'jrsoftware/issrc' '^is-7_') 'verify SHA-256 + CN=Pyrsys B.V.'
 
 $llvmCovPinned = Read-Pin '.github/workflows/ci.yml' "CARGO_LLVM_COV_VERSION:\s*'([^']+)'"
-$llvmCovRel = Get-LatestStableRelease 'taiki-e/cargo-llvm-cov'
-Add-Check 'cargo-llvm-cov' $llvmCovPinned ($llvmCovRel ? (Normalize-Version $llvmCovRel.tagName) : $null) ($llvmCovRel ? [datetime]$llvmCovRel.publishedAt : $null) 'CI coverage ZIP SHA-256'
+Add-Check 'cargo-llvm-cov' $llvmCovPinned (Get-StableReleases 'taiki-e/cargo-llvm-cov') 'CI coverage ZIP SHA-256'
 
 $aboutPinned = Read-Pin '.github/workflows/ci.yml' 'cargo-about@([0-9]+\.[0-9]+\.[0-9]+)'
-$aboutRel = Get-LatestStableRelease 'EmbarkStudios/cargo-about'
-Add-Check 'cargo-about' $aboutPinned ($aboutRel ? (Normalize-Version $aboutRel.tagName) : $null) ($aboutRel ? [datetime]$aboutRel.publishedAt : $null) 'ci.yml + release.yml'
+Add-Check 'cargo-about' $aboutPinned (Get-StableReleases 'EmbarkStudios/cargo-about') 'ci.yml + release.yml'
 
 $auditPinned = Read-Pin '.github/workflows/ci.yml' 'cargo-audit@([0-9]+\.[0-9]+\.[0-9]+)'
-$auditLatest = $null
-$auditDate = $null
+$auditReleases = $null
 try {
     $cr = Invoke-RestMethod 'https://crates.io/api/v1/crates/cargo-audit' -Headers @{ 'User-Agent' = 'wintop-check-deps' }
-    $auditLatest = $cr.crate.max_stable_version
-    $av = $cr.versions | Where-Object { $_.num -eq $auditLatest } | Select-Object -First 1
-    if ($av) { $auditDate = [datetime]$av.created_at }
+    $auditReleases = $cr.versions | Where-Object { -not $_.yanked -and $_.num -match '^\d+\.\d+\.\d+$' } |
+        ForEach-Object { [pscustomobject]@{ Version = $_.num; Published = [datetime]$_.created_at } }
 } catch { }
-Add-Check 'cargo-audit' $auditPinned $auditLatest $auditDate 'ci.yml'
+Add-Check 'cargo-audit' $auditPinned $auditReleases 'ci.yml'
 
 $actionChecks = @(
     @{ Repo = 'actions/checkout'; File = '.github/workflows/ci.yml' }
@@ -158,13 +161,12 @@ $actionChecks = @(
 foreach ($a in $actionChecks) {
     $esc = [regex]::Escape($a.Repo)
     $pin = Read-Pin $a.File "$esc@[0-9a-f]{40}\s+#\s*v?([0-9]+\.[0-9]+\.[0-9]+)"
-    $rel = Get-LatestStableRelease $a.Repo
-    Add-Check $a.Repo $pin ($rel ? (Normalize-Version $rel.tagName) : $null) ($rel ? [datetime]$rel.publishedAt : $null) 'SHA-pinned action'
+    Add-Check $a.Repo $pin (Get-StableReleases $a.Repo) 'SHA-pinned action'
 }
 
 $rows | Format-Table -AutoSize
 
-if ($wtRel -and $wtPinned -ne (Normalize-Version $wtRel.tagName)) {
+if (($rows | Where-Object Component -EQ 'Windows Terminal').Status -notin 'OK', 'WARN') {
     Write-Host "`nWindows Terminal update checklist (ADR 0009):" -ForegroundColor Yellow
     Write-Host '  1. Verify SHA-256 and CN=Microsoft Corporation Authenticode on every allowlisted binary.'
     Write-Host '  2. Diff defaults.json against DISABLED_KEYS in src/terminal.rs for new escape bindings.'
